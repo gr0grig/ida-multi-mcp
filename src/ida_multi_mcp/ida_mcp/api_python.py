@@ -2,6 +2,8 @@ from typing import Annotated
 import ast
 import io
 import sys
+import time
+import uuid
 import idaapi
 import idc
 import ida_bytes
@@ -20,8 +22,9 @@ import ida_typeinf
 import ida_xref
 
 from .rpc import tool, unsafe
-from .sync import idasync
+from .sync import idasync, CancelledError
 from .utils import parse_address, get_function
+from ..identity import read_input_fingerprint
 
 # ============================================================================
 # Python Evaluation
@@ -29,6 +32,97 @@ from .utils import parse_address, get_function
 
 
 _OPTIONAL_IDA_MODULE_CACHE: dict[str, object | None] = {}
+_PY_CONTEXTS: dict[str, dict] = {}
+_PY_CONTEXT_SCOPE: tuple | None = None
+_MAX_PY_CONTEXTS = 32
+
+
+def clear_python_contexts() -> None:
+    """Release Python objects before closing or switching the owning IDB."""
+    global _PY_CONTEXT_SCOPE
+    _PY_CONTEXTS.clear()
+    _PY_CONTEXT_SCOPE = None
+
+
+def _ensure_context_database() -> None:
+    global _PY_CONTEXT_SCOPE
+    path = idc.get_idb_path()
+    if not path:
+        raise ValueError("A Python context requires an open IDA database")
+    fingerprint = read_input_fingerprint() or {}
+    scope = (path, fingerprint.get("algorithm"), fingerprint.get("digest"))
+    if scope != _PY_CONTEXT_SCOPE:
+        clear_python_contexts()
+        _PY_CONTEXT_SCOPE = scope
+
+
+def _get_python_context(context_id: str) -> dict:
+    _ensure_context_database()
+    if context_id not in _PY_CONTEXTS:
+        raise ValueError("Unknown Python context. Create one with py_context(action='create') in this instance")
+    return _PY_CONTEXTS[context_id]
+
+
+def _python_context_info(context_id: str, record: dict, include_variables: bool = False) -> dict:
+    namespace = record["namespace"] or {}
+    names = sorted(name for name in namespace
+                   if not name.startswith("__") and name not in record["reserved_names"])
+    result = {"context_id": context_id, "name": record["name"],
+              "created_at": record["created_at"], "last_used_at": record["last_used_at"],
+              "executions": record["executions"], "last_status": record["last_status"],
+              "variable_count": len(names)}
+    if include_variables:
+        # Do not call repr() on stored IDA objects just to inspect a context.
+        result["variables"] = [{"name": name, "type": type(namespace[name]).__name__}
+                               for name in names[:500]]
+    return result
+
+
+@tool
+@idasync
+def py_context(
+    action: Annotated[str, "create | list | inspect | reset | delete"],
+    context_id: Annotated[str, "Context ID returned by create; required for inspect/reset/delete"] = "",
+    name: Annotated[str, "Optional human-readable label for a new context"] = "",
+) -> dict:
+    """Manage isolated, in-memory Python namespaces for the current IDA database.
+
+    create returns a context_id; pass it to py_eval to retain variables,
+    functions and imported IDA modules across calls. list returns metadata;
+    inspect lists user variable names and types without evaluating their repr.
+    reset clears one namespace and its execution counters; delete releases it.
+    Contexts survive MCP client reconnects while this IDA/IDB stays open. They
+    are not saved to disk and are cleared on database close/switch or IDA exit.
+    At most 32 contexts may exist per database. Calls run on IDA's main thread.
+    """
+    try:
+        _ensure_context_database()
+        if action == "create":
+            if len(_PY_CONTEXTS) >= _MAX_PY_CONTEXTS:
+                raise ValueError("Python context limit reached (32); delete an unused context")
+            token = uuid.uuid4().hex
+            now = time.time()
+            record = {"name": name, "namespace": None, "reserved_names": set(),
+                      "created_at": now, "last_used_at": None, "executions": 0,
+                      "last_status": "new"}
+            _PY_CONTEXTS[token] = record
+            return _python_context_info(token, record)
+        if action == "list":
+            return {"contexts": [_python_context_info(token, record)
+                                 for token, record in _PY_CONTEXTS.items()],
+                    "count": len(_PY_CONTEXTS), "database": _PY_CONTEXT_SCOPE[0]}
+        if action not in ("inspect", "reset", "delete"):
+            raise ValueError("action must be create, list, inspect, reset, or delete")
+        record = _get_python_context(context_id)
+        if action == "delete":
+            del _PY_CONTEXTS[context_id]
+            return {"context_id": context_id, "deleted": True}
+        if action == "reset":
+            record.update(namespace=None, reserved_names=set(), executions=0,
+                          last_used_at=None, last_status="new")
+        return _python_context_info(context_id, record, include_variables=True)
+    except ValueError as exc:
+        return {"error": str(exc)}
 
 
 def _lazy_ida_import(module_name, globals=None, locals=None, fromlist=(), level=0):
@@ -56,7 +150,7 @@ def _optional_ida_import(module_name):
     return _OPTIONAL_IDA_MODULE_CACHE[module_name]
 
 
-def _execute_py_eval_code(code: str, exec_globals: dict) -> str | None:
+def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = False) -> str | None:
     tree = ast.parse(code, mode="exec")
 
     def _eval_expr(expr_node: ast.expr) -> str | None:
@@ -72,6 +166,7 @@ def _execute_py_eval_code(code: str, exec_globals: dict) -> str | None:
         return _eval_expr(tree.body[0].value)
 
     before_keys = set(exec_globals.keys())
+    previous_result = exec_globals.get("result")
     if tree.body and isinstance(tree.body[-1], ast.Expr):
         prefix = ast.Module(body=tree.body[:-1], type_ignores=tree.type_ignores)
         ast.fix_missing_locations(prefix)
@@ -80,7 +175,8 @@ def _execute_py_eval_code(code: str, exec_globals: dict) -> str | None:
         return _eval_expr(tree.body[-1].value)
 
     exec(compile(tree, "<py_eval>", "exec"), exec_globals)
-    if "result" in exec_globals:
+    if "result" in exec_globals and (not persistent or "result" not in before_keys
+                                     or exec_globals["result"] is not previous_result):
         return str(exec_globals["result"])
 
     new_keys = [
@@ -98,20 +194,33 @@ def _execute_py_eval_code(code: str, exec_globals: dict) -> str | None:
 @unsafe
 def py_eval(
     code: Annotated[str, "Python code"],
+    context_id: Annotated[str, "Optional context ID from py_context(create); omit for independent, stateless execution"] = "",
 ) -> dict:
     """Execute Python code in IDA context.
     Returns dict with result/stdout/stderr.
     Has access to all IDA API modules.
-    Supports Jupyter-style evaluation."""
+    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;
+    pass a py_context(create) ID to reuse variables, functions and IDA imports.
+    Each context belongs to this IDB and is cleared on database close/switch.
+    Prebound IDA helpers and restricted builtins are refreshed on every call.
+    Errors/cancellation can leave partial Python and IDB changes; reset the
+    context explicitly when needed. Contexts are in memory, not disk snapshots.
+    """
     # Capture stdout/stderr
     stdout_capture = io.StringIO()
     stderr_capture = io.StringIO()
     old_stdout = sys.stdout
     old_stderr = sys.stderr
+    context = None
 
     try:
         sys.stdout = stdout_capture
         sys.stderr = stderr_capture
+        if context_id:
+            context = _get_python_context(context_id)
+            context["last_used_at"] = time.time()
+            context["executions"] += 1
+            context["last_status"] = "running"
 
         # Security: restricted builtins - remove dangerous functions that enable
         # arbitrary file/network/process access outside IDA's analysis context.
@@ -212,26 +321,45 @@ def py_eval(
             "get_function": get_function,
         }
 
-        result_value = _execute_py_eval_code(code, exec_globals)
+        if context is not None:
+            if context["namespace"] is None:
+                context["namespace"] = exec_globals
+                context["reserved_names"] = set(exec_globals)
+            else:
+                context["namespace"].update(exec_globals)
+                exec_globals = context["namespace"]
+        result_value = _execute_py_eval_code(code, exec_globals, persistent=context is not None)
+        if context is not None:
+            context["last_status"] = "ok"
 
         # Collect output
         stdout_text = stdout_capture.getvalue()
         stderr_text = stderr_capture.getvalue()
 
-        return {
+        result = {
             "result": result_value or "",
             "stdout": stdout_text,
             "stderr": stderr_text,
         }
+        if context is not None:
+            result["context_id"] = context_id
+        return result
 
-    except Exception:
+    except Exception as exc:
         import traceback
+        if context is not None:
+            context["last_status"] = "cancelled" if isinstance(exc, CancelledError) else "error"
+        if isinstance(exc, CancelledError):
+            raise
 
-        return {
+        result = {
             "result": "",
             "stdout": stdout_capture.getvalue(),
             "stderr": stderr_capture.getvalue() + traceback.format_exc(),
         }
+        if context is not None:
+            result["context_id"] = context_id
+        return result
     finally:
         sys.stdout = old_stdout
         sys.stderr = old_stderr

@@ -541,9 +541,10 @@ class McpServer:
                 }
 
             result = tool_response.get("result") if tool_response else None
+            structured = result if isinstance(result, dict) else {"result": result}
             return {
                 "content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}],
-                "structuredContent": result,
+                "structuredContent": structured,
                 "isError": False,
             }
         finally:
@@ -740,6 +741,8 @@ class McpServer:
 
     def _type_to_json_schema(self, py_type: Any) -> dict:
         """Convert Python type hint to JSON schema object"""
+        if py_type is Any:
+            return {}
         origin = get_origin(py_type)
         # Annotated[T, "description"]
         if origin is Annotated:
@@ -834,6 +837,11 @@ class McpServer:
         # Add outputSchema if return type exists and is not None
         if return_type and return_type is not type(None):
             return_schema = self._type_to_json_schema(return_type)
+            if return_schema.get("type") != "object":
+                return_schema = {
+                    "type": "object", "properties": {"result": return_schema},
+                    "required": ["result"],
+                }
             schema["outputSchema"] = return_schema
 
         return schema

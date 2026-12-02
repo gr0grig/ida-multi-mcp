@@ -5,6 +5,7 @@ granularities (bytes, integers, strings) and patching binary data.
 """
 
 import re
+import codecs
 
 from typing import Annotated
 import ida_bytes
@@ -148,17 +149,35 @@ def get_int(
 @idasync
 def get_string(
     addrs: Annotated[list[str] | str, "Addresses to read strings from"],
+    encoding: Annotated[str, "Optional explicit text encoding (e.g. utf-8, cp1251, utf-16le); reads raw NUL-terminated data"] = "",
+    max_length: Annotated[int, "Maximum bytes to read when encoding is specified (default 4096, max 65536)"] = 4096,
 ) -> list[dict]:
     """Read NUL-terminated strings at one or more addresses.
 
     Use when you have a pointer from decompiler output; to search for a string
-    by content use find(type="string") instead."""
+    by content use find(type="string") instead. Explicit encoding also works
+    for character arrays that IDA has not defined as string literals."""
     addrs = normalize_list_input(addrs)
     results = []
 
     for addr in addrs:
         try:
             ea = parse_address(addr)
+            if encoding:
+                if not 1 <= max_length <= 65536:
+                    raise ValueError("max_length must be between 1 and 65536 bytes")
+                codec = codecs.lookup(encoding).name
+                segment = idaapi.getseg(ea)
+                if segment is None:
+                    raise ValueError("Address is not mapped in the IDB")
+                raw = read_bytes_bss_safe(ea, min(max_length, segment.end_ea-ea))
+                width = 4 if codec.startswith('utf-32') else 2 if codec.startswith('utf-16') else 1
+                terminator = next((i for i in range(0,len(raw)-width+1,width)
+                                   if raw[i:i+width] == b'\0'*width), None)
+                if terminator is None:
+                    raise ValueError("NUL terminator not found within max_length or segment")
+                results.append({"addr":addr,"value":raw[:terminator].decode(codec)})
+                continue
             raw = idaapi.get_strlit_contents(ea, -1, 0)
             if not raw:
                 results.append(

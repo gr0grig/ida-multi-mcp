@@ -65,3 +65,20 @@ def test_static_catalogue_advertises_the_analysis_gate():
     names = {t["name"] for t in server_mod._load_static_ida_tools()}
     assert "analysis_status" in names
     assert "list_funcs" in names
+
+
+def test_older_peer_does_not_replace_current_bundled_documentation(monkeypatch,tmp_registry):
+    current={'name':'py_eval','description':'Current English documentation with contexts',
+             'inputSchema':{'type':'object','properties':{'code':{'type':'string'},'context_id':{'type':'string'}},'required':['code']},
+             'outputSchema':{'type':'object'}}
+    monkeypatch.setattr(server_mod,'_load_static_ida_tools',lambda:[current])
+    tmp_registry.register(pid=123,port=12345,idb_path='old.i64')
+    server=server_mod.IdaMultiMcpServer(str(tmp_registry.registry_path))
+    old={'name':'py_eval','description':'Old documentation','inputSchema':{'type':'object','properties':{'code':{'type':'string'}}}}
+    extra={'name':'peer_extension','description':'Additional tool','inputSchema':{'type':'object','properties':{}}}
+    monkeypatch.setattr(server,'_discover_ida_tools',lambda instance:[old,extra])
+    server._refresh_tools()
+    assert 'context_id' in server._tool_cache['py_eval']['inputSchema']['properties']
+    assert server._tool_cache['py_eval']['description'].startswith(current['description'])
+    assert 'peer_extension' in server._tool_cache
+    assert 'instance_id' not in current['inputSchema']['properties']

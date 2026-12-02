@@ -8,11 +8,13 @@ import http.client
 import os
 import threading
 import time
+import uuid
 from typing import Any
 
 from .registry import InstanceRegistry, ALLOWED_HOSTS
 from .health import query_binary_identity
 from .identity import normalize_fingerprint
+from .vendor.zeromcp.jsonrpc import get_current_cancel_event, RequestCancelledError
 
 
 class InstanceRouter:
@@ -161,18 +163,44 @@ class InstanceRouter:
         if host not in ALLOWED_HOSTS:
             return {"error": "Connection refused: only localhost instances allowed"}
 
+        cancel_event = get_current_cancel_event()
+        if cancel_event is not None and cancel_event.is_set():
+            raise RequestCancelledError("Request was cancelled before forwarding")
+        # Client request IDs can be reused by other MCP clients. Only this
+        # endpoint and this unique downstream operation may receive our cancel.
+        downstream_id = "ida-multi-" + uuid.uuid4().hex
+        finished = threading.Event()
+        watcher = None
+
+        def forward_cancellation():
+            retry_delay = 0.05
+            while not finished.wait(0.025):
+                if cancel_event.is_set():
+                    self._send_cancellation(host, port, downstream_id)
+                    # The notification may arrive before IDA registers a queued
+                    # request. Retry until its response, always using the same ID.
+                    if finished.wait(retry_delay):
+                        break
+                    retry_delay = min(retry_delay * 2, 1.0)
+
         conn = None
         try:
+            if cancel_event is not None and method == "tools/call":
+                watcher = threading.Thread(target=forward_cancellation, daemon=True,
+                                           name="ida-mcp-cancel")
+                watcher.start()
             conn = http.client.HTTPConnection(host, port, timeout=300.0)
             request_body = json.dumps({
                 "jsonrpc": "2.0",
                 "method": method,
                 "params": params,
-                "id": 1
+                "id": downstream_id
             })
             conn.request("POST", "/mcp", request_body, {"Content-Type": "application/json"})
             response = conn.getresponse()
             response_data = json.loads(response.read().decode())
+            if cancel_event is not None and cancel_event.is_set():
+                raise RequestCancelledError("Request was cancelled")
 
             # Return result or error
             if "result" in response_data:
@@ -182,14 +210,33 @@ class InstanceRouter:
             else:
                 return response_data
 
+        except RequestCancelledError:
+            raise
         except Exception as e:
             # Security: don't leak host/port in error messages
             return {
                 "error": f"Failed to connect to instance: {type(e).__name__}",
             }
         finally:
+            finished.set()
+            if watcher is not None:
+                watcher.join(timeout=1.1)
             if conn is not None:
                 conn.close()  # always release the socket, even on error
+
+    @staticmethod
+    def _send_cancellation(host: str, port: int, request_id: str) -> None:
+        """Send a standard MCP cancellation on an independent HTTP connection."""
+        conn = http.client.HTTPConnection(host, port, timeout=1.0)
+        try:
+            payload = {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                       "params": {"requestId": request_id, "reason": "MCP client cancelled"}}
+            conn.request("POST", "/mcp", json.dumps(payload), {"Content-Type": "application/json"})
+            conn.getresponse().read()
+        except (OSError, http.client.HTTPException):
+            pass  # best effort; the watcher retries until the original call completes
+        finally:
+            conn.close()
 
     def _handle_expired_instance(self, instance_id: str, expired_info: dict) -> dict[str, Any]:
         """Handle request for an expired instance.

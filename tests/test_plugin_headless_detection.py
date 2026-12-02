@@ -114,3 +114,14 @@ def test_start_server_passes_input_fingerprint_to_registry(monkeypatch):
     plugin.start_server()
 
     assert module.register_instance.call_args.kwargs["input_fingerprint"] == fingerprint
+
+
+def test_database_close_clears_python_contexts_before_stopping_server(monkeypatch):
+    module=_load_plugin_module(monkeypatch,is_idaq=True)
+    events=[]
+    api=types.SimpleNamespace(clear_python_contexts=lambda:events.append('clear'))
+    monkeypatch.setitem(sys.modules,'ida_multi_mcp.ida_mcp.api_python',api)
+    plugin=module.IdaMultiMcpPlugin()
+    plugin.stop_server=lambda:events.append('stop')
+    assert module.IdbHooks(plugin).closebase()==0
+    assert events==['clear','stop']

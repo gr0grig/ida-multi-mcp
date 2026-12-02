@@ -1,5 +1,7 @@
 <h1 align="center">ida-multi-mcp</h1>
 
+Last updated: 2026-12-02
+
 <p align="center">
   <b>Reverse-engineer several binaries at once — dropper, payload, C2 — through a single MCP endpoint.</b><br>
   Each plugin-equipped IDA Pro database auto-registers when opened · headless idalib sessions · local, stripping-resistant function similarity across binaries.
@@ -192,7 +194,7 @@ Three phases are involved, which is why this is fiddly. IDA's background analysi
 
 ## Tool surface
 
-**Up to 76 tools through one router.** The router combines a 61-tool static fallback with live schema refresh, plus 11 local tools and 4 more when idalib is available.
+**Up to 77 tools through one router.** The router combines a 62-tool bundled catalogue with live extension discovery, plus 11 local tools and 4 more when idalib is available. Bundled schemas stay current even when an older IDA peer is connected; update the selected IDA plugin before calling newly added tools or parameters.
 
 | Area | Tools |
 |---|---|
@@ -208,11 +210,25 @@ Three phases are involved, which is why this is fiddly. IDA's background analysi
 | Multi-instance | `list_instances` · `server_health` · `server_warmup` · `refresh_tools` · `refresh_caches` · `compare_binaries` · `diff_before_after` |
 | Analysis gating | `analysis_status` · `analysis_wait` · `analysis_step` |
 | Headless (idalib) | `idalib_open` · `idalib_close` · `idalib_list` · `idalib_status` |
-| Escape hatch | `py_eval` — arbitrary IDAPython, in-process |
+| Python execution | `py_eval` · `py_context` — independent calls or explicit reusable namespaces |
 
 Renames, retypes and comments live in memory until `idb_save()`. Full signatures and parameters: [`docs/tools.md`](docs/tools.md).
 
 The bundled IDA-side server also defines 16 debugger tools behind its direct-endpoint `?ext=dbg` gate; the central router does not advertise them.
+
+### Reusable Python contexts
+
+`py_eval` starts with a fresh namespace by default. To retain helper functions, address maps, and intermediate analysis objects, create a context and pass its ID explicitly:
+
+```python
+py_context(instance_id="abcd", action="create", name="recovery")
+# -> {"context_id": "<returned ID>", ...}
+py_eval(instance_id="abcd", context_id="<returned ID>", code="base=0x401000\ndef offset(ea):\n    return ea-base")
+py_eval(instance_id="abcd", context_id="<returned ID>", code="offset(0x40103a)")
+# -> result: "58"
+```
+
+Use `py_context` with `list`, `inspect`, `reset`, or `delete` to manage namespaces. Contexts live in the owning IDA process and open database; they survive MCP reconnects and disappear on database close/switch or IDA exit. They are never saved in the IDB. See [Tool Federation Contract v1.1](docs/.ssot/contracts/tool_contract.md#python-execution-contexts) for lifecycle and error semantics. Implemented in `ida_mcp/api_python.py` and verified by `tests/test_python_contexts.py`.
 
 ---
 
@@ -421,7 +437,7 @@ Registered IDA instances (3):
 - **stdio transport only.** There is no HTTP/SSE endpoint for remote or containerized clients.
 - **Headless (idalib) requires IDA Pro.** IDA Home and IDA Free do not ship `idalib`.
 - **Concurrency is *across* instances, not within one.** IDA executes on a single main thread, so two calls to the *same* instance still queue.
-- **Cancellation is not forwarded to IDA.** `notifications/cancelled` reaches the router, but the router→IDA hop is a blocking HTTP request; the per-tool deadline is what bounds a runaway call.
+- **Cancellation is cooperative.** `notifications/cancelled` with the original client request ID reaches the specific downstream IDA operation. Python execution and native SDK calls that poll cancellation can stop; an uninterruptible native call must return first. Cancellation returns JSON-RPC `-32800` and does not roll back earlier changes. See [Routing Contract v2.1](docs/.ssot/contracts/routing_contract.md#request-cancellation) and `tests/test_routed_cancellation.py`.
 - **Resources (as opposed to tools) require manual routing.**
 
 ---

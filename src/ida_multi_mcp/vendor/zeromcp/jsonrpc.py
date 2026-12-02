@@ -28,20 +28,26 @@ def get_current_cancel_event() -> threading.Event | None:
     return getattr(_current_request, "cancel_event", None)
 
 
-def register_pending_request(request_id: int | str) -> threading.Event:
-    """Register a request as pending and return its cancel event."""
-    event = threading.Event()
+def reserve_pending_request(request_id: int | str) -> threading.Event:
+    """Reserve cancellation before queuing work, without changing thread context."""
     with _pending_requests_lock:
-        _pending_requests[request_id] = event
+        return _pending_requests.setdefault(request_id, threading.Event())
+
+
+def register_pending_request(request_id: int | str) -> threading.Event:
+    """Bind the reserved (possibly already cancelled) request to this worker."""
+    event = reserve_pending_request(request_id)
     _current_request.cancel_event = event
     return event
 
 
-def unregister_pending_request(request_id: int | str) -> None:
+def unregister_pending_request(request_id: int | str, expected_event: threading.Event | None = None) -> None:
     """Unregister a pending request."""
     with _pending_requests_lock:
-        _pending_requests.pop(request_id, None)
-    _current_request.cancel_event = None
+        if expected_event is None or _pending_requests.get(request_id) is expected_event:
+            _pending_requests.pop(request_id, None)
+    if expected_event is None or get_current_cancel_event() is expected_event:
+        _current_request.cancel_event = None
 
 
 def cancel_request(request_id: int | str) -> bool:
@@ -294,7 +300,7 @@ class JsonRpcRegistry:
                     # To work around this, if the expected type is a Union
                     # that does not include str, and the provided value is
                     # a str, we try to parse it as JSON first.
-                    if type(str) not in args and isinstance(value, str):
+                    if str not in args and isinstance(value, str):
                         try:
                             value = json.loads(value)
                         except json.JSONDecodeError:

@@ -245,7 +245,7 @@ class StackVarDecl(TypedDict):
     """Stack variable declaration"""
 
     addr: Annotated[str, "Function address"]
-    offset: Annotated[str, "Stack offset"]
+    offset: Annotated[str, "Frame offset in bytes, as reported by stack_frame"]
     name: Annotated[str, "Variable name"]
     ty: Annotated[str, "Type name"]
 

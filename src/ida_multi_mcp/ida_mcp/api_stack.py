@@ -54,7 +54,7 @@ def stack_frame(addrs: Annotated[list[str] | str, "Address(es)"]) -> list[dict]:
 @idasync
 def declare_stack(
     items: list[StackVarDecl] | StackVarDecl,
-):
+) -> list[dict]:
     """Create stack vars"""
     items = normalize_dict_list(items)
     results = []
@@ -72,7 +72,7 @@ def declare_stack(
                 )
                 continue
 
-            ea = parse_address(offset)
+            frame_offset = parse_address(offset)
 
             frame_tif = ida_typeinf.tinfo_t()
             if not ida_frame.get_func_frame(frame_tif, func):
@@ -82,7 +82,10 @@ def declare_stack(
                 continue
 
             tif = get_type_by_name(type_name)
-            if not ida_frame.define_stkvar(func, var_name, ea, tif):
+            # stack_frame reports offsets from the start of the frame, while
+            # define_stkvar expects a signed frame-pointer displacement.
+            displacement = ida_frame.soff_to_fpoff(func, frame_offset)
+            if not ida_frame.define_stkvar(func, var_name, displacement, tif):
                 results.append(
                     {"addr": fn_addr, "name": var_name, "error": "Failed to define"}
                 )
@@ -99,7 +102,7 @@ def declare_stack(
 @idasync
 def delete_stack(
     items: list[StackVarDelete] | StackVarDelete,
-):
+) -> list[dict]:
     """Delete stack vars"""
 
     items = normalize_dict_list(items)

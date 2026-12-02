@@ -1,5 +1,7 @@
 # Tool Reference
 
+Last updated: 2026-12-02
+
 [← back to README](../README.md)
 
 ## Management Tools
@@ -10,7 +12,7 @@ The server provides built-in management tools:
 Lists all registered instances with metadata (binary name, path, architecture, port, **type**: `gui` or `idalib`).
 
 ### refresh_tools()
-Re-discovers tools from IDA instances. Use this if you update the IDA plugin.
+Re-discovers extension tools from IDA instances. Bundled descriptions and schemas come from the installed catalogue, so an older peer cannot remove current parameters. Reconnect the MCP client after updating the central package to reload its advertised catalogue.
 
 ### get_cached_output(cache_id, offset, size)
 Retrieve cached output from a previous tool call that was truncated.
@@ -37,3 +39,21 @@ Local, cross-instance binary code similarity — no cloud, no external service. 
 - **`index_status(instance_id)`** — index readiness, function count, staleness, and background progress.
 - **`similar_functions(instance_id, func, top_k=20, scope="binary"|"instances"|"all")`** — rank the most similar functions within the binary or across instances; returns a per-signal breakdown and confidence label.
 - **`compare_functions(a, b)`** — direct pairwise similarity between two functions (optionally across instances).
+
+## Python Execution
+
+### py_eval(instance_id, code, context_id="")
+
+Runs code on the selected IDA instance's main thread and returns `result`, `stdout`, and `stderr`. Omit `context_id` for a fresh namespace. Supply a context ID to retain user variables, function globals, mutable objects, and IDA imports. A final expression produces the result. Both modes use the same restricted builtins and IDA import policy.
+
+### py_context(instance_id, action, context_id="", name="")
+
+`create` returns a new opaque ID, optionally labelled with `name`. `list` returns metadata; `inspect` returns variable names and types without calling their representations. `reset` clears one namespace and its counters; `delete` releases it. The ID is required for inspect/reset/delete. Up to 32 contexts may exist per open database.
+
+Contexts survive MCP client reconnects while their IDA process and database remain open. They are cleared on database close/switch or process exit and are never serialized to disk. Errors and cancellation can leave partial bindings and database mutations; use reset explicitly if needed. The authoritative lifecycle is [Tool Federation Contract v1.1](.ssot/contracts/tool_contract.md#python-execution-contexts).
+
+Implementation: `src/ida_multi_mcp/ida_mcp/api_python.py`; tests: `tests/test_python_contexts.py` and `tests/test_py_eval_semantics.py`. English tool descriptions are also served through MCP `tools/list` from `src/ida_multi_mcp/ida_tool_schemas.json`.
+
+## Cancellation
+
+Send the standard `notifications/cancelled` notification with the original client's `requestId`. The central server maps it to the exact downstream request and returns JSON-RPC `-32800`. Cancellation is cooperative and does not undo completed changes. Queued requests cancelled before execution do not start an IDA operation. See [Routing Contract v2.1](.ssot/contracts/routing_contract.md#request-cancellation), `src/ida_multi_mcp/router.py`, and `tests/test_routed_cancellation.py`.

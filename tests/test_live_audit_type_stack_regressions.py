@@ -1,0 +1,75 @@
+"""Preserve typed values and the frame offsets exposed to MCP callers."""
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+import struct
+
+import pytest
+
+
+def load_operation(filename, name, **bindings):
+    path = Path(__file__).parents[1] / 'src/ida_multi_mcp/ida_mcp' / filename
+    node = next(n for n in ast.parse(path.read_text(encoding='utf-8')).body
+                if isinstance(n, ast.FunctionDef) and n.name == name)
+    node.decorator_list = []
+    tree = ast.fix_missing_locations(ast.Module(body=[
+        ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0),
+        node], type_ignores=[]))
+    exec(compile(tree, str(path), 'exec'), bindings)
+    return bindings[name]
+
+
+def member_type(size, **flags):
+    return SimpleNamespace(get_size=lambda: size, _print=lambda: 'test_type',
+        **{name: (lambda flag=flags.get(name, False): flag)
+           for name in ('is_ptr', 'is_floating', 'is_integral', 'is_enum', 'is_signed')})
+
+
+@pytest.mark.parametrize('bits,expected', [(32, '0x12345678'), (64, '0x0000000012345678')])
+def test_struct_signed_float_array_and_pointer_values(bits, expected):
+    definitions = [
+        ('signed', 0, member_type(4, is_integral=True, is_signed=True)),
+        ('unsigned', 4, member_type(4, is_integral=True)),
+        ('float32', 8, member_type(4, is_floating=True)),
+        ('float64', 12, member_type(8, is_floating=True)),
+        ('array', 20, member_type(4)),
+        ('pointer', 24, member_type(bits // 8, is_ptr=True)),
+    ]
+    members = [SimpleNamespace(name=name, begin=lambda offset=offset: offset * 8, type=tif)
+               for name, offset, tif in definitions]
+    values = {0: 0xfffffffe, 4: 0xfffffffe, 8: 0x3fc00000,
+              12: 0xc004000000000000, 24: 0x12345678}
+
+    class Tinfo:
+        def get_named_type(self, *args): return True
+        def get_udt_details(self, out): out.extend(members); return True
+
+    reader = load_operation('api_types.py', 'read_struct', struct=struct,
+        normalize_dict_list=lambda value: [value], parse_address=lambda value: int(value, 0),
+        ida_typeinf=SimpleNamespace(tinfo_t=Tinfo, udt_type_data_t=list),
+        compat=SimpleNamespace(inf_is_64bit=lambda: bits == 64),
+        read_int_bss_safe=lambda ea, size: values[ea - 0x1000],
+        read_bytes_bss_safe=lambda ea, size: b'ABCD')
+    result = reader({'addr': '0x1000', 'struct': 'AuditRecord'})[0]
+    fields = {m['name']: m['value'] for m in result['members']}
+    assert fields == {'signed': '0xFFFFFFFE (-2)', 'unsigned': '0xFFFFFFFE (4294967294)',
+                      'float32': '1.5', 'float64': '-2.5', 'array': '[41 42 43 44]',
+                      'pointer': expected}
+
+
+def test_declaring_stack_variable_uses_reported_frame_offset():
+    function = object()
+    declared = []
+    supplied_type = object()
+    frame = SimpleNamespace(get_func_frame=lambda tif, fn: True,
+        soff_to_fpoff=lambda fn, offset: offset - 0x30,
+        define_stkvar=lambda fn, name, displacement, tif:
+            declared.append((fn, name, displacement, tif)) or True)
+    declare = load_operation('api_stack.py', 'declare_stack',
+        normalize_dict_list=lambda value: [value], parse_address=lambda value: int(value, 0),
+        idaapi=SimpleNamespace(get_func=lambda ea: function),
+        ida_typeinf=SimpleNamespace(tinfo_t=object), ida_frame=frame,
+        get_type_by_name=lambda name: supplied_type)
+    result = declare({'addr': '0x401000', 'offset': '0x28', 'name': 'saved_result', 'ty': 'int'})
+    assert result == [{'addr': '0x401000', 'name': 'saved_result', 'ok': True}]
+    assert declared == [(function, 'saved_result', -8, supplied_type)]

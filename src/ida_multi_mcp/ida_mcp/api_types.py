@@ -1,4 +1,5 @@
 from typing import Annotated
+import struct
 
 import ida_typeinf
 import ida_hexrays
@@ -171,9 +172,17 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
                         ptr_size = 8 if is_64bit else 4
                         value = read_int_bss_safe(member_addr, ptr_size)
                         value_str = f"0x{value:0{ptr_size * 2}X}"
-                    elif member_size in (1, 2, 4, 8):
+                    elif member.type.is_floating() and member_size in (4, 8):
+                        raw = read_int_bss_safe(member_addr, member_size)
+                        value = struct.unpack('<f' if member_size == 4 else '<d',
+                                              raw.to_bytes(member_size, 'little'))[0]
+                        value_str = repr(value)
+                    elif member_size in (1, 2, 4, 8) and (member.type.is_integral() or member.type.is_enum()):
                         value = read_int_bss_safe(member_addr, member_size)
-                        value_str = f"0x{value:0{member_size * 2}X} ({value})"
+                        signed = value
+                        if member.type.is_signed() and value & (1 << (member_size * 8 - 1)):
+                            signed -= 1 << (member_size * 8)
+                        value_str = f"0x{value:0{member_size * 2}X} ({signed})"
                     else:
                         bytes_data = [
                             f"{byte:02X}"

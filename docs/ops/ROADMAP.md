@@ -1,6 +1,6 @@
 # Roadmap
 
-Last updated: 2026-09-19
+Last updated: 2026-12-02
 Status: Active
 
 ## Scope Synchronization
@@ -12,6 +12,8 @@ This roadmap does not redefine `docs/.ssot/PRD.md` or `docs/.ssot/contracts/*`; 
 3. Automate the doc-code consistency verification routine (pre-release).
 
 ## Implemented
+- Explicit IDB-scoped Python contexts and canonical served English schemas. See [Tool Contract v1.1](../.ssot/contracts/tool_contract.md#python-execution-contexts); implementation and regression tests are linked there.
+- End-to-end request cancellation, including queued stdio requests and IDA native cancellation. See [Routing Contract v2.1](../.ssot/contracts/routing_contract.md#request-cancellation); implementation and regression tests are linked there.
 - Issue #24: loaded-input identity verification and removal of path/function-count similarity keys. See [Routing Contract v2](../.ssot/contracts/routing_contract.md#loaded-input-identity); implementation: `src/ida_multi_mcp/router.py`, `src/ida_multi_mcp/identity.py`, and `src/ida_multi_mcp/tools/similarity.py`.
 
 ## Mid-term

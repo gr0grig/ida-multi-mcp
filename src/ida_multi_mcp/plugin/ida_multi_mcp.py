@@ -258,6 +258,9 @@ class IdbHooks(idaapi.IDB_Hooks):
     def closebase(self):
         """Called when database is being closed — stop server and unregister."""
         print("[ida-multi-mcp] Database closing")
+        python_api = sys.modules.get("ida_multi_mcp.ida_mcp.api_python")
+        if python_api is not None:
+            python_api.clear_python_contexts()
         self.plugin.stop_server()
         return 0
 

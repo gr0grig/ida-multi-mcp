@@ -1,7 +1,7 @@
 # Routing Contract
 
-Last updated: 2026-09-19
-Version: v2
+Last updated: 2026-12-02
+Version: v2.1
 
 ## Authority
 This contract defines the required inputs and error shape for IDA tool routing requests.
@@ -28,3 +28,13 @@ This contract defines the required inputs and error shape for IDA tool routing r
 - Identity resource: `src/ida_multi_mcp/ida_mcp/api_resources.py`
 - Identity transport: `src/ida_multi_mcp/health.py`
 - Similarity index keys: `src/ida_multi_mcp/tools/similarity.py`
+
+## Request Cancellation
+- A client `notifications/cancelled` notification targets the matching in-flight `tools/call`, including calls queued behind a saturated stdio worker pool.
+- The central handler binds that request's cancellation event for the whole call, including local tools that perform several routed operations. A cancelled call must not start subsequent IDA operations.
+- Every forwarded operation has a globally unique downstream request ID, separate from the client's request ID. Cancellation is sent to the captured endpoint with that exact downstream ID, never via an active-instance pointer or a shared constant ID.
+- Notification delivery is retried until the forwarded response completes, covering the race where IDA has not registered the operation yet. Finished calls release their cancellation tracking.
+- The IDA main-thread operation cooperatively observes its request event and its native SDK cancellation flag. A queued cancelled operation does not set the process-global native flag; finishing an operation clears that flag and disables its watchers before a later operation starts.
+- Cancellation is reported with JSON-RPC code `-32800`. It does not roll back mutations or files already produced, and it does not forcibly terminate IDA or uninterruptible native code.
+
+Implementation and verification: `src/ida_multi_mcp/server.py`, `src/ida_multi_mcp/router.py`, `src/ida_multi_mcp/vendor/zeromcp/{mcp,jsonrpc}.py`, `src/ida_multi_mcp/ida_mcp/sync.py`, `tests/test_routed_cancellation.py`, and `tests/test_sync_reentrancy.py`.

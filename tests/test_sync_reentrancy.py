@@ -275,3 +275,85 @@ def test_failing_tool_does_not_change_global_batch_mode(sync_mod):
     assert sync_mod._test_batch_state["value"] == 0
     sys.modules["idc"].batch.assert_not_called()
     assert sync_mod.call_stack.empty()
+
+
+def test_request_cancellation_reaches_native_call_and_cannot_be_swallowed(sync_mod):
+    event=threading.Event()
+    entered=threading.Event()
+    native_cancel=threading.Event()
+    sync_mod.get_current_cancel_event=lambda:event
+    kernwin=sys.modules['ida_kernwin']
+    kernwin.reset_mock()
+    kernwin.set_cancelled.side_effect=native_cancel.set
+    def cancel_after_start():
+        assert entered.wait(2)
+        event.set()
+    canceller=threading.Thread(target=cancel_after_start,daemon=True)
+    canceller.start()
+    @sync_mod.idasync
+    def catches_cancel():
+        try:
+            entered.set()
+            native_cancel.wait(2)
+        except sync_mod.CancelledError:
+            return 'tool tried to swallow cancellation'
+    with pytest.raises(sync_mod.CancelledError):
+        _call_without_hanging(catches_cancel)
+    assert native_cancel.is_set()
+    assert kernwin.clr_cancelled.call_count>=2
+    assert sync_mod.call_stack.empty()
+
+
+def test_queued_cancel_does_not_touch_the_native_cancel_flag(sync_mod):
+    event=threading.Event();event.set()
+    sync_mod.get_current_cancel_event=lambda:event
+    kernwin=sys.modules['ida_kernwin'];kernwin.reset_mock()
+    @sync_mod.idasync
+    def never_started():
+        pytest.fail('A queued cancelled tool must not execute')
+    with pytest.raises(sync_mod.CancelledError):
+        _call_without_hanging(never_started)
+    kernwin.set_cancelled.assert_not_called()
+    kernwin.clr_cancelled.assert_not_called()
+
+
+def test_completed_operation_never_sets_cancel_flag_later(sync_mod):
+    event=threading.Event()
+    sync_mod.get_current_cancel_event=lambda:event
+    kernwin=sys.modules['ida_kernwin'];kernwin.reset_mock()
+    @sync_mod.idasync
+    def fast():return 'done'
+    assert _call_without_hanging(fast)=='done'
+    event.set()
+    time.sleep(0.1)
+    kernwin.set_cancelled.assert_not_called()
+
+
+def test_cancellation_during_profile_teardown_still_releases_native_state(sync_mod, monkeypatch):
+    """The profile hook may raise on the c_call for sys.setprofile(old)."""
+    event = threading.Event()
+    sync_mod.get_current_cancel_event = lambda: event
+    kernwin = sys.modules['ida_kernwin']
+    kernwin.reset_mock()
+    profile_calls = []
+
+    def setprofile(profile):
+        profile_calls.append(profile)
+        if len(profile_calls) == 2:
+            event.set()
+            raise sync_mod.CancelledError('Cancellation raced with profile teardown')
+
+    monkeypatch.setattr(sync_mod, 'sys', types.SimpleNamespace(
+        getprofile=lambda: None, setprofile=setprofile))
+
+    @sync_mod.idasync
+    def completed():
+        return 'done'
+
+    with pytest.raises(sync_mod.CancelledError):
+        _call_without_hanging(completed)
+    assert kernwin.clr_cancelled.call_count == 2
+    calls_at_exit = kernwin.set_cancelled.call_count
+    time.sleep(0.1)
+    assert kernwin.set_cancelled.call_count == calls_at_exit
+    assert sync_mod.call_stack.empty()

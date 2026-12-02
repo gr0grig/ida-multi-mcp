@@ -4,6 +4,7 @@ Aggregates tools from multiple IDA instances and routes requests.
 """
 
 import os
+import copy
 import re
 import sys
 import json
@@ -13,6 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from .vendor.zeromcp import McpServer
+from .vendor.zeromcp.jsonrpc import (
+    get_current_request_id, register_pending_request, unregister_pending_request,
+    RequestCancelledError,
+)
 from .registry import InstanceRegistry
 from .router import InstanceRouter
 from .health import cleanup_stale_instances, rediscover_instances
@@ -65,6 +70,18 @@ another, and a long scan makes that instance unresponsive. Prefer the batch and
 use `decompile_to_file` instead of decompiling functions one at a time.
 
 PERSISTENCE — renames, retypes and comments live in memory until `idb_save()`.
+
+PYTHON CONTEXTS — `py_eval(code=...)` uses a fresh namespace by default.
+Use `py_context(action="create", name="recovery", instance_id=...)`, then pass
+its `context_id` to `py_eval` to retain variables, functions and IDA imports.
+Use `py_context` list/inspect/reset/delete to manage explicit contexts. Contexts
+belong to one open IDB, survive MCP client reconnects, and are cleared on IDB
+close/switch or IDA exit. They are in-memory namespaces, not disk snapshots.
+Keep the selected IDA plugin updated before using newly added parameters/tools.
+
+CANCELLATION — send `notifications/cancelled` with the original client requestId.
+The server forwards cancellation to the exact downstream operation. Cancellation
+is cooperative, returns JSON-RPC -32800, and does not roll back earlier changes.
 """
 
 
@@ -445,7 +462,21 @@ class IdaMultiMcpServer:
                     "isError": False,
                 }
 
-        self.server.registry.methods["tools/call"] = custom_tools_call
+        def cancellable_tools_call(name: str, arguments: dict[str, Any] | None = None, _meta: dict | None = None) -> dict:
+            request_id = get_current_request_id()
+            event = register_pending_request(request_id) if request_id is not None else None
+            try:
+                if event is not None and event.is_set():
+                    raise RequestCancelledError("Request was cancelled before execution")
+                result = custom_tools_call(name, arguments, _meta)
+                if event is not None and event.is_set():
+                    raise RequestCancelledError("Request was cancelled")
+                return result
+            finally:
+                if event is not None:
+                    unregister_pending_request(request_id, event)
+
+        self.server.registry.methods["tools/call"] = cancellable_tools_call
 
     def _analysis_incomplete(self, instance_id: str | None) -> bool:
         """Whether the instance is still auto-analysing.
@@ -835,8 +866,10 @@ class IdaMultiMcpServer:
 
         # Always load static IDA tool schemas so tools are visible even
         # when no IDA instance is connected.
-        for tool_schema in _load_static_ida_tools():
-            schema = tool_schema.copy()
+        bundled_tools = _load_static_ida_tools()
+        bundled_names = {schema["name"] for schema in bundled_tools}
+        for tool_schema in bundled_tools:
+            schema = copy.deepcopy(tool_schema)
 
             # Require explicit instance_id for all IDA tools (avoid global active instance contention).
             input_schema = schema.get("inputSchema", {}) or {}
@@ -893,7 +926,13 @@ class IdaMultiMcpServer:
                     break
 
             for tool in ida_tools:
-                tool_schema = tool.copy()
+                # The installed catalogue is canonical for bundled tools.
+                # An older peer must not hide current parameters/docs merely
+                # because it was the first responsive instance. Still discover
+                # additional extension tools from the peer.
+                if tool.get("name") in bundled_names:
+                    continue
+                tool_schema = copy.deepcopy(tool)
                 input_schema = tool_schema.get("inputSchema", {}) or {}
                 properties = input_schema.get("properties", {}) or {}
                 required = input_schema.get("required", []) or []

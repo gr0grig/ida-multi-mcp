@@ -1,5 +1,7 @@
 from itertools import islice
 import struct
+import re
+import ast
 from typing import Annotated, Optional
 import ida_hexrays
 import ida_lines
@@ -592,6 +594,44 @@ def callees(
 # ============================================================================
 
 
+def _compile_search_pattern(pattern: str):
+    # Never use parse_binpat_str here: it can open modal confirmation dialogs.
+    # Build the byte/mask vectors ourselves for the public pattern syntax.
+    token = r'(?:[0-9A-Fa-f]{1,2}|\?\??|L?"(?:[^"\\]|\\.)*")'
+    if not isinstance(pattern, str) or not re.fullmatch(r'\s*' + token + r'(?:\s+' + token + r')*\s*', pattern):
+        raise ValueError('Invalid byte pattern: use hex bytes, ?/?? wildcards, or quoted strings')
+    data = bytearray()
+    mask = bytearray()
+    for match in re.finditer(token, pattern):
+        value = match.group()
+        if value in ('?', '??'):
+            data.append(0)
+            mask.append(0)
+        elif '"' in value:
+            wide = value.startswith('L')
+            text = ast.literal_eval(value[1:] if wide else value)
+            encoded = text.encode('utf-16le' if wide else 'utf-8')
+            data.extend(encoded)
+            mask.extend(b'\xff' * len(encoded))
+        else:
+            data.append(int(value, 16))
+            mask.append(255)
+    if not data:
+        raise ValueError('Empty byte pattern')
+    spec = ida_bytes.compiled_binpat_t()
+    spec.bytes = bytes(data)
+    spec.mask = bytes(mask)
+    compiled = ida_bytes.compiled_binpat_vec_t()
+    compiled.push_back(spec)
+    return compiled
+
+
+def _bin_search_address(start: int, end: int, compiled, flags: int) -> int:
+    result = ida_bytes.bin_search(start, end, compiled, flags)
+    # The compiled-pattern overload returns (address, pattern index) on IDA 9.
+    return result[0] if isinstance(result, tuple) else result
+
+
 @tool
 @idasync
 def find_bytes(
@@ -602,7 +642,9 @@ def find_bytes(
     offset: Annotated[int, "Skip first N matches (default: 0)"] = 0,
 ) -> list[dict]:
     """Search for byte patterns in the binary (supports wildcards with ??)"""
-    patterns = normalize_list_input(patterns)
+    # A single pattern may contain a quoted comma; the generic list normalizer
+    # splits comma-separated strings and strips JSON quotes.
+    patterns = [patterns] if isinstance(patterns, str) else patterns
 
     # Enforce max limit
     if limit <= 0 or limit > 10000:
@@ -615,27 +657,15 @@ def find_bytes(
         more = False
         try:
             # Parse the pattern
-            compiled = ida_bytes.compiled_binpat_vec_t()
-            err = ida_bytes.parse_binpat_str(
-                compiled, compat.inf_get_min_ea(), pattern, 16
-            )
-            if err:
-                results.append(
-                    {
-                        "pattern": pattern,
-                        "matches": [],
-                        "n": 0,
-                        "cursor": {"done": True},
-                    }
-                )
-                continue
+            compiled = _compile_search_pattern(pattern)
+            flags = ida_bytes.BIN_SEARCH_FORWARD | ida_bytes.BIN_SEARCH_NOSHOW
 
             # Search with early exit
             ea = compat.inf_get_min_ea()
             max_ea = compat.inf_get_max_ea()
             while ea != idaapi.BADADDR:
-                ea = ida_bytes.bin_search(
-                    ea, max_ea, compiled, ida_bytes.BIN_SEARCH_FORWARD
+                ea = _bin_search_address(
+                    ea, max_ea, compiled, flags
                 )
                 if ea != idaapi.BADADDR:
                     if skipped < offset:
@@ -644,14 +674,16 @@ def find_bytes(
                         matches.append(hex(ea))
                         if len(matches) >= limit:
                             # Check if there's more
-                            next_ea = ida_bytes.bin_search(
-                                ea + 1, max_ea, compiled, ida_bytes.BIN_SEARCH_FORWARD
+                            next_ea = _bin_search_address(
+                                ea + 1, max_ea, compiled, flags
                             )
                             more = next_ea != idaapi.BADADDR
                             break
                     ea += 1
-        except Exception:
-            pass
+        except Exception as exc:
+            results.append({"pattern": pattern, "matches": matches, "n": len(matches),
+                            "cursor": {"done": True}, "error": str(exc)})
+            continue
 
         if ida_kernwin.user_cancelled():
             # The deadline fired set_cancelled() while bin_search was running
@@ -810,11 +842,11 @@ def find(
             try:
                 ea = compat.inf_get_min_ea()
                 max_ea = compat.inf_get_max_ea()
-                mask = b"\xFF" * len(pattern_bytes)
+                compiled = _compile_search_pattern(pattern_bytes.hex(" "))
                 flags = ida_bytes.BIN_SEARCH_FORWARD | ida_bytes.BIN_SEARCH_NOSHOW
                 while ea != idaapi.BADADDR:
-                    ea = ida_bytes.bin_search(
-                        ea, max_ea, pattern_bytes, mask, len(pattern_bytes), flags
+                    ea = _bin_search_address(
+                        ea, max_ea, compiled, flags
                     )
                     if ea != idaapi.BADADDR:
                         if skipped < offset:
@@ -822,19 +854,19 @@ def find(
                         else:
                             matches.append(hex(ea))
                             if len(matches) >= limit:
-                                next_ea = ida_bytes.bin_search(
+                                next_ea = _bin_search_address(
                                     ea + 1,
                                     max_ea,
-                                    pattern_bytes,
-                                    mask,
-                                    len(pattern_bytes),
+                                    compiled,
                                     flags,
                                 )
                                 more = next_ea != idaapi.BADADDR
                                 break
                         ea += 1
-            except Exception:
-                pass
+            except Exception as exc:
+                results.append({"query": pattern_str, "matches": matches, "count": len(matches),
+                                "cursor": {"done": True}, "error": str(exc)})
+                continue
 
             if ida_kernwin.user_cancelled():
                 cursor = {"next": offset + len(matches), "cancelled": True}
@@ -859,7 +891,9 @@ def find(
                 try:
                     value = int(value, 0)
                 except ValueError:
-                    value = 0
+                    results.append({"query": value, "matches": [], "count": 0,
+                                    "cursor": {"done": True}, "error": "Invalid immediate value"})
+                    continue
 
             matches = []
             skipped = 0
@@ -884,10 +918,12 @@ def find(
                     if not seg or not (seg.perm & idaapi.SEGPERM_EXEC):
                         continue
                     for normalized, size, pattern_bytes in candidates:
+                        compiled = _compile_search_pattern(pattern_bytes.hex(" "))
                         ea = seg.start_ea
                         while ea != idaapi.BADADDR and ea < seg.end_ea:
-                            ea = ida_bytes.bin_search(
-                                ea, seg.end_ea, pattern_bytes, b"\xFF" * size, size, ida_bytes.BIN_SEARCH_FORWARD
+                            ea = _bin_search_address(
+                                ea, seg.end_ea, compiled,
+                                ida_bytes.BIN_SEARCH_FORWARD | ida_bytes.BIN_SEARCH_NOSHOW
                             )
                             if ea == idaapi.BADADDR:
                                 break
@@ -901,8 +937,9 @@ def find(
                                     skipped += 1
                                 else:
                                     matches.append(hex(insn_start))
-                                    if len(matches) >= limit:
+                                    if len(matches) > limit:
                                         more = True
+                                        matches = matches[:limit]
                                         break
 
                             ea += 1
@@ -911,8 +948,10 @@ def find(
                             break
                     if more:
                         break
-            except Exception:
-                pass
+            except Exception as exc:
+                results.append({"query": value, "matches": matches, "count": len(matches),
+                                "cursor": {"done": True}, "error": str(exc)})
+                continue
 
             if ida_kernwin.user_cancelled():
                 cursor = {"next": offset + len(matches), "cancelled": True}
@@ -1198,6 +1237,16 @@ def export_funcs(
                 "comments": get_all_comments(ea),
             }
 
+            if format == "c_header":
+                tif = ida_typeinf.tinfo_t()
+                if ida_nalt.get_tinfo(tif, func.start_ea):
+                    identifier = re.sub(r'[^A-Za-z0-9_]', '_', func_data["name"])
+                    if identifier and identifier[0].isdigit():
+                        identifier = '_' + identifier
+                    func_data["declaration"] = ida_typeinf.print_tinfo(
+                        "", 0, 0, ida_typeinf.PRTYPE_1LINE, tif, identifier, ""
+                    )
+
             if format == "json":
                 func_data["asm"] = get_assembly_lines(ea)
                 func_data["code"] = decompile_function_safe(ea)
@@ -1212,8 +1261,8 @@ def export_funcs(
         # Generate C header file
         lines = ["// Auto-generated by ida-multi-mcp", ""]
         for func in results:
-            if "prototype" in func and func["prototype"]:
-                lines.append(f"{func['prototype']};")
+            if func.get("declaration"):
+                lines.append(f"{func['declaration'].rstrip(';')};")
         return {"format": "c_header", "content": "\n".join(lines)}
 
     elif format == "prototypes":
@@ -1448,8 +1497,8 @@ def insn_query(
 
     for pattern in queries:
         mnem = str(pattern.get("mnem", "")).strip().lower()
-        offset = pattern.get("offset", 0)
-        count = min(pattern.get("count", 500), 5000)
+        offset = max(0, pattern.get("offset", 0))
+        count = max(1, min(pattern.get("count", 500), 5000))
 
         op0 = pattern.get("op0")
         op1 = pattern.get("op1")
@@ -1457,6 +1506,8 @@ def insn_query(
         op_any = pattern.get("op_any")
 
         try:
+            op0, op1, op2, op_any = [int(value, 0) if isinstance(value, str) else value
+                                    for value in (op0, op1, op2, op_any)]
             ranges, range_error = _resolve_insn_scan_ranges(pattern, allow_broad=not mnem)
             if range_error:
                 results.append({"pattern": pattern, "error": range_error, "matches": []})
@@ -1464,7 +1515,7 @@ def insn_query(
 
             matched_addrs, more, scanned, capped, total = _scan_insn_ranges(
                 ranges, mnem, op0, op1, op2, op_any,
-                count=count, offset=offset, max_scan_insns=500_000,
+                limit=count, offset=offset, max_scan_insns=500_000,
             )
 
             matches = []

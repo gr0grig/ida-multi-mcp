@@ -22,7 +22,7 @@ from types import UnionType
 from urllib.parse import urlparse, parse_qs
 from io import BufferedIOBase
 
-from .jsonrpc import JsonRpcRegistry, JsonRpcError, JsonRpcException, get_current_request_id, register_pending_request, unregister_pending_request, cancel_request
+from .jsonrpc import JsonRpcRegistry, JsonRpcError, JsonRpcException, get_current_request_id, register_pending_request, unregister_pending_request, cancel_request, reserve_pending_request
 
 class McpToolError(Exception):
     def __init__(self, message: str):
@@ -508,10 +508,25 @@ class McpServer:
         inflight_lock = threading.Lock()
 
         def submit(request: bytes) -> None:
-            future = executor.submit(handle, request)
+            obj = json.loads(request)
+            request_id = obj.get("id")
+            reserved = None
+            if obj.get("method") == "tools/call" and isinstance(request_id, (int, str)):
+                reserved = reserve_pending_request(request_id)
+            try:
+                future = executor.submit(handle, request)
+            except BaseException:
+                if reserved is not None:
+                    unregister_pending_request(request_id, reserved)
+                raise
             with inflight_lock:
                 inflight.add(future)
-            future.add_done_callback(lambda f: inflight.discard(f))
+            def finished(f):
+                with inflight_lock:
+                    inflight.discard(f)
+                if reserved is not None:
+                    unregister_pending_request(request_id, reserved)
+            future.add_done_callback(finished)
 
         try:
             while True:
@@ -851,6 +866,8 @@ class McpServer:
 
     def _type_to_json_schema(self, py_type: Any) -> dict:
         """Convert Python type hint to JSON schema object"""
+        if py_type is Any:
+            return {}
         origin = get_origin(py_type)
         # Annotated[T, "description"]
         if origin is Annotated:
