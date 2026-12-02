@@ -71,6 +71,12 @@ use `decompile_to_file` instead of decompiling functions one at a time.
 
 PERSISTENCE — renames, retypes and comments live in memory until `idb_save()`.
 
+LARGE RESULTS — for a truncated response, the text before the truncation
+notice is the first page of the serialized JSON. Append chunks from
+`get_cached_output` starting at the offset in the notice, then parse the JSON.
+The structured result contains a preview. Use offset 0 to read the full JSON
+from the cache when starting from that preview.
+
 PYTHON CONTEXTS — `py_eval(code=...)` uses a fresh namespace by default.
 Use `py_context(action="create", name="recovery", instance_id=...)`, then pass
 its `context_id` to `py_eval` to retain variables, functions and IDA imports.
@@ -439,18 +445,17 @@ class IdaMultiMcpServer:
                     cache_id = cache.store(structured_text, tool_name=name, instance_id=instance_id)
 
                     preview_structured = _schema_preserving_preview(structured, max_output)
-                    preview_text = _json_text(preview_structured)
 
                     truncation_notice = (
                         f"\n\n--- TRUNCATED ---\n"
-                        f"Showing ~{max_output:,} of {total_chars:,} chars ({total_chars - max_output:,} remaining)\n"
+                        f"Showing {max_output:,} of {total_chars:,} chars ({total_chars - max_output:,} remaining)\n"
                         f"cache_id: {cache_id}\n"
                         f"To get more: get_cached_output(cache_id='{cache_id}', offset={max_output})"
                     )
 
                     return {
                         "content": [
-                            {"type": "text", "text": preview_text[:max_output] + truncation_notice}
+                            {"type": "text", "text": structured_text[:max_output] + truncation_notice}
                         ] + analysis_note,
                         "structuredContent": preview_structured,
                         "isError": False,
@@ -795,11 +800,11 @@ class IdaMultiMcpServer:
                 "properties": {
                     "cache_id": {
                         "type": "string",
-                        "description": "Cache ID from the _truncated metadata of a previous response"
+                        "description": "Cache ID from the truncation notice in the previous response's text content"
                     },
                     "offset": {
                         "type": "integer",
-                        "description": "Starting character position (default: 0)"
+                        "description": "Character offset in the full serialized JSON, starting at 0. Use the offset from the truncation notice to continue its text page."
                     },
                     "size": {
                         "type": "integer",

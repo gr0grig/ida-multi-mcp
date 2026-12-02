@@ -142,7 +142,7 @@ class TestProxiedTruncation:
         iid = reg.register(pid=1, port=9999, idb_path="/t.i64",
                            binary_name="t.exe", host="127.0.0.1")
 
-        big_result = {"data": "x" * 20000}
+        big_result = {"data": "Мультимедиа 🎵\n" * 1800}
         ida_response = {
             "content": [{"type": "text", "text": json.dumps(big_result)}],
             "structuredContent": big_result,
@@ -152,14 +152,21 @@ class TestProxiedTruncation:
         with patch.object(server.router, "route_request", return_value=ida_response):
             resp = _call(server, "tools/call", {
                 "name": "some_ida_tool",
-                "arguments": {"instance_id": iid, "max_output_chars": 500},
+                "arguments": {"instance_id": iid, "max_output_chars": 3000},
             })
 
         result = resp["result"]
         assert result["isError"] is False
         text = result["content"][0]["text"]
-        assert "TRUNCATED" in text
-        assert "cache_id" in text
+        prefix, notice = text.split("\n\n--- TRUNCATED ---\n")
+        cache_id = notice.split("cache_id: ")[1].splitlines()[0]
+        assert len(prefix) == 3000
+        assert "offset=3000" in notice
+        tail = _call(server, "tools/call", {
+            "name": "get_cached_output",
+            "arguments": {"cache_id": cache_id, "offset": 3000, "size": 0},
+        })["result"]["structuredContent"]
+        assert json.loads(prefix + tail["chunk"]) == big_result
 
 
 # ---------------------------------------------------------------------------

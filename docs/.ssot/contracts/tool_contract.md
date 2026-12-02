@@ -1,6 +1,6 @@
 # Tool Federation Contract
 
-Last updated: 2026-12-02
+Last updated: 2026-12-03
 Version: v1.1
 
 ## Authority
@@ -14,6 +14,8 @@ This contract defines the central MCP server's tool schema federation and large-
 ## Output Rules
 - Large outputs may be served as preview + cache pagination.
 - Cache retrieval is performed via `get_cached_output` using offset/size.
+- The text before the truncation notice is an exact prefix of the cached JSON. The notice gives the next character offset. Concatenating that prefix with the remaining chunks must reproduce the full serialized result, including Unicode and JSON escapes.
+- Clients reading only the structured preview can retrieve the full serialized result from offset zero.
 
 ## Python Execution Contexts
 - `py_eval` without `context_id` uses a fresh namespace; existing stateless callers retain their behavior.
