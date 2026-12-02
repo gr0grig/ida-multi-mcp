@@ -2,8 +2,10 @@ from typing import Annotated
 import ast
 import io
 import sys
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 import idaapi
 import idc
 import ida_bytes
@@ -150,6 +152,29 @@ def _optional_ida_import(module_name):
     return _OPTIONAL_IDA_MODULE_CACHE[module_name]
 
 
+@contextmanager
+def _silent_type_declarations():
+    """Keep IDAPython's native type class and silence C parsing on the request thread."""
+    cls = ida_typeinf.tinfo_t
+    original = cls.__init__
+    owner = threading.get_ident()
+
+    def initialize(instance, *args, **kwargs):
+        if (args and isinstance(args[0], str) and len(args) <= 3
+                and threading.get_ident() == owner):
+            decl = args[0]
+            til = args[1] if len(args) > 1 else None
+            flags = args[2] if len(args) > 2 else 0
+            args = (decl, til, flags | ida_typeinf.PT_SIL)
+        original(instance, *args, **kwargs)
+
+    try:
+        cls.__init__ = initialize
+        yield
+    finally:
+        cls.__init__ = original
+
+
 def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = False) -> str | None:
     tree = ast.parse(code, mode="exec")
 
@@ -203,6 +228,7 @@ def py_eval(
     pass a py_context(create) ID to reuse variables, functions and IDA imports.
     Each context belongs to this IDB and is cleared on database close/switch.
     Prebound IDA helpers and restricted builtins are refreshed on every call.
+    Invalid C declarations passed to tinfo_t raise a Python error silently.
     Errors/cancellation can leave partial Python and IDB changes; reset the
     context explicitly when needed. Contexts are in memory, not disk snapshots.
     """
@@ -328,7 +354,8 @@ def py_eval(
             else:
                 context["namespace"].update(exec_globals)
                 exec_globals = context["namespace"]
-        result_value = _execute_py_eval_code(code, exec_globals, persistent=context is not None)
+        with _silent_type_declarations():
+            result_value = _execute_py_eval_code(code, exec_globals, persistent=context is not None)
         if context is not None:
             context["last_status"] = "ok"
 

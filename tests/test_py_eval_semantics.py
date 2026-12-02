@@ -106,6 +106,7 @@ def _loaded_api_python():
         )
         for name in ida_modules:
             sys.modules[name] = _module(name, MARKER=name)
+        sys.modules["ida_typeinf"].tinfo_t = type("tinfo_t", (), {})
 
         spec = importlib.util.spec_from_file_location(
             "ida_multi_mcp.ida_mcp.api_python",
@@ -123,6 +124,36 @@ def _loaded_api_python():
 
 
 class PyEvalSemanticsTest(unittest.TestCase):
+    def test_string_type_constructor_silences_only_request_thread_and_restores_class(self):
+        import threading
+
+        calls = []
+
+        class TypeInfo:
+            def __init__(self, *args, **kwargs):
+                calls.append((args, kwargs))
+                if args and args[0] == "invalid":
+                    raise ValueError("invalid C declaration")
+
+        with _loaded_api_python() as api:
+            api.ida_typeinf.tinfo_t = TypeInfo
+            api.ida_typeinf.PT_SIL = 4
+            api.idaapi.tinfo_t = TypeInfo
+            original = TypeInfo.__init__
+            with api._silent_type_declarations():
+                worker = threading.Thread(target=TypeInfo, args=("other thread",))
+                worker.start()
+                worker.join()
+                api.idaapi.tinfo_t("long", None, 16)
+                api.ida_typeinf.tinfo_t(name="existing")
+            failure = api.py_eval("from ida_typeinf import tinfo_t\ntinfo_t('invalid')")
+            self.assertIn("invalid C declaration", failure["stderr"])
+            self.assertEqual(calls, [
+                (("other thread",), {}), (("long", None, 20), {}),
+                ((), {"name": "existing"}), (("invalid", None, 4), {}),
+            ])
+            self.assertIs(TypeInfo.__init__, original)
+
     def test_lazy_import_accepts_standard_import_signature(self):
         with _loaded_api_python() as api_python:
             imported = api_python._lazy_ida_import("ida_gdl", {}, {}, (), 0)

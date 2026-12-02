@@ -2569,7 +2569,7 @@
   },
   {
     "name": "py_eval",
-    "description": "Execute Python code in IDA context.\n    Returns dict with result/stdout/stderr.\n    Has access to all IDA API modules.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
+    "description": "Execute Python code in IDA context.\n    Returns dict with result/stdout/stderr.\n    Has access to all IDA API modules.\n    Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;\n    pass a py_context(create) ID to reuse variables, functions and IDA imports.\n    Each context belongs to this IDB and is cleared on database close/switch.\n    Prebound IDA helpers and restricted builtins are refreshed on every call.\n    Invalid C declarations passed to tinfo_t raise a Python error silently.\n    Errors/cancellation can leave partial Python and IDB changes; reset the\n    context explicitly when needed. Contexts are in memory, not disk snapshots.",
     "inputSchema": {
       "type": "object",
       "properties": {
