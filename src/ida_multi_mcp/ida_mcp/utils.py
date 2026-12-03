@@ -239,6 +239,7 @@ class TypeEdit(TypedDict, total=False):
     kind: Annotated[str, "Type of entity (auto-detected if omitted)"]
     signature: Annotated[str, "Function signature (for kind=function)"]
     variable: Annotated[str, "Local variable name (for kind=local)"]
+    local_id: Annotated[str, "Definition and storage identifier returned by list_locals"]
 
 
 class StackVarDecl(TypedDict):
@@ -861,21 +862,6 @@ def refresh_decompiler_ctext(fn_addr: int):
     )
     if cfunc:
         cfunc.refresh_func_ctext()
-
-
-class my_modifier_t(ida_hexrays.user_lvar_modifier_t):
-    def __init__(self, var_name: str, new_type: ida_typeinf.tinfo_t):
-        ida_hexrays.user_lvar_modifier_t.__init__(self)
-        self.var_name = var_name
-        self.new_type = new_type
-
-    def modify_lvars(self, lvinf):
-        for lvar_saved in lvinf.lvvec:
-            lvar_saved: ida_hexrays.lvar_saved_info_t
-            if lvar_saved.name == self.var_name:
-                lvar_saved.type = self.new_type
-                return True
-        return False
 
 
 def parse_decls_ctypes(decls: str, hti_flags: int) -> tuple[int, list[str]]:

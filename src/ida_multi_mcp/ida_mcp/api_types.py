@@ -20,7 +20,6 @@ from .utils import (
     parse_address,
     get_type_by_name,
     parse_decls_ctypes,
-    my_modifier_t,
     StructureMember,
     StructureDefinition,
     StructRead,
@@ -265,6 +264,78 @@ def search_structs(
 # ============================================================================
 
 
+def _local_id(ea, var):
+    if var.is_stk_var():
+        loc = f"s{var.get_stkoff():x}"
+    elif var.is_reg1():
+        loc = f"r{var.get_reg1()}"
+    elif var.is_reg2():
+        loc = f"r{var.get_reg1()},{var.get_reg2()}"
+    else:
+        loc = ida_hexrays.print_vdloc(var.location, var.width)
+    return f"{ea:x}:{var.defea:x}:{loc}"
+
+
+@tool
+@idasync
+def list_locals(
+    addr: Annotated[str, "Function address"],
+    offset: Annotated[int, "First variable index"] = 0,
+    count: Annotated[int, "Maximum variables per page"] = 100,
+) -> dict:
+    """List current Hex-Rays locals, including automatic temporaries and arguments.
+
+    Pass local_id to set_type to select the definition and storage in this IDB.
+    """
+    if offset < 0 or count < 1:
+        return {"error": "Expected nonnegative offset and positive count"}
+    cf = ida_hexrays.decompile(parse_address(addr))
+    cf.get_pseudocode()
+    vars_ = cf.get_lvars()
+    end = min(len(vars_), offset + count)
+    rows = []
+    for i in range(offset, end):
+        var = vars_[i]
+        rows.append({"local_id": _local_id(cf.entry_ea, var), "name": var.name,
+                     "type": str(var.type()), "width": var.width,
+                     "location": ida_hexrays.print_vdloc(var.location, var.width),
+                     "argument": var.is_arg_var, "user_type": var.has_user_type})
+    return {"addr": hex(cf.entry_ea), "total": len(vars_), "locals": rows,
+            "next_offset": end if end < len(vars_) else None}
+
+
+def _set_local_type(ea, edit):
+    cf = ida_hexrays.decompile(ea)
+    cf.get_pseudocode()
+    key = edit.get("local_id")
+    name = edit.get("variable")
+    matches = [v for v in cf.get_lvars()
+               if (key or name) and (not key or _local_id(ea, v) == key)
+               and (not name or v.name == name)]
+    if len(matches) != 1:
+        raise ValueError("Expected one current local; refresh list_locals and select its local_id")
+    var = matches[0]
+    tif = ida_typeinf.tinfo_t()
+    if not tif.get_named_type(None, edit["ty"]):
+        tif = ida_typeinf.tinfo_t(edit["ty"], None, ida_typeinf.PT_SIL)
+    if not var.accepts_type(tif):
+        raise ValueError("Hex-Rays cannot apply the requested type to this local")
+    saved = ida_hexrays.lvar_saved_info_t()
+    saved.ll = ida_hexrays.lvar_locator_t(var.location, var.defea)
+    saved.type = tif
+    if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_TYPE, saved):
+        raise ValueError("Could not save local type")
+    ida_hexrays.mark_cfunc_dirty(ea)
+    fresh = ida_hexrays.decompile(ea)
+    fresh.get_pseudocode()
+    current = [v for v in fresh.get_lvars() if v.defea == saved.ll.defea
+               and v.location.compare(saved.ll.location) == 0]
+    if len(current) != 1 or not current[0].has_user_type or not current[0].type().equals_to(tif):
+        raise ValueError("Local setting was saved, but decompilation did not confirm the requested type")
+    return {"edit": edit, "ok": True, "error": None, "type": str(current[0].type()),
+            "local_id": _local_id(ea, current[0])}
+
+
 @tool
 @idasync
 def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
@@ -288,7 +359,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
             if not kind:
                 if "signature" in edit:
                     kind = "function"
-                elif "variable" in edit:
+                elif "variable" in edit or "local_id" in edit:
                     kind = "local"
                 elif "addr" in edit:
                     # Check if address points to a function
@@ -347,16 +418,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
                     results.append({"edit": edit, "error": "Function not found"})
                     continue
 
-                new_tif = ida_typeinf.tinfo_t(edit["ty"], None, ida_typeinf.PT_SIL)
-                modifier = my_modifier_t(edit["variable"], new_tif)
-                success = ida_hexrays.modify_user_lvars(func.start_ea, modifier)
-                results.append(
-                    {
-                        "edit": edit,
-                        "ok": success,
-                        "error": None if success else "Failed to apply type",
-                    }
-                )
+                results.append(_set_local_type(func.start_ea, edit))
 
             elif kind == "stack":
                 func = idaapi.get_func(parse_address(edit["addr"]))

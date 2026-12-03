@@ -4,6 +4,7 @@ This is a fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-m
 
 | Command | What changed |
 | --- | --- |
+| `list_locals` (new), `set_type` | Identify automatic locals by definition and storage and verify a local type change by decompiling again. |
 | `analyze_batch` | Request a warning-only summary with per-function failures. |
 | `decompile` | Select a pseudocode window around a literal match or mapped instruction address. |
 | `diff_before_after` | Request a unified diff with configurable context after applying a change. |

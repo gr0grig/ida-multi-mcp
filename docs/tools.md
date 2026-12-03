@@ -77,3 +77,7 @@ Pass the target `instance_id` with each call. Implementation and schemas are in 
 ## Batch warning review
 
 Pass `warnings_only=true` to `analyze_batch` to freshly decompile each supplied function. The one-element result list contains the request count, successful count, warning-bearing functions and separate per-address failures. The response omits pseudocode.
+
+## Local variables
+
+Call `list_locals(addr)` for names, types, storage and per-function local IDs. Page with `offset` and `count`. Pass the ID as `local_id` in a `set_type` edit with the same function address and a `ty`. A unique current `variable` name also works. A stale or ambiguous selection returns an error. Success requires a fresh decompilation that confirms the saved type. After a verification error, inspect the current locals before retrying.

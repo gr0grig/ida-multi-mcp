@@ -2314,6 +2314,33 @@
     }
   },
   {
+    "name": "list_locals",
+    "description": "List current Hex-Rays locals, including automatic temporaries and arguments.\n\n    Pass local_id to set_type to select the definition and storage in this IDB.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string",
+          "description": "Function address"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "First variable index"
+        },
+        "count": {
+          "type": "integer",
+          "description": "Maximum variables per page"
+        }
+      },
+      "required": [
+        "addr"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "lookup_funcs",
     "description": "Resolve functions by address or by name; the form is auto-detected.\n\n    Accepts 0x-prefixed addresses, sub_XXXX names, or real symbol names. Use\n    this to turn a name from decompiler output into an address to work with.",
     "inputSchema": {
@@ -3102,6 +3129,10 @@
                   "variable": {
                     "type": "string",
                     "description": "Local variable name (for kind=local)"
+                  },
+                  "local_id": {
+                    "type": "string",
+                    "description": "Definition and storage identifier returned by list_locals"
                   }
                 },
                 "required": [],
@@ -3134,6 +3165,10 @@
                 "variable": {
                   "type": "string",
                   "description": "Local variable name (for kind=local)"
+                },
+                "local_id": {
+                  "type": "string",
+                  "description": "Definition and storage identifier returned by list_locals"
                 }
               },
               "required": [],
