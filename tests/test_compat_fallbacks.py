@@ -193,3 +193,20 @@ def test_missing_required_apis_silent_on_healthy_ida(load):
     compat = load(kernel_version="9.3")
     assert compat.missing_required_apis() == []
     compat.assert_supported_ida()
+
+
+def test_types_resource_uses_compat_ordinal_limit(load):
+    import ast
+    from pathlib import Path
+    compat = load(kernel_version="9.2", absent=("ida_typeinf.get_ordinal_qty",))
+    ti = sys.modules["ida_typeinf"]
+    ti.get_ordinal_limit.return_value = 4
+    ti.tinfo_t.return_value.get_numbered_type.side_effect = [True, False, True]
+    ti.tinfo_t.return_value.get_type_name.return_value = "sample"
+    source = Path(__file__).parents[1] / "src/ida_multi_mcp/ida_mcp/api_resources.py"
+    node = next(n for n in ast.parse(source.read_text("utf8")).body
+                if isinstance(n, ast.FunctionDef) and n.name == "types_resource")
+    node.decorator_list = []
+    ns = {"compat": compat, "ida_typeinf": ti}
+    exec(compile(ast.Module([node], []), str(source), "exec"), ns)
+    assert [r["ordinal"] for r in ns["types_resource"]()] == [1, 3]

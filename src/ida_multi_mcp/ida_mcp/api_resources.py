@@ -172,7 +172,7 @@ def selection_resource() -> dict:
 def types_resource() -> list[dict]:
    """Get all local types"""
    types = []
-   for ordinal in range(1, ida_typeinf.get_ordinal_qty(None)):
+   for ordinal in range(1, compat.get_ordinal_limit()):
       tif = ida_typeinf.tinfo_t()
       if tif.get_numbered_type(None, ordinal):
          name = tif.get_type_name()
