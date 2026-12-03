@@ -895,7 +895,7 @@
   },
   {
     "name": "decomp_scan",
-    "description": "Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage.",
+    "description": "Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks for an applied entry signature without decompiling when selected alone. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -911,7 +911,7 @@
               "type": "string"
             }
           ],
-          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict. data: global_name, absolute_memory, untyped_constant. prototypes: return_cast, call_signature, argument_type, register_argument, return_width. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits. control_flow: jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion"
+          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict. data: global_name, absolute_memory, untyped_constant. prototypes: function_prototype, callback_prototype, return_cast, call_signature, argument_type, register_argument, return_width. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits. control_flow: jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion"
         },
         "addrs": {
           "anyOf": [

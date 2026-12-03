@@ -1357,16 +1357,22 @@ def test_restore_callback_prototypes(build, tmp_path, architecture, optimization
             bad_type = re.search(r"\*(Bad\w+)\)", declaration)[1]
             c.declare("typedef " + declaration + ";")
             set_hook_type("Callback", bad_type)
-            mismatch = c.scan(
-                addrs=c.exports["wire_default"], kinds="callback_prototype"
-            )["findings"]
-            assert any(
-                r["subject"] == "field Hooks.run"
-                and "callback use requires" in r["evidence"]
-                for r in mismatch
-            ), mismatch
+            c.types(pass_argument=typed_arg.replace("Callback cb", f"{bad_type} cb"))
+            for name, subject in (
+                ("wire_default", "field Hooks.run"),
+                ("pass_argument", "argument cb"),
+            ):
+                mismatch = c.scan(addrs=c.exports[name], kinds="callback_prototype")[
+                    "findings"
+                ]
+                assert any(
+                    row["subject"] == subject
+                    and "callback use requires" in row["evidence"]
+                    for row in mismatch
+                ), mismatch
             set_hook_type(bad_type, "Callback")
-            assert not subjects(c, "wire_default")
+            c.types(pass_argument=typed_arg)
+            assert not subjects(c, "wire_default") and not subjects(c, "pass_argument")
         for name, new_name in (
             ("via_local", "selected"),
             ("choose_callback", "result"),

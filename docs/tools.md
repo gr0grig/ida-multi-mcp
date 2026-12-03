@@ -90,7 +90,7 @@ Each finding has a rule ID, the function entry, the evidence address, an explana
 | `globals` | `global_name` | Standalone IDB scan of defined objects in data and BSS segments, including objects without references |
 | `layout` | `raw_fields`, `pointer_stride`, `field_type`, `type_conflict`, `object_type`, `table_element` | Byte offsets and access widths grouped by object, scalar address arithmetic with variable indices, placeholder members, casts between records, method-table stores and indexed loads wider than the declared element |
 | `data` | `global_name`, `absolute_memory`, `untyped_constant` | Referenced data symbols, raw addresses and unnamed discriminants in switch tables, comparisons and lowered subtraction chains |
-| `prototypes` | `return_cast`, `argument_type`, `call_signature`, `register_argument`, `return_width` | Caller/callee type evidence, Hex-Rays diagnostics and ABI checks. On x86-32 the scanner also checks stack cleanup at RET, incoming registers overwritten before use, and partial EAX definitions in straight-line leaf returns |
+| `prototypes` | `function_prototype`, `callback_prototype`, `return_cast`, `argument_type`, `call_signature`, `register_argument`, `return_width` | Caller/callee type evidence, Hex-Rays diagnostics and ABI checks. On x86-32 the scanner also checks stack cleanup at RET, incoming registers overwritten before use, and partial EAX definitions in straight-line leaf returns |
 | `virtual_calls` | `method_table`, `virtual_slot` | Function pointers stored as a table at object offset zero and indirect calls through the receiver's table |
 | `width` | `partial_value`, `bit_coercion`, `packed_bits` | Partial-register helpers, pair/coercion helpers and masked bit assembly |
 | `control_flow` | `jumpout`, `noreturn`, `ida_problem`, `decompile_failed`, `warning` | Escaping control flow, x86-32 RET in a function marked noreturn, IDA Problems within function chunks, native failure reasons and other Hex-Rays warnings |
@@ -100,6 +100,20 @@ Each finding has a rule ID, the function entry, the evidence address, an explana
 `type_conflict` flags a direct pointer cast between sibling records even when they share a base. It follows typedefs and accepts casts between a record and its base or embedded record at offset zero. For multiple inheritance, inspect the pointer adjustment to a secondary base. `field_type` reports the declaring record of a placeholder reached through nested arrays.
 
 On MSVC x64, a virtual method call and an ordinary callback with no arguments can compile to identical instructions. If Hex-Rays recovers no receiver argument, `virtual_slot` has insufficient evidence to distinguish them. Recover the receiver and table types from other uses, then verify the call with `decompile`.
+
+### Function and callback prototypes
+
+Use `kinds="function_prototype"` to find function entries without an applied signature. This selector reads IDA's type information directly and works even when Hex-Rays cannot decompile the function. IDA marks user and type-library declarations as definitive. An automatically inferred prototype can appear in pseudocode while the entry still produces a `review` finding.
+
+Use `kinds="callback_prototype"` to inspect indirect calls, callback assignments, function-pointer casts and arguments passed to callback parameters. The `subject` identifies the argument, local, global, record field, indexed slot or function return that needs attention. When two applied declarations are available, the scanner can report an incompatible registration or forwarded argument. A call through an untyped pointer alone may leave the calling convention, argument count or result width ambiguous.
+
+For example, if the result names `field Hooks.run` and the callback implementation has a verified signature, declare the matching function-pointer typedef and use `set_type` with `kind="field"` to apply it to the field. For a local callback, select its `local_id` with `list_locals`. For a callback parameter or return, update the function signature. Rescan the caller and the implementation, then inspect the call in fresh pseudocode. On x64, Hex-Rays may retain a separate operand type at an indirect call. When the ABI is known, the callback fixture demonstrates applying the verified signature to that call operand via `py_eval`.
+
+### Live recovery tests
+
+The live recovery suite was tested on **IDA Pro 9.2** on Windows. It exercises every rule advertised in the `decomp_scan` schema. The tests reopen saved IDBs in a new IDA process and check the recovered types or pseudocode alongside the scan results. The code-generation cases also verify that expected `remnant` findings remain visible when requested.
+
+Run `python -m pytest tests/test_decomp_scan_gui.py -k callback_prototypes` for the [callback fixture](../tests/fixtures/decomp_callbacks.c). Its native self-check exercises both callback implementations. The IDA tests cover MSVC x86 and x64 at `/O1` and `/O2`, including a callback stored in an array, a callback returned from a factory, registration without a call, and forwarding a callback to a typed parameter. At both registration and forwarding sites, they inject a wrong argument count and return width on both architectures and a wrong calling convention on x86. After repair, they read the saved calling convention, argument types and return width directly from IDA and check the indirect calls in pseudocode.
 
 The [C++ fixture](../tests/fixtures/decomp_inheritance.cpp) exercises both x86 and x64 with MSVC `/O1` and `/O2`. Run `python -m pytest tests/test_decomp_scan_gui.py -k inheritance` with the GUI test environment described below to repeat the scan, type repairs and saved-IDB checks.
 
