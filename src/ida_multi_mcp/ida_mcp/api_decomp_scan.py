@@ -729,7 +729,11 @@ class Inspection:
         elif op in (hx.cot_memref, hx.cot_memptr):
             tif = _target_type(e.x.type)
             if tif.is_udt():
-                _, member = tif.get_udm_by_offset(e.m * 8)
+                # Hex-Rays stores an ordinal for union accesses and a byte offset for structs.
+                if tif.is_union():
+                    _, member = tif.get_udm(e.m)
+                else:
+                    _, member = tif.get_udm_by_offset(e.m * 8)
                 if member and PLACEHOLDER.fullmatch(member.name):
                     self.add(
                         "field_type",
@@ -1085,7 +1089,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. type_conflict includes casts between sibling record pointers. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. type_conflict includes casts between sibling record pointers. field_type checks the selected union member. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0

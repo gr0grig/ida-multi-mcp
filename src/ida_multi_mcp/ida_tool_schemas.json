@@ -895,7 +895,7 @@
   },
   {
     "name": "decomp_scan",
-    "description": "Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. type_conflict includes casts between sibling record pointers. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage.",
+    "description": "Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. type_conflict includes casts between sibling record pointers. field_type checks the selected union member. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2971,7 +2971,7 @@
   },
   {
     "name": "rename",
-    "description": "Unified rename operation for functions, globals, locals, and stack variables",
+    "description": "Rename functions, globals, locals, and stack variables. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings.",
     "inputSchema": {
       "type": "object",
       "properties": {

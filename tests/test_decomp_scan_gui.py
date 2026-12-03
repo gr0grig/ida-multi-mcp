@@ -149,7 +149,9 @@ def gui(input_file):
 def build(tmp_path, monkeypatch):
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
 
-    def compile_sample(name, architecture="x86", optimization="/O1"):
+    def compile_sample(
+        name, architecture="x86", optimization="/O1", *, native_entry=None
+    ):
         tools = Path(os.environ["MSVC_X86_BIN"])
         if architecture == "x64":
             tools = Path(os.environ.get("MSVC_X64_BIN", tools.parent / "x64"))
@@ -187,6 +189,22 @@ def build(tmp_path, monkeypatch):
             cwd=tmp_path,
             check=True,
         )
+        if native_entry:
+            check = tmp_path / (src.stem + ".exe")
+            subprocess.run(
+                [
+                    tools / "link.exe",
+                    "/nologo",
+                    "/nodefaultlib",
+                    "/subsystem:console",
+                    "/entry:" + native_entry,
+                    "/out:" + str(check),
+                    "fixture.obj",
+                ],
+                cwd=tmp_path,
+                check=True,
+            )
+            subprocess.run([check], cwd=tmp_path, check=True, timeout=10)
         return dst
 
     return compile_sample
@@ -338,6 +356,174 @@ def test_restore_inheritance_and_nested_arrays(
         save_and_verify(c, saved)
     with gui(saved) as c:
         verify_restored(c)
+
+
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+@pytest.mark.parametrize("optimization", ["/O1", "/O2"])
+def test_restore_advanced_cpp(build, tmp_path, architecture, optimization):
+    src = build(
+        "decomp_advanced_cpp.cpp",
+        architecture,
+        optimization,
+        native_entry="check_fixture",
+    )
+    saved = tmp_path / "restored.i64"
+    with gui(src) as c:
+        c.verify_findings(
+            {
+                "read_left": "raw_fields",
+                "read_right": "raw_fields",
+                "narrow_sample": "pointer_stride",
+                "wide_sample": "pointer_stride",
+                "both_paths": "raw_fields",
+                "scoped_read": "local_name",
+            }
+        )
+        method_cc = "__thiscall" if architecture == "x86" else "__fastcall"
+        c.declare(
+            "struct BranchMap { int self_delta, shared_delta; };",
+            "struct LeftView { const BranchMap *vbtable; int left; };",
+            "struct RightView { const BranchMap *vbtable; int right; };",
+            "struct DiamondBody { LeftView left; RightView right; int pivot; };",
+            "struct SharedView { int shared; }; struct DiamondView { DiamondBody body; SharedView common; };",
+            "struct NarrowCell { unsigned short tag; short sample; };",
+            "struct WideCell { unsigned short tag; int sample; };",
+            "struct NarrowBlock { unsigned sequence; NarrowCell cells[3]; };",
+            "struct WideBlock { unsigned sequence; WideCell cells[5]; };",
+            "union Payload { unsigned code; int number; unsigned field_2; };",
+            "struct Tagged { unsigned kind; Payload payload; };",
+            "struct Prefix { int prefix; }; struct Tail { int bias; };",
+            "struct __cppobj Receiver : Prefix, Tail {};",
+            "struct MemberAction { "
+            f"int ({method_cc} *code)(const Tail *, int); int adjust; }};",
+        )
+        c.types(
+            read_left="int __cdecl f(const LeftView *arm)",
+            read_right="int __cdecl f(const RightView *arm)",
+            both_paths="int __cdecl f(const DiamondView *object)",
+            narrow_sample="int __cdecl f(const NarrowBlock *block, unsigned index)",
+            wide_sample="int __cdecl f(const WideBlock *block, unsigned index)",
+            mask_bits="unsigned __cdecl f(const Tagged *record)",
+            direct_number="int __cdecl f(const Payload *payload)",
+            invoke_member="int __cdecl f(const Receiver *object, MemberAction action, int value)",
+            scoped_read="int __cdecl f(volatile int *count, int input)",
+        )
+
+        def select_member(function, wanted):
+            entry = c.exports[function]
+            heads = ast.literal_eval(
+                c.python(f"import idautils\nprint(list(idautils.FuncItems({entry})))")
+            )
+            accesses = [
+                (ea, row)
+                for ea in heads
+                for row in c.call("union_selection", addr=hex(ea))["expressions"]
+            ]
+            ((ea, row),) = accesses
+            member = next(m for m in row["members"] if m["name"] == wanted)
+            if row["selected"] != member["index"]:
+                changed = c.call(
+                    "union_selection",
+                    addr=hex(ea),
+                    expression_id=row["expression_id"],
+                    member_index=member["index"],
+                )
+                assert changed["changed"] and changed["member"] == member
+
+        # The nested and pointer accesses select members independently, at the same byte offset.
+        select_member("mask_bits", "field_2")
+        select_member("direct_number", "field_2")
+        unions = [c.exports[name] for name in ("mask_bits", "direct_number")]
+        rows = c.scan(addrs=unions, kinds="field_type")["findings"]
+        assert {r["function"] for r in rows} == set(unions), rows
+        assert all("Payload.field_2" in r["evidence"] for r in rows)
+        select_member("direct_number", "number")
+        assert not c.scan(addrs=c.exports["direct_number"], kinds="field_type")[
+            "findings"
+        ]
+        # Keep a placeholder at index zero to check the inverse case after reopening.
+        c.declare("union Payload { unsigned field_0; int number; unsigned mask; };")
+        body = c.code("scoped_read")
+        locals_by_rhs = {"*count": "observed_count", "input < 0": "negative"}
+        renames = [
+            {
+                "func_addr": c.exports["scoped_read"],
+                "old": local,
+                "new": locals_by_rhs[rhs],
+            }
+            for local, rhs in re.findall(
+                r"^\s*(v\d+) = (\*count|input < 0);", body, re.M
+            )
+        ]
+        if renames:
+            results = c.call("rename", batch={"local": renames})
+            assert all(row["ok"] for row in results["local"]), results
+        # In this function the SDK accepts "result" but then drops the name.
+        # Both that failure and an argument-name collision must preserve the prior edit.
+        for unavailable in ("result", "input"):
+            refused = c.call(
+                "rename",
+                batch={
+                    "local": {
+                        "func_addr": c.exports["scoped_read"],
+                        "old": "observed_count",
+                        "new": unavailable,
+                    }
+                },
+            )["local"][0]
+            assert not refused["ok"] and refused["error"], refused
+            assert "return observed_count" in c.code("scoped_read")
+
+        verify_advanced_cpp(c, architecture)
+        save_and_verify(c, saved)
+    with gui(saved) as c:
+        verify_advanced_cpp(c, architecture)
+
+
+def verify_advanced_cpp(c, architecture):
+    roots = c.code("both_paths")
+    assert all(
+        term in roots
+        for term in ("&object->body.left", "&object->body.right", "object->body.pivot")
+    ), roots
+    for side in ("left", "right"):
+        body = c.code("read_" + side)
+        assert "arm->vbtable->shared_delta" in body and "arm->" + side in body, body
+    for name in ("narrow_sample", "wide_sample"):
+        body = c.code(name)
+        assert all(
+            "block->cells[index]." + field in body for field in ("tag", "sample")
+        ), body
+    layout = c.python(
+        "import ida_typeinf as ti\n"
+        "def member_layout(name, member):\n"
+        "    t = ti.tinfo_t()\n"
+        "    assert t.get_named_type(None, name)\n"
+        "    return t.get_size(), t.get_udm(member)[1].offset // 8\n"
+        "print([member_layout('NarrowCell','sample'), member_layout('WideCell','sample'), "
+        "member_layout('DiamondView','common'), member_layout('DiamondBody','right')])"
+    )
+    pointer_size = 4 if architecture == "x86" else 8
+    assert ast.literal_eval(layout) == [
+        (4, 2),
+        (8, 4),
+        (6 * pointer_size, 5 * pointer_size),
+        (5 * pointer_size, 2 * pointer_size),
+    ]
+    action = "action." if architecture == "x86" else "action->"
+    member = c.code("invoke_member")
+    assert action + "code(" in member and "object + " + action + "adjust" in member, (
+        member
+    )
+    assert "record->payload.mask" in c.code("mask_bits")
+    assert "payload->number" in c.code("direct_number")
+    scope = c.code("scoped_read")
+    assert (
+        "observed_count = *count" in scope
+        and "++*count" in scope
+        and "return observed_count" in scope
+    ), scope
+    assert not c.scan(addrs=list(c.exports.values()))["findings"]
 
 
 def test_restore_record_dispatch_and_names(build, tmp_path):

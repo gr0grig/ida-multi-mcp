@@ -191,10 +191,44 @@ def patch_asm(items: list[AsmPatchOp] | AsmPatchOp) -> list[dict]:
     return results
 
 
+def _rename_local(ea: int, old: str, new: str) -> None:
+    cf = decompile_checked(ea)
+    cf.get_pseudocode()
+    matches = [v for v in cf.get_lvars() if v.name == old]
+    if not old or len(matches) != 1:
+        raise ValueError("Expected one current local with the supplied name")
+    if new and new != old and any(v.name == new for v in cf.get_lvars()):
+        raise ValueError("Another local or argument already uses the requested name")
+    locator = ida_hexrays.lvar_locator_t(matches[0].location, matches[0].defea)
+    previous = ida_hexrays.lvar_uservec_t()
+    ida_hexrays.restore_user_lvar_settings(previous, ea)
+    verified = False
+    try:
+        if not ida_hexrays.rename_lvar(ea, old, new):
+            raise ValueError("Hex-Rays rejected the local name")
+        # rename_lvar can return true even if printing the ctree discards the name.
+        ida_hexrays.mark_cfunc_dirty(ea)
+        fresh = decompile_checked(ea)
+        fresh.get_pseudocode()
+        current = [
+            v for v in fresh.get_lvars()
+            if v.defea == locator.defea and v.location.compare(locator.location) == 0
+        ]
+        if len(current) == 1:
+            var = current[0]
+            verified = var.name == new if new else not var.has_user_name
+        if not verified:
+            raise ValueError("Fresh pseudocode did not confirm the requested local name")
+    finally:
+        if not verified:
+            ida_hexrays.save_user_lvar_settings(ea, previous)
+            ida_hexrays.mark_cfunc_dirty(ea)
+
+
 @tool
 @idasync
 def rename(batch: RenameBatch) -> dict:
-    """Unified rename operation for functions, globals, locals, and stack variables"""
+    """Rename functions, globals, locals, and stack variables. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""
@@ -335,22 +369,19 @@ def rename(batch: RenameBatch) -> dict:
                         }
                     )
                     continue
-                success = ida_hexrays.rename_lvar(
-                    func.start_ea, item["old"], item["new"]
-                )
-                if success:
-                    refresh_decompiler_ctext(func.start_ea)
+                _rename_local(func.start_ea, item["old"], item["new"])
                 results.append(
                     {
                         "func_addr": item["func_addr"],
                         "old": item["old"],
                         "new": item["new"],
-                        "ok": success,
-                        "error": None if success else "Rename failed",
+                        "ok": True,
+                        "error": None,
                     }
                 )
             except Exception as e:
-                results.append({"func_addr": item.get("func_addr"), "error": str(e)})
+                results.append({"func_addr": item.get("func_addr"), "old": item.get("old"),
+                                "new": item.get("new"), "ok": False, "error": str(e)})
         return results
 
     def _rename_stack(items: list[StackRename]) -> list[dict]:
