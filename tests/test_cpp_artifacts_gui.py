@@ -21,8 +21,21 @@ ARM32 = {
     "clang-thumb-elf": ("CPP_WSL_ARM32_CLANG", "-mthumb"),
 }
 
+CROSS_ELF32 = {
+    "gcc-mips-elf": ("MIPS", "GXX"),
+    "gcc-mipsel-elf": ("MIPSEL", "GXX"),
+    "clang-mips-elf": ("MIPS", "CLANG"),
+    "clang-mipsel-elf": ("MIPSEL", "CLANG"),
+    "gcc-ppc32-elf": ("PPC32", "GXX"),
+    "clang-ppc32-elf": ("PPC32", "CLANG"),
+    "gcc-mips-elf-stripped": ("MIPS", "GXX"),
+    "gcc-mipsel-elf-stripped": ("MIPSEL", "GXX"),
+    "gcc-ppc32-elf-stripped": ("PPC32", "GXX"),
+}
+
 CASES = (
     *ARM32,
+    *CROSS_ELF32,
     "msvc-x86",
     "msvc-x64",
     "vc2005-x86",
@@ -137,6 +150,48 @@ def compile_fixture(case, folder):
     no_rtti = "no-rtti" in case
     if case == "atfe-thumb-elf":
         binary, oracle = compile_atfe(src, folder)
+    elif case in CROSS_ELF32:
+        arch, driver = CROSS_ELF32[case]
+        keys = [
+            "CPP_WSL_DISTRO",
+            f"CPP_WSL_{arch}_{driver}",
+            f"CPP_WSL_QEMU_{arch}",
+            f"CPP_WSL_{arch}_SYSROOT",
+        ]
+        for key in keys:
+            if not os.environ.get(key):
+                pytest.skip("set " + key)
+        distro, compiler, emulator, sysroot = (os.environ[key] for key in keys)
+        wsl = ["wsl", "-d", distro, "--exec"]
+        source = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
+        run(
+            [
+                *wsl,
+                compiler,
+                "-O1",
+                "-fno-inline",
+                "-m32" if arch == "PPC32" else "-mabi=32",
+                "-fno-pie",
+                "-no-pie",
+                source,
+                "-o",
+                "fixture",
+            ],
+            folder,
+        )
+        oracle = run([*wsl, emulator, "-L", sysroot, "./fixture"], folder)
+        binary = folder / "fixture"
+        if "stripped" in case:
+            if not os.environ.get("CPP_LLVM_BIN"):
+                pytest.skip("set CPP_LLVM_BIN for llvm-objcopy")
+            run(
+                [
+                    Path(os.environ["CPP_LLVM_BIN"]) / "llvm-objcopy.exe",
+                    "--strip-all",
+                    binary,
+                ],
+                folder,
+            )
     elif "elf" in case:
         if not os.environ.get("CPP_WSL_DISTRO"):
             pytest.skip("set CPP_WSL_DISTRO to a WSL distribution with g++ and clang++")
@@ -447,14 +502,17 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
                 )
             assert len(abstract["slots"]) >= 2, abstract
             # Reconstruct the native complete object's pointer-sized words at an isolated IDB address.
-            width = (
-                4
-                if case in ARM32 or case.endswith("x86") or case == "musl32-elf"
-                else 8
-            )
+            if windows:
+                width, byte_order = (4 if case.endswith("x86") else 8), "little"
+            else:
+                with binary.open("rb") as stream:
+                    ident = stream.read(6)
+                assert ident[:4] == b"\x7fELF"
+                width = {1: 4, 2: 8}[ident[4]]
+                byte_order = {1: "little", 2: "big"}[ident[5]]
             obj = 0x30000000
             words = [(image + value) % (1 << (width * 8)) for value in native["object"]]
-            blob = b"".join(v.to_bytes(width, "little") for v in words)
+            blob = b"".join(v.to_bytes(width, byte_order) for v in words)
             c.python(f"""import ida_segment, ida_bytes
 assert ida_segment.add_segm(0, {obj}, {obj + 0x1000}, 'native_object', 'DATA')
 ida_bytes.put_bytes({obj}, {blob!r})

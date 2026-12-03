@@ -304,15 +304,12 @@ class ItaniumRtti:
                 raise InvalidLayout("Invalid Itanium multiple inheritance header")
             for i in range(count):
                 pos = td + 2 * w + 8 + i * 2 * w
-                entry = read_bytes(pos, 2 * w)
-                if not entry:
-                    raise InvalidLayout("Truncated Itanium base descriptor")
-                desc = int.from_bytes(entry[w:], "little", signed=True)
+                child, desc = read_record(pos, "Ii" if w == 4 else "Qq", 2 * w)
                 if desc & 0xFC:
                     raise InvalidLayout("Unknown Itanium base flags")
                 links.append(
                     (
-                        int.from_bytes(entry[:w], "little"),
+                        child,
                         desc >> 8,
                         bool(desc & 1),
                         bool(desc & 2),

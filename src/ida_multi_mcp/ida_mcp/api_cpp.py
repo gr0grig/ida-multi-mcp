@@ -96,13 +96,12 @@ def _identify(parser, ea, candidates):
                 return (dict(info, cfront_slots=slots), []), None
             except InvalidLayout as exc:
                 return None, str(exc)
-    if parser.metrowerks:
-        if ea % 4 or not _code_target(ea + 8, 4):
-            return None, "No aligned Metrowerks header followed by a method"
+    if parser.metrowerks and ea % 4 == 0 and _code_target(ea + 8, 4):
         try:
             return parser.metrowerks.table(ea), None
-        except InvalidLayout as exc:
-            return None, str(exc)
+        except InvalidLayout:
+            # Big-endian PowerPC ELF can also contain an Itanium address point.
+            pass
     if parser.gnu2 and ea % 4 == 0:
         getter = read_pointer(ea + 4, 4)
         if (
@@ -850,7 +849,8 @@ def cpp_evidence(
     ] = "",
     start: Annotated[str, "Inclusive discovery cursor from next_start"] = "",
     count: Annotated[
-        int, "Discovery budget per page (1..16384 words, names, DOS store targets or ARM unwind records)"
+        int,
+        "Discovery budget per page (1..16384 words, names, DOS store targets or ARM unwind records)",
     ] = 4096,
     limit: Annotated[int, "Maximum rows per result list (1..100)"] = 20,
     offset: Annotated[int, "First row in each detail list for an exact address"] = 0,
@@ -867,7 +867,7 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. ARM method slots expose the stored pointer and canonical code address. DOS small-model near tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records and Itanium RTTI on MIPS32 and big-endian PowerPC32 ELF. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. ARM method slots expose the stored pointer and canonical code address. DOS small-model near tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
@@ -932,7 +932,12 @@ def cpp_evidence(
             next_start="symbols:0x0" if scope == "auto" else None,
         )
     proc = ida_ida.inf_get_procname().lower()
-    if ida_ida.inf_is_be():
+    if proc in ("mipsb", "mipsl"):
+        supported = (
+            ida_ida.inf_is_32bit_exactly()
+            and ida_ida.inf_get_filetype() == ida_ida.f_ELF
+        )
+    elif ida_ida.inf_is_be():
         supported = proc == "ppc" and ida_ida.inf_is_32bit_exactly()
     else:
         supported = (
@@ -944,7 +949,7 @@ def cpp_evidence(
         )
     if not supported:
         return {
-            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64 and PowerPC64 ELFv2, and big-endian PowerPC32 Metrowerks EABI"
+            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64, MIPS32 ELF in either byte order, PowerPC64 ELFv2, and big-endian PowerPC32"
         }
     width = 8 if ida_ida.inf_is_64bit() else 4
     parser = TableParser(width)
