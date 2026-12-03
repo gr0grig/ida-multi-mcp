@@ -16,6 +16,8 @@ from .cpp_rtti import read_bytes, read_pointer, signed_word
 
 
 class FunctionDescriptors:
+    context_field = "toc"
+
     def __init__(self, segment):
         self.start = segment.start_ea
         self.end = segment.end_ea

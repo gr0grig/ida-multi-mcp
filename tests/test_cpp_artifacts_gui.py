@@ -70,6 +70,8 @@ CASES = (
     "vc2005-x64",
     "vc2010-x86",
     "vc2010-x64",
+    "wdk71-x86",
+    "wdk71-x64",
     "open64-i386-elf",
     "open64-x64-elf",
     "gcc9-elf",
@@ -495,24 +497,30 @@ with tempfile.TemporaryDirectory() as work:
         )
         binary = folder / "fixture.exe"
         oracle = run([binary], folder, env=env)
-    elif case.startswith(("vc2005-", "vc2010-")):
+    elif case.startswith(("vc2005-", "vc2010-", "wdk71-")):
         key = "CPP_" + case.split("-")[0].upper()
         if not os.environ.get(key):
             pytest.skip(f"set {key} to the compiler's VC directory")
         vc = Path(os.environ[key])
-        arch = "amd64" if case.endswith("x64") else ""
+        target = case.split("-")[1]
+        arch = {"x64": "amd64", "x86": "", "ia64": "ia64"}[target]
+        crt = vc / "lib" / arch
         tools = vc / "bin" / arch
         sdk_lib = vc / "PlatformSDK" / "lib" / arch
         if case.startswith("vc2010-"):
-            tools = vc / "bin" / ("x86_amd64" if arch else "")
+            tools = vc / "bin" / ("x86_" + arch if arch else "")
             sdk_lib = (
                 vc.parents[1]
                 / "Microsoft SDKs"
                 / "Windows"
                 / "v7.1"
                 / "Lib"
-                / ("x64" if arch else "")
+                / (target if arch else "")
             )
+        elif case.startswith("wdk71-"):
+            tools = vc / "bin" / "x86" / (arch or "x86")
+            crt = vc / "lib" / "Crt" / (arch or "i386")
+            sdk_lib = vc / "lib" / "win7" / (arch or "i386")
         env = dict(
             os.environ,
             PATH=str(tools)
@@ -549,7 +557,7 @@ with tempfile.TemporaryDirectory() as work:
                 "/out:fixture.exe",
                 "/subsystem:console",
                 "/opt:noicf",
-                "/libpath:" + str(vc / "lib" / arch),
+                "/libpath:" + str(crt),
                 "/libpath:" + str(sdk_lib),
                 "fixture.obj",
             ],
@@ -557,6 +565,8 @@ with tempfile.TemporaryDirectory() as work:
             env=env,
         )
         binary = folder / "fixture.exe"
+        if target == "ia64":
+            return binary, {}
         oracle = run([binary], folder, env=env)
     elif case.startswith("mingw"):
         value = os.environ.get("CPP_MINGW_CXX")

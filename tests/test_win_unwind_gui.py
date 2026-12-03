@@ -28,6 +28,7 @@ def link_symbols(folder):
     [
         ("vc2005-x64", (), "msvc_fh3"),
         ("vc2010-x64", (), "msvc_fh3"),
+        ("wdk71-x64", (), "msvc_fh3"),
         ("clang-cl39-x64", (), "msvc_fh3"),
         ("clang-cl6-x64", (), "msvc_fh3"),
         ("msvc141-x64", (), "msvc_fh3"),
@@ -67,7 +68,7 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
 
         body, cleanup, nested = (read(key) for key in ("catch", "cleanup", "nested"))
         assert body["model"] == cleanup["model"] == nested["model"] == model
-        if case not in ("vc2005-x64", "vc2010-x64"):
+        if case not in ("vc2005-x64", "wdk71-x64", "vc2010-x64"):
             assert (
                 int(body["func_info"], 16) == symbols["$cppxdata$?catch_case@@YAHH@Z"]
             )
@@ -199,6 +200,8 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
         "vc2005-x86",
         "vc2010-x86",
         "vc2010-x64",
+        "wdk71-x86",
+        "wdk71-x64",
         "vc2005-x64",
         "msvc141-x86",
         "msvc141-x64",
@@ -301,6 +304,7 @@ def test_windows_throw_info(case, tmp_path, monkeypatch):
         ("vc2003-x86", 1, False),
         ("vc2005-x86", 3, False),
         ("vc2010-x86", 3, False),
+        ("wdk71-x86", 3, False),
         ("msvc141-x86", 3, False),
         ("msvc-x86", 3, False),
         ("clang-cl39-x86", 3, False),
@@ -461,6 +465,8 @@ def test_windows_x86_frame_info(case, version, buffer, tmp_path, monkeypatch):
         "vc2005-x64",
         "vc2010-x86",
         "vc2010-x64",
+        "wdk71-x86",
+        "wdk71-x64",
         "msvc-x86",
         "msvc-x64",
         "clang-cl6-x86",
@@ -539,7 +545,11 @@ def test_windows_member_pointer_throw(case, model, tmp_path, monkeypatch):
             if label == "single":
                 assert value["kind"] == "virtual_member_function", value
                 assert value["slot_index"] == 1
-            if label == "single" and case.startswith("vc2010-") and model == "vmg":
+            if (
+                label == "single"
+                and case.startswith(("wdk71-", "vc2010-"))
+                and model == "vmg"
+            ):
                 assert (
                     decode(client.exports["single"])["value"]["kind"]
                     == "null_member_function"
@@ -636,6 +646,8 @@ def test_windows_member_pointer_evidence_requires_valid_bytes(tmp_path, monkeypa
         "vc2005-x64",
         "vc2010-x86",
         "vc2010-x64",
+        "wdk71-x86",
+        "wdk71-x64",
         "msvc141-x64",
         "msvc-x86",
         "msvc-x64",
@@ -756,7 +768,16 @@ def test_windows_data_member_pointer(case, model, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "case", ["vc6-x86", "vc2010-x64", "msvc-x64", "clang-cl6-x86", "clang-cl-x64"]
+    "case",
+    [
+        "vc6-x86",
+        "vc2010-x64",
+        "wdk71-x86",
+        "wdk71-x64",
+        "msvc-x64",
+        "clang-cl6-x86",
+        "clang-cl-x64",
+    ],
 )
 def test_windows_pointers_to_callback_array_and_method_fields(
     case, tmp_path, monkeypatch

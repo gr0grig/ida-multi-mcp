@@ -1073,7 +1073,9 @@ class TableParser:
             and ida_ida.inf_get_procname().lower() == "ppc"
             else None
         )
-        self.decoders = [("msvc", self.msvc), ("itanium", self.itanium)]
+        self.decoders = [("msvc", self.msvc)]
+        if ida_ida.inf_get_procname().lower() != "ia64l":
+            self.decoders.append(("itanium", self.itanium))
         if width == 4 and ida_ida.inf_get_procname() == "metapc":
             self.decoders.extend(
                 [

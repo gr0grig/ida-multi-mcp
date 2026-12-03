@@ -18,7 +18,7 @@ typedef __SIZE_TYPE__ Word;
 #define U64 "%llu"
 #endif
 #ifdef _WIN32
-extern "C" char __ImageBase;
+extern "C" char __ImageBase[];
 #define NOINLINE __declspec(noinline)
 #elif defined(CORPUS_GCC33)
 // GCC 3.3 rejects attributes before constructors. The build passes -fno-inline.
