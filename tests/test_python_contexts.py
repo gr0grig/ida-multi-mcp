@@ -106,3 +106,16 @@ def test_cancellation_is_propagated_and_marks_the_context(api,monkeypatch):
     monkeypatch.setattr(api,'_execute_py_eval_code',cancelled)
     with pytest.raises(api.CancelledError):api.py_eval('x=1',context_id=token)
     assert api.py_context('inspect',context_id=token)['last_status']=='cancelled'
+
+
+def test_saved_result_is_bounded_and_keeps_native_value(api):
+    ctx = create(api)
+    result = api.py_eval("['я' * 2000, [1, 2], 7] * 1000", ctx, save_as="rows")
+    assert result["result"] == ""
+    assert result["summary"] == {"name": "rows", "type": "list", "count": 3000,
+                                 "preview": ["я" * 79 + "…", {"type": "list"}, 7]}
+    assert api.py_eval("len(rows[0])", ctx)["result"] == "2000"
+    assert api.py_eval("rows[2]", ctx, save_as="rows")["summary"]["preview"] == 7
+    assert api.py_eval("1", save_as="rows")["stderr"]
+    assert api.py_eval("rows = 0", ctx, save_as="idaapi")["stderr"]
+    assert api.py_eval("rows", ctx)["result"] == "7"

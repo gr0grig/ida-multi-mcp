@@ -167,10 +167,14 @@ def _resolve_immediate_insn_start(
 @tool_timeout(90.0)
 def decompile(
     addr: Annotated[str, "Function address to decompile"],
+    match: Annotated[str, "Return a window around a literal substring in pseudocode"] = "",
+    at_ea: Annotated[str, "Return a window around a ctree item at this exact instruction address"] = "",
+    context_lines: Annotated[int, "Lines on either side of the selected line"] = 4,
+    occurrence: Annotated[int, "One-based matching line to select"] = 1,
 ) -> dict:
     """Decompile one function to Hex-Rays pseudocode.
 
-    The single most useful tool for understanding behaviour. Requires the
+    Use match or at_ea for a pseudocode window and matching-line count. Requires the
     Hex-Rays decompiler. For many functions at once use decompile_to_file —
     decompiling in a loop blocks the instance for every other caller."""
     try:
@@ -178,7 +182,31 @@ def decompile(
         code = decompile_function_safe(start)
         if code is None:
             return {"addr": addr, "code": None, "error": "Decompilation failed"}
-        return {"addr": addr, "code": code}
+        if not (match or at_ea):
+            return {"addr": addr, "code": code}
+        if (match and at_ea) or context_lines < 0 or occurrence < 1:
+            raise ValueError("Choose one selector, nonnegative context_lines and positive occurrence")
+        lines = code.split("\n")
+        if match:
+            hits = [i for i, line in enumerate(lines) if match in line]
+        else:
+            target = parse_address(at_ea)
+            cfunc = ida_hexrays.decompile(start)
+            cfunc.get_pseudocode()
+            rows = set()
+            for item in cfunc.treeitems:
+                if item.ea == target:
+                    coords = cfunc.find_item_coords(item)
+                    if coords and 0 <= coords[1] < len(lines):
+                        rows.add(coords[1])
+            hits = sorted(rows)
+        result = {"addr": addr, "code": "", "total_lines": len(lines), "matching_lines": len(hits)}
+        if occurrence <= len(hits):
+            line = hits[occurrence - 1]
+            first = max(0, line - context_lines)
+            end = min(len(lines), line + context_lines + 1)
+            result.update(code="\n".join(lines[first:end]), first_line=first + 1, match_line=line + 1)
+        return result
     except Exception as e:
         return {"addr": addr, "code": None, "error": str(e)}
 

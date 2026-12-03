@@ -4,6 +4,8 @@ This is a fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-m
 
 | Command | What changed |
 | --- | --- |
+| `decompile` | Select a pseudocode window around a literal match or mapped instruction address. |
+| `diff_before_after` | Request a unified diff with configurable context after applying a change. |
 | `find_bytes` | Handles IDA 9 search results, hex bytes, wildcards, quoted UTF-8 strings and `L"…"` UTF-16LE strings. Invalid patterns return an error without opening an IDA dialog. |
 | `find` | String and immediate searches use IDA’s compiled-pattern API. Invalid immediate values return an explicit error. |
 | `insn_query` | Accepts hexadecimal operand filters such as `"0x20"` and applies the requested `offset` and `count` when scanning instructions. |
@@ -12,7 +14,7 @@ This is a fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-m
 | `read_struct` | Decodes signed integers and floating-point fields according to their declared types and distinguishes small arrays from integer fields of the same size. |
 | `declare_stack` | Accepts the offset reported by `stack_frame` and converts it to the frame-pointer displacement IDA expects. |
 | `set_comments`, `declare_stack`, `delete_stack` | Advertise their per-item results in the MCP output schema. |
-| `py_context` (new), `py_eval` | Create a context to reuse Python variables, functions and imports within one open IDB. Omitting `context_id` keeps each call independent. Invalid C declarations passed to `tinfo_t` through `py_eval` return an error without opening a dialog. |
+| `py_context` (new), `py_eval` | Create a context to reuse Python variables, functions and imports within one open IDB. Use `save_as` to keep a result and receive a bounded preview. Omitting `context_id` keeps each call independent. Invalid C declarations passed to `tinfo_t` through `py_eval` return an error without opening a dialog. |
 | `get_cached_output` | The first text page of a truncated result and its cached continuation now join into the complete JSON, preserving Unicode and escape sequences. |
 
 ## Other MCP changes

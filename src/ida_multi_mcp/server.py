@@ -103,7 +103,7 @@ _ANALYSIS_STATE_TTL_SEC = 10.0
 
 
 def _json_text(value: Any) -> str:
-    return json.dumps(value, separators=(",", ":"))
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def _schema_preserving_preview(value: Any, max_chars: int) -> Any:

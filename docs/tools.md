@@ -46,7 +46,7 @@ Use `get_string` with an address from the disassembly or decompiler. For example
 
 ## Python Execution
 
-### py_eval(instance_id, code, context_id="")
+### py_eval(instance_id, code, context_id="", save_as="")
 
 Runs code on the selected IDA instance's main thread and returns `result`, `stdout`, and `stderr`. Omit `context_id` for a fresh namespace. Supply a context ID to retain user variables, function globals, mutable objects, and IDA imports. A final expression produces the result. Both modes use the same restricted builtins and IDA import policy.
 
@@ -63,3 +63,13 @@ Implementation: `src/ida_multi_mcp/ida_mcp/api_python.py`; tests: `tests/test_py
 ## Cancellation
 
 Send the standard `notifications/cancelled` notification with the original client's `requestId`. The central server maps it to the exact downstream request and returns JSON-RPC `-32800`. Cancellation is cooperative and does not undo completed changes. Queued requests cancelled before execution do not start an IDA operation. See [Routing Contract v2.1](.ssot/contracts/routing_contract.md#request-cancellation), `src/ida_multi_mcp/router.py`, and `tests/test_routed_cancellation.py`.
+
+
+## Compact results
+
+- `decompile(addr, match="Value_Let", occurrence=2, context_lines=3)` returns a window around the second matching line. Alternatively, pass `at_ea` for an exact instruction address with a mapped Hex-Rays tree item. `matching_lines` counts distinct lines. An unavailable occurrence returns empty code. Line numbers start at one.
+- `diff_before_after(..., format="unified", context_lines=2)` returns a unified diff after the requested action. An unchanged listing returns `changes_detected: false`. The default `full` format returns both listings.
+- `py_eval(..., context_id=ctx, save_as="rows")` stores the native Python result and returns a bounded `summary`. For built-in lists, tuples and dictionaries the preview contains up to three items (keys for dictionaries). Nested containers are represented by type. Read a subset later with `py_eval(code="rows[:5]", context_id=ctx)`. Printed output is still returned separately.
+- Text results preserve Unicode directly. Cache offsets count characters in the serialized JSON.
+
+Pass the target `instance_id` with each call. Implementation and schemas are in [the IDA tools](../src/ida_multi_mcp/ida_mcp/) and [the bundled catalogue](../src/ida_multi_mcp/ida_tool_schemas.json).

@@ -160,6 +160,7 @@ class TestProxiedTruncation:
         text = result["content"][0]["text"]
         prefix, notice = text.split("\n\n--- TRUNCATED ---\n")
         cache_id = notice.split("cache_id: ")[1].splitlines()[0]
+        assert "Мультимедиа 🎵" in prefix
         assert len(prefix) == 3000
         assert "offset=3000" in notice
         tail = _call(server, "tools/call", {

@@ -9,6 +9,7 @@ Ported from upstream `ida-pro-mcp` `api_composite.py` (v2.0.0). Adapted:
 
 from __future__ import annotations
 
+from difflib import unified_diff
 from collections import defaultdict, deque
 from typing import Annotated, Any, TypedDict
 
@@ -112,6 +113,7 @@ class DiffBeforeAfterResult(TypedDict, total=False):
     after: str | None
     action_applied: str
     changes_detected: bool
+    diff: str
     error: str
 
 
@@ -471,11 +473,15 @@ def diff_before_after(
     addr: Annotated[str, "Function address"],
     action: Annotated[str, "Action: 'rename_func', 'set_type', 'set_comment'"],
     action_args: Annotated[dict, "Arguments for the action"],
+    format: Annotated[str, "full for both versions, unified for changed lines"] = "full",
+    context_lines: Annotated[int, "Context lines per unified diff hunk"] = 3,
 ) -> DiffBeforeAfterResult:
     """Apply a rename/type/comment action and return the before/after decompilation
-    side by side. Actions: 'rename_func' ({name}), 'set_type' ({type}),
+    side by side, or request format="unified" for changed lines only. Actions: 'rename_func' ({name}), 'set_type' ({type}),
     'set_comment' ({comment}). Useful to verify a rename or type change actually
     improved readability. Returns {before, after, action_applied, changes_detected}."""
+    if format not in ("full", "unified") or context_lines < 0:
+        return {"error": "Expected full or unified format and nonnegative context_lines"}
     if action not in _VALID_ACTIONS:
         return {"error": f"Invalid action {action!r}. Must be one of: {', '.join(sorted(_VALID_ACTIONS))}"}
 
@@ -528,6 +534,14 @@ def diff_before_after(
     ida_hexrays.mark_cfunc_dirty(ea)
     after = decompile_function_safe(ea)
 
+    if format == "unified":
+        if before is None or after is None:
+            return {"action_applied": applied, "error": "Decompilation unavailable for comparison"}
+        result = {"action_applied": applied, "changes_detected": before != after}
+        if before != after:
+            result["diff"] = "\n".join(unified_diff(before.splitlines(), after.splitlines(),
+                fromfile="before", tofile="after", n=context_lines, lineterm=""))
+        return result
     return {
         "before": before,
         "after": after,

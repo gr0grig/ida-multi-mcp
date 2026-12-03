@@ -13,7 +13,7 @@ import pytest
 def load_operations(**overrides):
     path = Path(__file__).parents[1] / 'src/ida_multi_mcp/ida_mcp/api_analysis.py'
     names = {'_compile_search_pattern', '_bin_search_address', 'find_bytes', 'find',
-             'insn_query', '_scan_insn_ranges', 'export_funcs'}
+             'insn_query', '_scan_insn_ranges', 'export_funcs', 'decompile'}
     nodes = [ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)]
     for node in ast.parse(path.read_text(encoding='utf-8')).body:
         if isinstance(node, ast.FunctionDef) and node.name in names:
@@ -123,3 +123,20 @@ def test_instruction_query_calls_scanner_and_paginates():
     result = operations.insn_query({'mnem':'call','count':1,'offset':1})[0]
     assert [item['addr'] for item in result['matches']] == ['0x1002']
     assert result['more'] is False
+
+def test_decompile_windows_use_one_based_lines_and_exact_addresses():
+    source = "head\nneedle A\nbody\nneedle B\nend"
+    items = [SimpleNamespace(ea=50), SimpleNamespace(ea=50)]
+    cf = SimpleNamespace(treeitems=items, get_pseudocode=lambda: None,
+                         find_item_coords=lambda item: (0, 3))
+    api = load_operations(decompile_function_safe=lambda ea: source,
+                          parse_address=int, ida_hexrays=SimpleNamespace(decompile=lambda ea: cf))
+    assert api.decompile("40") == {"addr": "40", "code": source}
+    window = api.decompile("40", match="needle", occurrence=2, context_lines=1)
+    assert window == {"addr": "40", "code": "body\nneedle B\nend", "total_lines": 5,
+                      "matching_lines": 2, "first_line": 3, "match_line": 4}
+    mapped = api.decompile("40", at_ea="50", context_lines=0)
+    assert mapped["code"] == "needle B" and mapped["matching_lines"] == 1
+    assert api.decompile("40", at_ea="51")["matching_lines"] == 0
+    assert api.decompile("40", match="needle", occurrence=3)["code"] == ""
+    assert "error" in api.decompile("40", match="needle", at_ea="50")

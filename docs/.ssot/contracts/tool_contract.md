@@ -13,6 +13,7 @@ This contract defines the central MCP server's tool schema federation and large-
 
 ## Output Rules
 - Large outputs may be served as preview + cache pagination.
+- The text serialization preserves Unicode characters directly. Cache offsets measure characters in that serialization.
 - Cache retrieval is performed via `get_cached_output` using offset/size.
 - The text before the truncation notice is an exact prefix of the cached JSON. The notice gives the next character offset. Concatenating that prefix with the remaining chunks must reproduce the full serialized result, including Unicode and JSON escapes.
 - Clients reading only the structured preview can retrieve the full serialized result from offset zero.
@@ -21,6 +22,7 @@ This contract defines the central MCP server's tool schema federation and large-
 - `py_eval` without `context_id` uses a fresh namespace; existing stateless callers retain their behavior.
 - `py_context(action="create")` creates an explicit isolated namespace and returns an opaque `context_id`. Passing that ID to `py_eval` retains user variables, function globals, mutable objects, and imported IDA modules between calls.
 - `py_context` supports `list`, `inspect`, `reset`, and `delete`. Inspection returns names/types without executing stored objects' representations. Reset clears one namespace and its execution counters; deleting or resetting one context does not affect another.
+- With a valid context, `py_eval(save_as="rows")` stores the native result under that name after successful execution. Its response includes a bounded summary and an empty result string. Printed output and errors use their usual channels.
 - Contexts belong to the owning IDA process and open IDB. Closing the database invalidates all its contexts, including closing and reopening the same file. A changed IDB path or stored input digest also invalidates them before reuse.
 - Contexts survive MCP client reconnects while their IDA process/IDB remains open. They are in-memory state, never pickle files or automatic replayable snapshots. At most 32 contexts may exist per IDB.
 - Execution uses the same restricted builtins and IDA import policy in both modes. Prebound helpers and builtins are refreshed per call. Main-thread serialization applies to context operations as to all IDA calls.

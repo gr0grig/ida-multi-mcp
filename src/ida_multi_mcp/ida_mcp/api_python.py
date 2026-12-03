@@ -1,6 +1,8 @@
 from typing import Annotated
 import ast
 import io
+import keyword
+from itertools import islice
 import sys
 import threading
 import time
@@ -175,17 +177,17 @@ def _silent_type_declarations():
         cls.__init__ = original
 
 
-def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = False) -> str | None:
+def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = False, raw: bool = False):
     tree = ast.parse(code, mode="exec")
 
-    def _eval_expr(expr_node: ast.expr) -> str | None:
+    def _eval_expr(expr_node: ast.expr):
         expr = ast.Expression(expr_node)
         ast.fix_missing_locations(expr)
         value = eval(compile(expr, "<py_eval>", "eval"), exec_globals)
         # Return None (not "None") so py_eval's `result_value or ""` renders
         # a None result as "" — preserving the original output contract where
         # a statement that produces no value yields an empty result string.
-        return None if value is None else str(value)
+        return value if raw or value is None else str(value)
 
     if len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr):
         return _eval_expr(tree.body[0].value)
@@ -202,7 +204,7 @@ def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = Fals
     exec(compile(tree, "<py_eval>", "exec"), exec_globals)
     if "result" in exec_globals and (not persistent or "result" not in before_keys
                                      or exec_globals["result"] is not previous_result):
-        return str(exec_globals["result"])
+        return exec_globals["result"] if raw else str(exec_globals["result"])
 
     new_keys = [
         key
@@ -210,8 +212,23 @@ def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = Fals
         if key not in before_keys and not key.startswith("__")
     ]
     if new_keys:
-        return str(exec_globals[new_keys[-1]])
+        value = exec_globals[new_keys[-1]]
+        return value if raw else str(value)
     return None
+
+
+def _result_preview(value):
+    """Bound preview cost even for nested or user-defined objects."""
+    kind = type(value)
+    if kind is str:
+        return value if len(value) <= 80 else value[:79] + "…"
+    if kind is float:
+        return repr(value)
+    if kind is bool or value is None:
+        return value
+    if kind is int and value.bit_length() <= 128:
+        return value
+    return {"type": kind.__name__}
 
 
 @tool
@@ -220,10 +237,12 @@ def _execute_py_eval_code(code: str, exec_globals: dict, persistent: bool = Fals
 def py_eval(
     code: Annotated[str, "Python code"],
     context_id: Annotated[str, "Optional context ID from py_context(create); omit for independent, stateless execution"] = "",
+    save_as: Annotated[str, "Store the result under this context variable and return a bounded summary"] = "",
 ) -> dict:
     """Execute Python code in IDA context.
     Returns dict with result/stdout/stderr.
     Has access to all IDA API modules.
+    Use save_as with a context to retain the native result and return a bounded summary.
     Supports Jupyter-style evaluation. Omit context_id for a fresh namespace;
     pass a py_context(create) ID to reuse variables, functions and IDA imports.
     Each context belongs to this IDB and is cleared on database close/switch.
@@ -347,6 +366,9 @@ def py_eval(
             "get_function": get_function,
         }
 
+        if save_as and (context is None or not save_as.isidentifier() or keyword.iskeyword(save_as)
+                        or save_as.startswith("_") or save_as in exec_globals or save_as in _safe_builtins):
+            raise ValueError("save_as requires a context and a non-reserved Python variable name")
         if context is not None:
             if context["namespace"] is None:
                 context["namespace"] = exec_globals
@@ -355,7 +377,19 @@ def py_eval(
                 context["namespace"].update(exec_globals)
                 exec_globals = context["namespace"]
         with _silent_type_declarations():
-            result_value = _execute_py_eval_code(code, exec_globals, persistent=context is not None)
+            if save_as:
+                value = _execute_py_eval_code(code, exec_globals, persistent=True, raw=True)
+                exec_globals[save_as] = value
+                summary = {"name": save_as, "type": type(value).__name__}
+                if type(value) in (list, tuple, dict, str, bytes):
+                    summary["count"] = len(value)
+                if type(value) in (list, tuple, dict):
+                    summary["preview"] = [_result_preview(v) for v in islice(value, 3)]
+                else:
+                    summary["preview"] = _result_preview(value)
+                result_value = ""
+            else:
+                result_value = _execute_py_eval_code(code, exec_globals, persistent=context is not None)
         if context is not None:
             context["last_status"] = "ok"
 
@@ -364,6 +398,7 @@ def py_eval(
         stderr_text = stderr_capture.getvalue()
 
         result = {
+            **({"summary": summary} if save_as else {}),
             "result": result_value or "",
             "stdout": stdout_text,
             "stderr": stderr_text,

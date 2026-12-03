@@ -543,7 +543,7 @@ class McpServer:
             result = tool_response.get("result") if tool_response else None
             structured = result if isinstance(result, dict) else {"result": result}
             return {
-                "content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}],
+                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, separators=(",", ":"))}],
                 "structuredContent": structured,
                 "isError": False,
             }
