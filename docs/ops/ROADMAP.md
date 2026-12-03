@@ -12,7 +12,7 @@ This roadmap does not redefine `docs/.ssot/PRD.md` or `docs/.ssot/contracts/*`; 
 3. Automate the doc-code consistency verification routine (pre-release).
 
 ## Implemented
-- Cross-compiler C++ ABI decoding and saved-IDB tests for records, unions, bitfields and function-pointer types. See the [compiler test matrix](../compiler-test-matrix.md).
+- Cross-compiler C++ ABI decoding covers method tables, static destructor registrations and AArch32 ELF exception records. Saved-IDB tests check these results alongside records, unions, bitfields and function-pointer types. See the [compiler test matrix](../compiler-test-matrix.md).
 - Selectable machine-trace scanning with end-to-end IDA GUI recovery regressions. See the [tool reference](../tools.md#finding-machine-traces).
 - Explicit IDB-scoped Python contexts and canonical served English schemas. See [Tool Contract v1.1](../.ssot/contracts/tool_contract.md#python-execution-contexts); implementation and regression tests are linked there.
 - End-to-end request cancellation, including queued stdio requests and IDA native cancellation. See [Routing Contract v2.1](../.ssot/contracts/routing_contract.md#request-cancellation); implementation and regression tests are linked there.

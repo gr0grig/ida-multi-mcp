@@ -6,7 +6,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 
 | Command | What changed |
 | --- | --- |
-| `cpp_evidence` (new) | Read C++ vtables, RTTI, base displacements and method adjustments across compiler ABIs. Inspect constructors, table stores and indirect calls. On AArch32, read ARM/Thumb method pointers and locate exception handlers, caught types and cleanup regions in ELF unwind tables. [Tool arguments and examples](docs/tools.md#c-abi-evidence) |
+| `cpp_evidence` (new) | Read C++ vtables, RTTI, base displacements and method adjustments across compiler ABIs, including both MIPS32 byte orders, Metrowerks and GNU layouts on PowerPC, and near/far method tables in 16-bit DOS. Inspect constructors, table stores, indirect calls and static destructor registrations. On AArch32, read ARM/Thumb method pointers and locate exception handlers, caught types and cleanup regions in ELF unwind tables. [Tool arguments and examples](docs/tools.md#c-abi-evidence) |
 | `decomp_scan` (new) | Find machine traces using the Hex-Rays tree, IDA types, method tables and instructions. Check placeholder names on the selected union member. Find unnamed globals, including unreferenced data objects. Report missing function and callback prototypes and conflicting callback declarations at registration or when passing a callback to another function. |
 | `declare_type` | Parse declarations through IDAPython. Fix a Windows hang when declaring function-pointer members and return parser errors for individual batch entries. |
 | `rename` | Verify local renames in fresh pseudocode and restore local settings if Hex-Rays drops a name. |
