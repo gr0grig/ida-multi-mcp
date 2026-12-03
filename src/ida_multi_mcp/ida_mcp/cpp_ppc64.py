@@ -1,8 +1,9 @@
-"""PowerPC64 ELFv1 function descriptors as loaded in an IDB."""
+"""PowerPC ELFv1 and AIX XCOFF function descriptors as loaded in an IDB."""
 
 from itertools import islice
 
 import ida_bytes
+import ida_fixup
 import ida_funcs
 import ida_ida
 import ida_idp
@@ -10,6 +11,8 @@ import ida_ua
 import idautils
 import idc
 import ida_loader
+import ida_name
+import ida_idaapi
 import ida_segment
 
 from .cpp_rtti import read_bytes, read_pointer, signed_word
@@ -70,8 +73,74 @@ class FunctionDescriptors:
         return entry, toc
 
 
-def descriptor_call(ea):
-    """Verify an ELFv1 indirect call and recover its slot along a single incoming path."""
+class XcoffDescriptors:
+    context_field = "toc"
+
+    def __init__(self, width, toc):
+        self.width = width
+        self.toc = toc
+        self.fixup_type = ida_fixup.FIXUP_OFF64 if width == 8 else ida_fixup.FIXUP_OFF32
+
+    @classmethod
+    def from_database(cls):
+        if (
+            ida_ida.inf_get_filetype() != ida_ida.f_COFF
+            or "XCOFF" not in ida_loader.get_file_type_name()
+        ):
+            return None
+        toc = ida_name.get_name_ea(ida_idaapi.BADADDR, "TOC")
+        segment = ida_segment.getseg(toc)
+        if not segment or segment.type != ida_segment.SEG_DATA:
+            return None
+        return cls(8 if ida_ida.inf_is_64bit() else 4, toc)
+
+    def relocated(self, ea, value):
+        fixup = ida_fixup.fixup_data_t()
+        return (
+            ida_fixup.get_fixup(fixup, ea)
+            and fixup.get_type() == self.fixup_type
+            and fixup.get_base() + fixup.off + fixup.displacement == value
+        )
+
+    def resolve(self, descriptor):
+        w = self.width
+        if descriptor is None or descriptor % w:
+            return None
+        segment = ida_segment.getseg(descriptor)
+        if (
+            not segment
+            or segment.type != ida_segment.SEG_DATA
+            or descriptor + 3 * w > segment.end_ea
+        ):
+            return None
+        entry = read_pointer(descriptor, w)
+        if (
+            entry is None
+            or entry % 4
+            or read_pointer(descriptor + w, w) != self.toc
+            or read_pointer(descriptor + 2 * w, w) != 0
+            or not self.relocated(descriptor, entry)
+            or not self.relocated(descriptor + w, self.toc)
+        ):
+            return None
+        code = ida_segment.getseg(entry)
+        if (
+            not code
+            or code.type != ida_segment.SEG_CODE
+            or not ida_bytes.is_code(ida_bytes.get_flags(entry))
+        ):
+            return None
+        return entry, self.toc
+
+
+def powerpc_descriptors():
+    if ida_ida.inf_get_filetype() == ida_ida.f_COFF:
+        return XcoffDescriptors.from_database()
+    return FunctionDescriptors.from_elf()
+
+
+def descriptor_call(ea, width=8, *, xcoff=False):
+    """Verify a PowerPC descriptor call and recover its slot along a single incoming path."""
     if idc.print_insn_mnem(ea) not in ("bctr", "bctrl"):
         return None
     chunk = ida_funcs.get_fchunk(ea)
@@ -97,7 +166,11 @@ def descriptor_call(ea):
             ctr = regs.get(src.reg)
         elif mnem == "mr" and dst.type == src.type == ida_ua.o_reg:
             regs[dst.reg] = regs.get(src.reg, ("input", src.reg))
-        elif mnem == "ld" and dst.type == ida_ua.o_reg and src.type == ida_ua.o_displ:
+        elif (
+            mnem == ("ld" if width == 8 else "lwz")
+            and dst.type == ida_ua.o_reg
+            and src.type == ida_ua.o_displ
+        ):
             origin = regs.get(src.reg, ("input", src.reg))
             regs[dst.reg] = ("load", origin, src.addr)
         else:
@@ -112,15 +185,24 @@ def descriptor_call(ea):
                 ):
                     regs[op.reg] = ("update", ins.ea)
     if not (
-        ctr and ctr[0] == "load" and ctr[2] == 0 and regs.get(2) == ("load", ctr[1], 8)
+        ctr
+        and ctr[0] == "load"
+        and ctr[2] == 0
+        and regs.get(2) == ("load", ctr[1], width)
     ):
         return None
-    result = {"evidence": "ppc64_descriptor_call"}
+    result = {"evidence": "xcoff_descriptor_call" if xcoff else "ppc64_descriptor_call"}
     descriptor = ctr[1]
     if descriptor[0] == "load":
         table, offset = descriptor[1:]
-        if table == ("load", ("input", 3), 0) and offset < 1 << 63 and offset % 8 == 0:
-            result.update(slot_index=offset // 8, slot_offset=offset)
+        if (
+            table == ("load", ("input", 3), 0)
+            and offset < 1 << (8 * width - 1)
+            and offset % width == 0
+        ):
+            result.update(slot_index=offset // width, slot_offset=offset)
+        elif xcoff and table == ("input", 3):
+            result["descriptor_field_offset"] = signed_word(offset, width)
     return result
 
 

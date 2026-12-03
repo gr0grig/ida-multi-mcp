@@ -487,10 +487,10 @@ class Inspection:
         self.jump_warnings = set()
         self.callback_subjects = set()
         self.opd = None
-        if ida_ida.inf_get_procname().lower() == "ppc" and ida_ida.inf_is_64bit():
-            from .cpp_ppc64 import FunctionDescriptors
+        if ida_ida.inf_get_procname().lower() == "ppc" and ida_ida.inf_is_be():
+            from .cpp_ppc64 import powerpc_descriptors
 
-            self.opd = FunctionDescriptors.from_elf()
+            self.opd = powerpc_descriptors()
 
     def add(self, rule, ea, evidence, *, status="review", subject=""):
         if rule not in self.selected or (
@@ -1178,7 +1178,10 @@ class Inspection:
             if self.opd and target.op == hx.cot_ptr:
                 from .cpp_ppc64 import descriptor_call
 
-                if descriptor_call(e.ea) is not None:
+                if (
+                    descriptor_call(e.ea, 8 if ida_ida.inf_is_64bit() else 4)
+                    is not None
+                ):
                     callee = _bare(target.x)
             func = (
                 ida_funcs.get_func(callee.obj_ea) if callee.op == hx.cot_obj else None
@@ -1316,7 +1319,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks for an applied entry signature without decompiling when selected alone. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks. On PowerPC64 ELFv1, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks for an applied entry signature without decompiling when selected alone. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0

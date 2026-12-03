@@ -39,6 +39,10 @@ if width == 8 and order == "big" and ida_ida.inf_get_procname().lower()=="ppc":
         section = ida_segment.getseg(pointers[i])
         if section and ida_segment.get_segm_name(section) == ".opd":
             pointers[i] = ida_bytes.get_qword(pointers[i])
+if ida_ida.inf_get_procname().lower()=="ppc" and ida_ida.inf_get_filetype()==ida_ida.f_COFF:
+    import ida_loader
+    if "XCOFF" in ida_loader.get_file_type_name():
+        pointers[1:]=[int.from_bytes(ida_bytes.get_bytes(p,width),order) for p in pointers[1:]]
 if ida_ida.inf_get_procname().lower()=="hppa":
     # IDA stores an unapplied PA-RISC IPLT relocation as (zero, entry).
     pointers[1:]=[(ida_bytes.get_dword(p-2) or ida_bytes.get_dword(p+2)) if p & 3 == 2 else p for p in pointers[1:]]
