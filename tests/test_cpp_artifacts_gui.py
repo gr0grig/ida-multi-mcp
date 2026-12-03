@@ -48,6 +48,8 @@ CASES = (
     "arm64-elf",
     "clang-cl-x64",
     "clang-cl39-x64",
+    "clang-cl39-x86",
+    "clang-cl-x86",
     "msvc141-x86",
     "msvc141-x64",
     "zig-msvc-x64",
@@ -440,6 +442,8 @@ with tempfile.TemporaryDirectory() as work:
         if case.startswith("clang-cl"):
             key = "CPP_CLANG_CL39" if case.startswith("clang-cl39") else "CPP_CLANG_CL"
             compiler = os.environ.get(key)
+            if arch == "x86":
+                compiler_flags = ("-m32", *compiler_flags)
             if not compiler:
                 pytest.skip(f"set {key} to clang-cl.exe")
         else:

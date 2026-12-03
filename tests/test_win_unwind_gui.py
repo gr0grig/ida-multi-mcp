@@ -1,4 +1,4 @@
-"""Cross-check PE64 C++ metadata against Windows, the linker and a running program."""
+"""Cross-check Windows C++ exception metadata against native execution and the linker."""
 
 import os
 import re
@@ -198,6 +198,8 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
         "vc2005-x64",
         "msvc141-x86",
         "msvc141-x64",
+        "clang-cl39-x86",
+        "clang-cl-x86",
         "clang-cl39-x64",
         "clang-cl-x64",
         "msvc-x86",
@@ -282,5 +284,162 @@ def test_windows_throw_info(case, tmp_path, monkeypatch):
             f"import ida_bytes\nida_bytes.patch_dword({row['catchable_array']}, 0x10000)"
         )
         assert not client.call("cpp_evidence", scope="throw", addr=hex(throw))[
+            "recognized"
+        ]
+
+
+@pytest.mark.parametrize(
+    "case,version,buffer",
+    [
+        ("vc6-x86", 1, False),
+        ("vc2003-x86", 1, False),
+        ("vc2005-x86", 3, False),
+        ("msvc141-x86", 3, False),
+        ("msvc-x86", 3, False),
+        ("clang-cl39-x86", 3, False),
+        ("clang-cl-x86", 3, False),
+        ("msvc141-x86", 3, True),
+        ("msvc-x86", 3, True),
+        ("clang-cl-x86", 3, True),
+    ],
+)
+def test_windows_x86_frame_info(case, version, buffer, tmp_path, monkeypatch):
+    if not os.environ.get("IDA_GUI"):
+        pytest.skip("set IDA_GUI")
+    flags = ("/GX" if case.startswith(("vc6-", "vc2003-")) else "/EHsc",)
+    if buffer:
+        flags += ("/GS", "/DTEST_FRAME_BUFFER")
+    binary, native = compile_fixture(
+        case,
+        tmp_path,
+        src=FIXTURES / "windows_exceptions.cpp",
+        compiler_flags=flags,
+        linker_flags=("/map:fixture.map", "kernel32.lib"),
+    )
+    assert native["results"] == [7, 13, 17, 19, 23, 5]
+    image, symbols = link_symbols(tmp_path)
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    saved = tmp_path / "frame.i64"
+
+    def verify(client):
+        def read(func, key):
+            addr = symbols[f"?{func}_case@@YAHH@Z"]
+            result = client.call("cpp_evidence", scope="unwind", addr=hex(addr + 1))
+            assert result["recognized"], result
+            assert result["function"] == hex(addr)
+            assert result["format_version"] == version
+            assert ("eh_flags" in result) == (version == 3)
+            assert result["registration_handler"] == hex(image + native[key][0])
+            assert (
+                int(result["personality"], 16)
+                == symbols[
+                    "___CxxFrameHandler3" if version == 3 else "___CxxFrameHandler"
+                ]
+            )
+            for pointer in (result["address"], result["registration_handler"]):
+                exact = client.call("cpp_evidence", scope="unwind", addr=pointer)
+                assert (
+                    exact["handlers"] == result["handlers"]
+                    and exact["address"] == result["address"]
+                )
+            return result
+
+        catch = read("catch", "catch_frame")
+        if buffer and case.startswith("msvc"):
+            stub = catch["registration_handler"]
+            prefix = client.python(
+                f"import ida_bytes\nprint(ida_bytes.get_bytes({stub}, 6).hex())"
+            )
+            assert bytes.fromhex(prefix).lstrip(b"\x90").startswith(b"\x8b\x54\x24\x08")
+        cleanup = read("cleanup", "cleanup_frame")
+        nested = read("nested", "nested_frame")
+        hs = catch["handlers"]
+        assert [h.get("type_name") for h in hs] == [
+            "FirstError",
+            "SecondError",
+            "int",
+            None,
+        ]
+        assert [h["by_reference"] for h in hs] == [True, True, False, False]
+        assert [h["type_descriptor"] for h in hs[:3]] == [
+            hex(symbols[n])
+            for n in ("??_R0?AUFirstError@@@8", "??_R0?AUSecondError@@@8", "??_R0H@8")
+        ]
+        targets = {int(h["target"], 16) for h in hs}
+        for h, label in zip(hs, ("first", "second", "integer", "fallback")):
+            executed = image + native[label][0]
+            assert max(a for a in targets if a <= executed) == int(h["target"], 16)
+        mapped_targets = {
+            v
+            for k, v in symbols.items()
+            if "catch_case" in k
+            and (k.startswith("__catch$") or k.startswith("?catch$"))
+        }
+        if mapped_targets:
+            assert targets == mapped_targets
+        assert cleanup["handlers"] == [] and any(
+            a.get("target") for a in cleanup["unwind_actions"]
+        )
+        assert {h["try_index"] for h in nested["handlers"]} == {0, 1}
+        assert not client.call(
+            "cpp_evidence", scope="unwind", addr=hex(symbols["?seh_case@@YAHH@Z"])
+        )["recognized"]
+        assert not client.call(
+            "cpp_evidence", scope="unwind", addr=hex(image + native["seh_frame"][0])
+        )["recognized"]
+        ea = catch["address"]
+        assert client.call("cpp_evidence", addr=ea)["handlers"] == hs
+        page = client.call("cpp_evidence", scope="unwind", start=ea, count=1, limit=1)
+        assert page["unwind"][0]["address"] == ea and page["scanned"] == 1
+        assert page["next_start"] == "unwind:" + hex(int(ea, 16) + 4)
+        later = client.call("cpp_evidence", start=page["next_start"], count=1)
+        assert later["scanned"] == 1 and not later["unwind"]
+        details = client.call("cpp_evidence", scope="unwind", addr=ea, limit=2)
+        assert details["next_offset"] == 2
+        second = client.call("cpp_evidence", scope="unwind", addr=ea, limit=2, offset=2)
+        assert details["handlers"] + second["handlers"] == hs
+        return catch
+
+    with gui(binary, load_exports=False) as client:
+        verify(client)
+        save_and_verify(client, saved)
+    with gui(saved, load_exports=False) as client:
+        row = verify(client)
+        if case == "msvc-x86":
+            store = row["registration_store"]
+            original = client.python(
+                f"import ida_bytes\nprint(ida_bytes.get_bytes({store}, ida_bytes.get_item_size({store})).hex())"
+            )
+            client.python(
+                f"ida_bytes.patch_bytes({store}, bytes([0x90])*{len(bytes.fromhex(original))})"
+            )
+            assert not client.call(
+                "cpp_evidence", scope="unwind", addr=row["function"]
+            )["recognized"]
+            client.python(
+                f"ida_bytes.patch_bytes({store}, bytes.fromhex('{original}'))"
+            )
+            # A v2 record ends after its exception specification pointer. Put it
+            # at the segment boundary so reading the v3 flags would fail.
+            end = 0x30001000
+            client.python(
+                f"import ida_segment, ida_bytes\n"
+                f"assert ida_segment.add_segm(0, {end - 4096}, {end}, 'frame_versions', 'DATA')\n"
+                f"ida_bytes.put_bytes({end - 32}, (0x19930521).to_bytes(4,'little') + ida_bytes.get_bytes({row['address']}+4, 28))\n"
+                f"ida_bytes.put_bytes({end - 256}, (0x19930522).to_bytes(4,'little') + bytes(32))"
+            )
+            previous = client.call("cpp_evidence", scope="unwind", addr=hex(end - 32))
+            assert (
+                previous["handlers"] == row["handlers"]
+                and previous["format_version"] == 2
+            )
+            assert "eh_flags" not in previous
+            assert not client.call("cpp_evidence", scope="unwind", addr=hex(end - 256))[
+                "recognized"
+            ]
+        client.python(
+            f"import ida_bytes\nida_bytes.patch_dword({row['address']}+4,0xffffffff)"
+        )
+        assert not client.call("cpp_evidence", scope="unwind", addr=row["address"])[
             "recognized"
         ]

@@ -204,6 +204,11 @@ def _fh3_header(base, ea):
     magic, states, uw, tries, tb, ips, ip, *_ = fields
     if magic & 0x1FFFFFFF != 0x19930522:
         raise InvalidLayout("Unsupported FH3 FuncInfo magic")
+    validate_frame_maps(base, states, uw, tries, tb, ips, ip)
+    return fields
+
+
+def validate_frame_maps(base, states, uw, tries, tb, ips, ip):
     for n, rva, stride in ((states, uw, 8), (tries, tb, 20), (ips, ip, 8)):
         if _count(n):
             if not rva:
@@ -211,7 +216,6 @@ def _fh3_header(base, ea):
             segment = ida_segment.getseg(base + rva)
             if not segment or base + rva + stride * n > segment.end_ea:
                 raise InvalidLayout("Truncated FH3 map")
-    return fields
 
 
 def _fh3(parser, base, ea):
@@ -219,6 +223,12 @@ def _fh3(parser, base, ea):
         base, ea
     )
     result = dict(bbt_flags=magic >> 29, eh_flags=flags, unwind_help_offset=help_offset)
+    if es:
+        result["exception_specification"] = hex(_mapped(base + es))
+    return result, *frame_maps(parser, base, states, uw, tries, tb, ips, ip)
+
+
+def frame_maps(parser, base, states, uw, tries, tb, ips, ip):
     actions, handlers, ip_states = [], [], []
     for i in range(states):
         parent, target = read_record(base + uw + 8 * i, "iI", 8)
@@ -242,9 +252,14 @@ def _fh3(parser, base, ea):
         ):
             raise InvalidLayout("Invalid FH3 try block")
         for j in range(n):
-            adj, td, obj, target, frame = read_record(
-                base + array + 20 * j, "IIiIi", 20
-            )
+            if parser.width == 8:
+                adj, td, obj, target, frame = read_record(
+                    base + array + 20 * j, "IIiIi", 20
+                )
+                extra = dict(frame_offset=frame)
+            else:
+                adj, td, obj, target = read_record(array + 16 * j, "IIiI", 16)
+                extra = {}
             handlers.append(
                 dict(
                     try_index=i,
@@ -252,16 +267,14 @@ def _fh3(parser, base, ea):
                     try_low=low,
                     try_high=high,
                     catch_high=last,
-                    frame_offset=frame,
+                    **extra,
                     **_catch(parser, base, td, adj, target, obj),
                 )
             )
     for i in range(ips):
         addr, state = read_record(base + ip + 8 * i, "Ii", 8)
         ip_states.append(dict(address=hex(_mapped(base + addr, True)), state=state))
-    if es:
-        result["exception_specification"] = hex(_mapped(base + es))
-    return result, handlers, actions, ip_states
+    return handlers, actions, ip_states
 
 
 def _fh4(parser, base, ea, start):
