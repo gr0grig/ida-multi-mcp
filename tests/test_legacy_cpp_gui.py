@@ -322,6 +322,24 @@ def test_classic_win32(family, tmp_path, monkeypatch):
 )
 @pytest.mark.parametrize("layout", ["thunk", "delta16", "delta32"])
 def test_gnu2_vtables(setting, tool_dir, cxx_archive, layout, tmp_path, monkeypatch):
+    run_gnu2_layout(setting, tool_dir, cxx_archive, layout, tmp_path, monkeypatch)
+
+
+def test_gnu27_vtables(tmp_path, monkeypatch):
+    run_gnu2_layout(
+        "CPP_GNU272_ROOT",
+        "i486-linux/2.7.2.3",
+        "libstdc++.a",
+        "delta16",
+        tmp_path,
+        monkeypatch,
+        startup_rtti=True,
+    )
+
+
+def run_gnu2_layout(
+    setting, tool_dir, cxx_archive, layout, tmp_path, monkeypatch, *, startup_rtti=False
+):
     root = os.environ.get(setting)
     qemu = os.environ.get("CPP_WSL_QEMU_I386")
     if not root or not qemu or not os.environ.get("CPP_WSL_DISTRO"):
@@ -331,11 +349,31 @@ def test_gnu2_vtables(setting, tool_dir, cxx_archive, layout, tmp_path, monkeypa
     libs = root + "/usr/lib"
     shutil.copyfile(FIXTURES / "legacy_classes.cpp", tmp_path / "fixture.cpp")
     shutil.copyfile(FIXTURES / "corpus.h", tmp_path / "corpus.h")
+    cpp_flags = ["-P"]
+    assembler = ["as", "--32"]
+    linker = ["ld"]
+    if startup_rtti:
+        # Keep the header line markers for GCC 2.7's pragma interface and use the
+        # corresponding linker script to run global RTTI constructors at startup.
+        cpp_flags = [
+            "-DLEGACY_GNU272",
+            "-I" + root + "/usr/include/g++",
+            "-I" + root + "/usr/include",
+        ]
+        assembler = [qemu, "-L", root, root + "/usr/bin/as"]
+        linker = [
+            qemu,
+            "-L",
+            root,
+            root + "/usr/bin/ld",
+            "-T",
+            root + "/usr/lib/ldscripts/elf_i386.x",
+        ]
     run(
         [
             *wsl,
             "cpp",
-            "-P",
+            *cpp_flags,
             "-nostdinc",
             "-DLEGACY_GNU",
             *(
@@ -361,6 +399,7 @@ def test_gnu2_vtables(setting, tool_dir, cxx_archive, layout, tmp_path, monkeypa
             gcc + "/cc1plus",
             "-quiet",
             "-O0",
+            *(["-frtti"] if startup_rtti else []),
             *(["-fno-vtable-thunks"] if layout != "thunk" else []),
             *(["-fhuge-objects"] if layout == "delta32" else []),
             "fixture.ii",
@@ -369,11 +408,11 @@ def test_gnu2_vtables(setting, tool_dir, cxx_archive, layout, tmp_path, monkeypa
         ],
         tmp_path,
     )
-    run([*wsl, "as", "--32", "-o", "fixture.o", "fixture.s"], tmp_path)
+    run([*wsl, *assembler, "-o", "fixture.o", "fixture.s"], tmp_path)
     run(
         [
             *wsl,
-            "ld",
+            *linker,
             "-melf_i386",
             "-static",
             "-o",
@@ -393,7 +432,14 @@ def test_gnu2_vtables(setting, tool_dir, cxx_archive, layout, tmp_path, monkeypa
         tmp_path,
     )
     oracle = run([*wsl, qemu, "-L", root, "./fixture"], tmp_path)
-    check_gnu2_vtables(tmp_path / "fixture", oracle, layout, tmp_path, monkeypatch)
+    check_gnu2_vtables(
+        tmp_path / "fixture",
+        oracle,
+        layout,
+        tmp_path,
+        monkeypatch,
+        startup_rtti=startup_rtti,
+    )
 
 
 @pytest.mark.parametrize("layout", ["thunk", "delta16", "delta32"])
@@ -458,7 +504,10 @@ def test_djgpp_vtables(layout, tmp_path, monkeypatch):
     check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch)
 
 
-def check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch):
+def check_gnu2_vtables(
+    binary, oracle, layout, tmp_path, monkeypatch, *, startup_rtti=False
+):
+    ns = "" if startup_rtti else "sample::"
     native = {
         r[0]: list(map(int, r[1:]))
         for line in oracle.splitlines()
@@ -505,20 +554,32 @@ def check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch):
                     == "vtable_group"
                 )
                 assert [b["name"] for b in row["bases"]] == [
-                    "sample::Gadget",
-                    "sample::Left",
-                    "sample::Right",
+                    ns + "Gadget",
+                    ns + "Left",
+                    ns + "Right",
                 ]
             if label == "shared":
-                shared = [b for b in row["bases"] if b["name"] == "sample::Shared"]
+                shared = [b for b in row["bases"] if b["name"] == ns + "Shared"]
                 assert len(shared) == 2 and all(b["virtual"] for b in shared)
-            for field, kind in [
-                ("type_getter", "type_getter"),
-                ("type_descriptor", "type_storage"),
-            ]:
+            assert (
+                c.call("cpp_evidence", addr=row["type_descriptor"], scope="symbols")[
+                    "kind"
+                ]
+                == "type_storage"
+            )
+            if startup_rtti:
+                assert "type_getter" not in row
+                call = row["type_initializer"]
                 assert (
-                    c.call("cpp_evidence", addr=row[field], scope="symbols")["kind"]
-                    == kind
+                    c.python(f"import idc\nprint(idc.print_insn_mnem({call}))")
+                    == "call"
+                )
+            else:
+                assert (
+                    c.call("cpp_evidence", addr=row["type_getter"], scope="symbols")[
+                        "kind"
+                    ]
+                    == "type_getter"
                 )
         assert not c.call("cpp_evidence", addr=hex(native["handlers"][0]))["recognized"]
         obj = 0x30000000
@@ -532,7 +593,7 @@ def check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch):
         ea = native["shared"][0]
         result = c.call("cpp_evidence", addr=hex(ea), object_addr=hex(obj))
         assert {
-            b["object_offset"] for b in result["bases"] if b["name"] == "sample::Shared"
+            b["object_offset"] for b in result["bases"] if b["name"] == ns + "Shared"
         } == {native["shared"][1]}
         assert c.call("cpp_evidence", start=hex(ea), count=1, scope="tables")["tables"][
             0
@@ -541,7 +602,19 @@ def check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch):
         save_and_verify(c, tmp_path / "reopened.i64")
     with live_session(tmp_path / "reopened.i64", load_exports=False) as c:
         check_recovery(c, reopen=True)
-        assert c.call("cpp_evidence", addr=hex(ea))["evidence"] == "gnu2_rtti"
+        saved_row = c.call("cpp_evidence", addr=hex(ea))
+        assert saved_row["evidence"] == "gnu2_rtti"
+        if startup_rtti:
+            # The constructor's access array uses 0/1/2 for public/protected/private.
+            call = saved_row["type_initializer"]
+            access = c.python(f"""import idc, ida_bytes
+pc = {call}
+for _ in range(6):
+    pc = idc.prev_head(pc)
+print(hex(idc.get_operand_value(pc,0)))""")
+            c.python(f"ida_bytes.patch_dword({access}, 9)")
+            damaged = c.call("cpp_evidence", addr=hex(ea))
+            assert damaged["evidence"] == "gnu2_symbol" and not damaged["bases"]
         if layout != "thunk":
             delta_size = 2 if layout == "delta16" else 4
             c.python(f"import ida_bytes\nida_bytes.patch_word({ea}+{delta_size},1)")

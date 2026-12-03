@@ -640,15 +640,30 @@ def gnu2_name(name):
     return name
 
 
+def _gnu_push_args(call, count, floor):
+    import idc
+
+    args = []
+    cursor = call
+    for _ in range(count):
+        cursor = idc.prev_head(cursor, floor)
+        if (
+            cursor == ida_idaapi.BADADDR
+            or idc.print_insn_mnem(cursor) != "push"
+            or idc.get_operand_type(cursor, 0) != idc.o_imm
+        ):
+            raise InvalidLayout("Unresolved GNU v2 RTTI constructor arguments")
+        args.append(idc.get_operand_value(cursor, 0))
+    return args
+
+
 class Gnu2Rtti:
-    """Pre-Itanium GNU x86 vtables. RTTI is initialized by a getter at runtime."""
+    """Pre-Itanium GNU x86 vtables with getter-based or startup-initialized RTTI."""
 
     def __init__(self):
         self.nodes = {}
 
-    def node(self, getter):
-        if getter in self.nodes:
-            return self.nodes[getter]
+    def _getter(self, getter):
         import idautils
         import idc
         from itertools import islice
@@ -662,9 +677,6 @@ class Gnu2Rtti:
         )
         if storage == ida_idaapi.BADADDR:
             raise InvalidLayout("Missing GNU v2 type_info storage")
-        mask = (ida_name.MNG_LONG_FORM & ~ida_name.M_COMPILER) | ida_name.MT_GNU
-        pretty = ida_name.demangle_name("__vt_" + raw, mask) or raw
-        name = pretty.removesuffix("::`vtbl'")
         helpers = {"__rtti_user": 2, "__rtti_si": 3, "__rtti_class": 4}
         for pc in islice(idautils.FuncItems(getter), 256):
             if idc.print_insn_mnem(pc) != "call":
@@ -672,17 +684,7 @@ class Gnu2Rtti:
             helper = gnu2_name(ida_name.get_ea_name(idc.get_operand_value(pc, 0)))
             if helper not in helpers:
                 continue
-            args = []
-            cursor = pc
-            for _ in range(helpers[helper]):
-                cursor = idc.prev_head(cursor, getter)
-                if (
-                    cursor == ida_idaapi.BADADDR
-                    or idc.print_insn_mnem(cursor) != "push"
-                    or idc.get_operand_type(cursor, 0) != idc.o_imm
-                ):
-                    raise InvalidLayout("Unresolved GNU v2 RTTI constructor arguments")
-                args.append(idc.get_operand_value(cursor, 0))
+            args = _gnu_push_args(pc, helpers[helper], getter)
             if args[0] != storage or read_cstring(args[1]) != raw:
                 raise InvalidLayout("Inconsistent GNU v2 type_info initializer")
             links = []
@@ -699,20 +701,79 @@ class Gnu2Rtti:
                     links.append(
                         (child, word & 0x1FFFFFFF, bool(word & 0x20000000), access)
                     )
-            self.nodes[getter] = (name, raw, storage, links)
-            return self.nodes[getter]
+            return (
+                dict(type_descriptor=hex(storage), type_getter=hex(getter)),
+                raw,
+                links,
+            )
         raise InvalidLayout("Missing GNU v2 RTTI initialization call")
 
+    def _startup_descriptor(self, storage):
+        import idautils
+        import idc
+        from itertools import islice
+
+        segment = ida_segment.getseg(storage)
+        if storage % 4 or not segment or storage + 28 > segment.end_ea:
+            raise InvalidLayout("Truncated GNU 2.7 class descriptor")
+        symbol = ida_name.get_ea_name(storage)
+        ctor = "__17__class_type_infoPCcPP9type_infoPiT3PQ217__class_type_info11access_modei"
+        for ref in islice(idautils.DataRefsTo(storage), 256):
+            if idc.print_insn_mnem(ref) != "push":
+                continue
+            call = ref + ida_bytes.get_item_size(ref)
+            if (
+                idc.print_insn_mnem(call) != "call"
+                or ida_name.get_ea_name(idc.get_operand_value(call, 0)) != ctor
+            ):
+                continue
+            td, name, bases, offsets, virtuals, access, count = _gnu_push_args(
+                call, 7, max(0, call - 36)
+            )
+            if td != storage or read_cstring(name) != symbol or count > 1024:
+                raise InvalidLayout("Inconsistent GNU 2.7 class descriptor initializer")
+            links = []
+            for i in range(count):
+                (child,) = read_record(bases + 4 * i, "I", 4)
+                (disp,) = read_record(offsets + 4 * i, "i", 4)
+                (virtual,) = read_record(virtuals + 4 * i, "I", 4)
+                (level,) = read_record(access + 4 * i, "I", 4)
+                if (
+                    not ida_name.get_ea_name(child).startswith("TD.")
+                    or virtual > 1
+                    or level > 2
+                ):
+                    raise InvalidLayout("Invalid GNU 2.7 base record")
+                links.append((child, disp, bool(virtual), level + 1))
+            return (
+                dict(type_descriptor=hex(storage), type_initializer=hex(call)),
+                symbol[3:],
+                links,
+            )
+        raise InvalidLayout("Missing GNU 2.7 class descriptor initializer")
+
+    def node(self, ref):
+        if ref not in self.nodes:
+            if ida_name.get_ea_name(ref).startswith("TD."):
+                fields, raw, edges = self._startup_descriptor(ref)
+            else:
+                fields, raw, edges = self._getter(ref)
+            mask = (ida_name.MNG_LONG_FORM & ~ida_name.M_COMPILER) | ida_name.MT_GNU
+            pretty = ida_name.demangle_name("__vt_" + raw, mask) or raw
+            fields.update(raw_name=raw, name=pretty.removesuffix("::`vtbl'"))
+            self.nodes[ref] = fields, edges
+        return self.nodes[ref]
+
     @staticmethod
-    def is_getter(ea):
-        return gnu2_name(ida_name.get_ea_name(ea)).startswith("__tf")
+    def is_type_reference(ea):
+        return gnu2_name(ida_name.get_ea_name(ea)).startswith(("__tf", "TD."))
 
     def layout(self, ea, code_target):
         top_word = read_pointer(ea, 4)
         if top_word is None:
             return None
         getter = read_pointer(ea + 4, 4)
-        if getter and self.is_getter(getter):
+        if getter and self.is_type_reference(getter):
             if code_target(ea + 8, 4):
                 return (
                     getter,
@@ -726,7 +787,7 @@ class Gnu2Rtti:
             delta_size = 2
         elif getter == 0:
             getter = read_pointer(ea + 8, 4)
-            if not getter or not self.is_getter(getter):
+            if not getter or not self.is_type_reference(getter):
                 return None
             delta_size = 4
         else:
@@ -738,7 +799,7 @@ class Gnu2Rtti:
         ):
             return None
         target = code_target(ea + 2 * stride - 4, 4)
-        if not target or self.is_getter(target):
+        if not target or self.is_type_reference(target):
             return None
         top = signed_word(top_word & ((1 << (8 * delta_size)) - 1), delta_size)
         return (
@@ -752,23 +813,19 @@ class Gnu2Rtti:
         )
 
     def table(self, getter, top):
-        name, raw, storage, _ = self.node(getter)
         pending = [(getter, None, 0, False, 1, frozenset())]
         bases = []
         while pending:
             current, parent, offset, virtual, access, path = pending.pop()
             if current in path or len(bases) + len(pending) >= 1024:
                 raise InvalidLayout("Cyclic or oversized GNU v2 hierarchy")
-            cname, craw, cell, edges = self.node(current)
+            fields, edges = self.node(current)
             index = len(bases)
             bases.append(
                 dict(
                     index=index,
                     parent=parent,
-                    name=cname,
-                    raw_name=craw,
-                    type_descriptor=hex(cell),
-                    type_getter=hex(current),
+                    **fields,
                     offset=offset,
                     virtual=virtual,
                     access=("public", "protected", "private")[access - 1],
@@ -776,22 +833,20 @@ class Gnu2Rtti:
             )
             for child, disp, v, a in reversed(edges):
                 csym = ida_name.get_ea_name(child)
-                if not gnu2_name(csym).startswith("__ti"):
+                if "type_initializer" in fields and csym.startswith("TD."):
+                    fn = child
+                elif gnu2_name(csym).startswith("__ti"):
+                    fn = ida_name.get_name_ea(
+                        ida_idaapi.BADADDR, csym.replace("__ti", "__tf", 1)
+                    )
+                    if fn == ida_idaapi.BADADDR:
+                        raise InvalidLayout("Missing GNU v2 base type getter")
+                else:
                     raise InvalidLayout("Invalid GNU v2 base type link")
-                fn = ida_name.get_name_ea(
-                    ida_idaapi.BADADDR, csym.replace("__ti", "__tf", 1)
-                )
-                if fn == ida_idaapi.BADADDR:
-                    raise InvalidLayout("Missing GNU v2 base type getter")
                 pending.append((fn, index, disp, v, a, path | {current}))
-        return dict(
-            class_name=name,
-            raw_name=raw,
-            type_descriptor=hex(storage),
-            type_getter=hex(getter),
-            offset_to_top=top,
-            vfptr_offset=-top,
-        ), bases
+        info = self.node(getter)[0].copy()
+        info["class_name"] = info.pop("name")
+        return dict(**info, offset_to_top=top, vfptr_offset=-top), bases
 
 
 class MetrowerksRtti:

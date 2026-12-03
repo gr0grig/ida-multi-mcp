@@ -1,3 +1,7 @@
+#ifdef LEGACY_GNU272
+extern "C" int strcmp(const char *, const char *);
+#include <std/typeinfo.h>
+#endif
 #include "corpus.h"
 #if defined(__DJGPP__)
 #include <stdio.h>
@@ -20,7 +24,9 @@ static void *volatile shared_this;
 #else
 #define REMEMBER_THIS(variable) ((void)0)
 #endif
+#ifndef LEGACY_GNU272
 namespace sample {
+#endif
 struct Left { virtual int left() { return 11; } virtual int alternate() { return 12; } };
 struct Right { virtual int right() { return 21; } };
 struct Gadget : Left, Right {
@@ -32,7 +38,9 @@ struct Arm : virtual Shared { int tag; };
 struct Other : virtual Shared { int tag; };
 struct Diamond : Arm, Other { int shared() { REMEMBER_THIS(shared_this); return 51; } };
 template<class T> struct Box : Left { int left() { return sizeof(T); } };
+#ifndef LEGACY_GNU272
 }
+#endif
 typedef unsigned long Word;
 static int one() { return 1; }
 static int two() { return 2; }
@@ -54,7 +62,9 @@ static void report(const char *label, void *top, void *part) {
 
 int main(int argc, char **) {
     if (!corpus_check()) return 83;
+#ifndef LEGACY_GNU272
     using namespace sample;
+#endif
     Gadget gadget;
     Diamond diamond;
     Box<int> box;
