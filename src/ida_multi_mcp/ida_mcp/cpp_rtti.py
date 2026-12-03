@@ -629,6 +629,17 @@ class DigitalMarsRtti:
         ), bases
 
 
+def gnu2_name(name):
+    """Recognize GNU 2 thunk and non-thunk symbols in ELF and DJGPP COFF."""
+    if name.startswith(("___tf", "___ti", "___vt_", "___rtti_")):
+        return name[1:]
+    if name.startswith("_vt."):
+        return "__vt_" + name[4:]
+    if name.startswith("__vt$"):
+        return "__vt_" + name[5:]
+    return name
+
+
 class Gnu2Rtti:
     """Pre-Itanium GNU x86 vtables. RTTI is initialized by a getter at runtime."""
 
@@ -643,10 +654,12 @@ class Gnu2Rtti:
         from itertools import islice
 
         symbol = ida_name.get_ea_name(getter)
-        if not symbol.startswith("__tf"):
+        if not gnu2_name(symbol).startswith("__tf"):
             raise InvalidLayout("Missing GNU v2 type_info getter symbol")
-        raw = symbol[4:]
-        storage = ida_name.get_name_ea(ida_idaapi.BADADDR, "__ti" + raw)
+        raw = gnu2_name(symbol)[4:]
+        storage = ida_name.get_name_ea(
+            ida_idaapi.BADADDR, symbol.replace("__tf", "__ti", 1)
+        )
         if storage == ida_idaapi.BADADDR:
             raise InvalidLayout("Missing GNU v2 type_info storage")
         mask = (ida_name.MNG_LONG_FORM & ~ida_name.M_COMPILER) | ida_name.MT_GNU
@@ -656,7 +669,7 @@ class Gnu2Rtti:
         for pc in islice(idautils.FuncItems(getter), 256):
             if idc.print_insn_mnem(pc) != "call":
                 continue
-            helper = ida_name.get_ea_name(idc.get_operand_value(pc, 0))
+            helper = gnu2_name(ida_name.get_ea_name(idc.get_operand_value(pc, 0)))
             if helper not in helpers:
                 continue
             args = []
@@ -690,12 +703,16 @@ class Gnu2Rtti:
             return self.nodes[getter]
         raise InvalidLayout("Missing GNU v2 RTTI initialization call")
 
+    @staticmethod
+    def is_getter(ea):
+        return gnu2_name(ida_name.get_ea_name(ea)).startswith("__tf")
+
     def layout(self, ea, code_target):
         top_word = read_pointer(ea, 4)
         if top_word is None:
             return None
         getter = read_pointer(ea + 4, 4)
-        if getter and ida_name.get_ea_name(getter).startswith("__tf"):
+        if getter and self.is_getter(getter):
             if code_target(ea + 8, 4):
                 return (
                     getter,
@@ -709,7 +726,7 @@ class Gnu2Rtti:
             delta_size = 2
         elif getter == 0:
             getter = read_pointer(ea + 8, 4)
-            if not getter or not ida_name.get_ea_name(getter).startswith("__tf"):
+            if not getter or not self.is_getter(getter):
                 return None
             delta_size = 4
         else:
@@ -721,7 +738,7 @@ class Gnu2Rtti:
         ):
             return None
         target = code_target(ea + 2 * stride - 4, 4)
-        if not target or ida_name.get_ea_name(target).startswith("__tf"):
+        if not target or self.is_getter(target):
             return None
         top = signed_word(top_word & ((1 << (8 * delta_size)) - 1), delta_size)
         return (
@@ -759,9 +776,11 @@ class Gnu2Rtti:
             )
             for child, disp, v, a in reversed(edges):
                 csym = ida_name.get_ea_name(child)
-                if not csym.startswith("__ti"):
+                if not gnu2_name(csym).startswith("__ti"):
                     raise InvalidLayout("Invalid GNU v2 base type link")
-                fn = ida_name.get_name_ea(ida_idaapi.BADADDR, "__tf" + csym[4:])
+                fn = ida_name.get_name_ea(
+                    ida_idaapi.BADADDR, csym.replace("__ti", "__tf", 1)
+                )
                 if fn == ida_idaapi.BADADDR:
                     raise InvalidLayout("Missing GNU v2 base type getter")
                 pending.append((fn, index, disp, v, a, path | {current}))

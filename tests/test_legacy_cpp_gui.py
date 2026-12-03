@@ -393,13 +393,79 @@ def test_gnu2_vtables(setting, tool_dir, cxx_archive, layout, tmp_path, monkeypa
         tmp_path,
     )
     oracle = run([*wsl, qemu, "-L", root, "./fixture"], tmp_path)
+    check_gnu2_vtables(tmp_path / "fixture", oracle, layout, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("layout", ["thunk", "delta16", "delta32"])
+def test_djgpp_vtables(layout, tmp_path, monkeypatch):
+    root = compiler_root("CPP_DJGPP2952")
+    box = compiler_root("CPP_DOSBOX")
+    shutil.copyfile(FIXTURES / "legacy_classes.cpp", tmp_path / "fixture.cpp")
+    shutil.copyfile(FIXTURES / "corpus.h", tmp_path / "corpus.h")
+    # Use the original library with an 8.3 name visible to DOSBox.
+    shutil.copyfile(root / "lib/libstdcxx.a", tmp_path / "cxx.a")
+    flags = {
+        "thunk": "-fvtable-thunks",
+        "delta16": "-fno-vtable-thunks -DLEGACY_GNU_DELTA=short",
+        "delta32": "-fno-vtable-thunks -fhuge-objects -DLEGACY_GNU_DELTA=int",
+    }[layout]
+    (tmp_path / "args.rsp").write_text(
+        f"-O0 -frtti -DLEGACY_GNU {flags} -c fixture.cpp -o fixture.o", encoding="ascii"
+    )
+    (tmp_path / "build.bat").write_text(
+        "\n".join(
+            [
+                "@echo off",
+                r"set DJGPP=T:\DJGPP.ENV",
+                r"set PATH=T:\BIN",
+                "set TMPDIR=C:\\",
+                "redir -o build.txt -eo gpp @args.rsp",
+                "if errorlevel 1 goto done",
+                "redir -o link.txt -eo gcc fixture.o cxx.a -o fixture.exe",
+                "if errorlevel 1 goto done",
+                "fixture.exe > oracle.txt",
+                "if errorlevel 1 goto done",
+                "nm -n fixture.exe > syms.txt",
+                ":done",
+            ]
+        )
+        + "\n",
+        encoding="ascii",
+    )
+    cmds = [
+        f'mount t "{root}"',
+        f'mount c "{tmp_path}"',
+        "c:",
+        "call build.bat",
+        "exit",
+    ]
+    run(
+        [box, "-noconsole", *(arg for cmd in cmds for arg in ("-c", cmd))],
+        tmp_path,
+        env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy"),
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    binary = tmp_path / "fixture.exe"
+    assert (tmp_path / "fixture.o").exists(), (tmp_path / "build.txt").read_text()
+    assert binary.exists(), (tmp_path / "link.txt").read_text()
+    oracle = (tmp_path / "oracle.txt").read_text()
+    table = int(re.search(r"^primary (\d+)", oracle, re.M)[1])
+    symbols = (tmp_path / "syms.txt").read_text()
+    prefix = "___vt_" if layout == "thunk" else "__vt$"
+    assert re.search(
+        rf"^{table:08x} \w {re.escape(prefix)}Q26sample6Gadget$", symbols, re.M
+    )
+    check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch)
+
+
+def check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch):
     native = {
         r[0]: list(map(int, r[1:]))
         for line in oracle.splitlines()
         if (r := line.split())
     }
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
-    with gui(tmp_path / "fixture", load_exports=False) as c:
+    with gui(binary, load_exports=False) as c:
         for label, name in [
             ("primary", "Gadget"),
             ("secondary", "Gadget"),
@@ -434,6 +500,10 @@ def test_gnu2_vtables(setting, tool_dir, cxx_archive, layout, tmp_path, monkeypa
                 and int(row["slots"][0]["target"], 16) == fn
             )
             if label == "primary":
+                assert (
+                    c.call("cpp_evidence", addr=hex(ea), scope="symbols")["kind"]
+                    == "vtable_group"
+                )
                 assert [b["name"] for b in row["bases"]] == [
                     "sample::Gadget",
                     "sample::Left",

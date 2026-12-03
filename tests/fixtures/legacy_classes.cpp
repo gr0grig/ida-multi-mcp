@@ -1,5 +1,8 @@
 #include "corpus.h"
-#ifdef LEGACY_GNU
+#if defined(__DJGPP__)
+#include <stdio.h>
+#include <string.h>
+#elif defined(LEGACY_GNU)
 extern "C" int printf(const char *, ...);
 extern "C" void *memcpy(void *, const void *, unsigned);
 #else

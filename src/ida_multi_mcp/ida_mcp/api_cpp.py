@@ -15,6 +15,7 @@ import idautils
 from .cpp_rtti import (
     InvalidLayout,
     TableParser,
+    gnu2_name,
     read_bytes,
     read_pointer,
     read_record,
@@ -246,7 +247,7 @@ def _details(ea, parser, info, bases, offset, limit, obj):
             if (
                 delta is None
                 or read_pointer(pos + delta_size, delta_size) != 0
-                or (target and ida_name.get_ea_name(target).startswith("__tf"))
+                or (target and parser.gnu2.is_getter(target))
             ):
                 break
         if target is None and (
@@ -458,12 +459,15 @@ def _symbol(name):
         ):
             if raw.startswith(prefix):
                 return "metrowerks", kind
+    legacy_name = gnu2_name(raw)
     for prefix, kind in (
         ("__vt_", "vtable_group"),
         ("__tf", "type_getter"),
         ("__ti", "type_storage"),
     ):
-        if raw.startswith(prefix) and re.match(r"[0-9Qt]", raw[len(prefix) :]):
+        if legacy_name.startswith(prefix) and re.match(
+            r"[0-9Qt]", legacy_name[len(prefix) :]
+        ):
             return "gnu2", kind
     for prefix, kind in _MS_SYMBOLS:
         if raw.startswith(prefix):
@@ -1002,7 +1006,7 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 slots include thunk pointers or per-method this adjustments. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
