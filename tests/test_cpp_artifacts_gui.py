@@ -62,6 +62,8 @@ CASES = (
     "gcc33-ppc32-elf-O2",
     "gcc34-ppc32-elf",
     "gcc34-ppc32-elf-stripped",
+    "gcc30-hppa-elf",
+    "gcc30-hppa-elf-stripped",
     "gcc33-hppa-elf",
     "gcc33-hppa-elf-stripped",
     "gcc41-ppc64v1-elf-O2",
@@ -257,7 +259,7 @@ with tempfile.TemporaryDirectory() as work:
         oracle = run([*wsl, *runner, "./fixture"], folder)
         binary = folder / "fixture"
     elif case.startswith(
-        ("gcc33-ppc32-", "gcc34-ppc32-", "gcc41-ppc64v1-", "gcc33-hppa-")
+        ("gcc33-ppc32-", "gcc34-ppc32-", "gcc41-ppc64v1-", "gcc33-hppa-", "gcc30-hppa-")
     ):
         wide = "ppc64v1" in case
         hppa = "hppa" in case
@@ -265,6 +267,7 @@ with tempfile.TemporaryDirectory() as work:
         keys = [
             "CPP_WSL_DISTRO",
             {
+                "gcc30": "CPP_HPPA_GCC30_ROOT",
                 "gcc33": "CPP_HPPA_GCC33_ROOT" if hppa else "CPP_PPC32_GCC33_ROOT",
                 "gcc34": "CPP_PPC32_GCC34_ROOT",
                 "gcc41": "CPP_PPC64_GCC41_ROOT",
@@ -824,7 +827,7 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
                         b.get("pdisp", -1) >= 0 or b.get("virtual")
                         for b in row["bases"]
                     )
-            if case.startswith("gcc33-"):
+            if case.startswith(("gcc30-", "gcc33-")):
                 mixed = c.call("cpp_evidence", addr=hex(native["mixed"][0]))
                 assert mixed["hierarchy_attributes"] == 12
                 assert [
@@ -1010,7 +1013,10 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
             )
 
 
-@pytest.mark.parametrize("case", ["gcc33-hppa-elf-stripped", "gcc-hppa-elf-stripped"])
+@pytest.mark.parametrize(
+    "case",
+    ["gcc30-hppa-elf-stripped", "gcc33-hppa-elf-stripped", "gcc-hppa-elf-stripped"],
+)
 def test_hppa_rejects_damaged_plabel_and_helper(case, tmp_path, monkeypatch):
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture(case, tmp_path)
@@ -1026,6 +1032,22 @@ def test_hppa_rejects_damaged_plabel_and_helper(case, tmp_path, monkeypatch):
         fn = c.call("cpp_evidence", scope="function", addr=hex(native["via_left"][0]))
         (call,) = fn["observations"]
         assert call["slot_index"] == 0
+        if case.startswith("gcc30-"):
+            td = int(method()["type_descriptor"], 16)
+            reloc = int(
+                c.python(f"""import ida_bytes
+from ida_multi_mcp.ida_mcp.cpp_elf_copy import dynamic_image
+_, tags, mapped = dynamic_image((15,))
+size = tags[8]
+start = mapped(tags[7], size)
+r, = [a for a in range(start, start + size, 12) if ida_bytes.get_dword(a) == {td}]
+assert ida_bytes.get_byte(r + 7) == 1 and ida_bytes.get_dword(r + 8) == 8
+print(r)""")
+            )
+            c.python(f"ida_bytes.patch_dword({reloc + 8}, 4)")
+            assert method().get("evidence") != "itanium_rtti"
+            c.python(f"ida_bytes.patch_dword({reloc + 8}, 8)")
+            assert method()["evidence"] == "itanium_rtti"
         helper = int(call["helper"], 16)
         c.python(
             f"import ida_bytes; ida_bytes.patch_byte({helper}, ida_bytes.get_byte({helper}) ^ 1)"
@@ -1034,7 +1056,7 @@ def test_hppa_rejects_damaged_plabel_and_helper(case, tmp_path, monkeypatch):
             "cpp_evidence", scope="function", addr=hex(native["via_left"][0])
         )["observations"]
 
-        if case.startswith("gcc33-"):
+        if case.startswith(("gcc30-", "gcc33-")):
             # Preserve the IDA-resolved word and change only the ELF relocation type.
             c.python(f"""import ida_bytes
 from ida_multi_mcp.ida_mcp.cpp_elf_copy import dynamic_image

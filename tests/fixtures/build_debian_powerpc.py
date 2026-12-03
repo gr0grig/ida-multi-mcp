@@ -35,6 +35,12 @@ def main():
     (cc,) = (root / "usr/lib").glob("gcc*/*/*/cc1plus")
     (stdlib,) = usr.glob("libstdc++.so.[0-9]")
     gcc = cc.parent / "64" if wide else cc.parent
+    gcc30 = cc.parent.name == "3.0.4"
+    if gcc30:
+        # glibc 2.2.5 requires invocation through the executable's PT_INTERP.
+        host = [qemu32, "-L", root, "-E", f"LD_LIBRARY_PATH={lib}:{usr}"]
+        target = [*host, "-E", "LD_BIND_NOW=1"]
+    shared_gcc = [] if gcc30 else [lib / "libgcc_s.so.1"]
     output = Path.cwd() / "fixture"
 
     with tempfile.TemporaryDirectory() as work:
@@ -47,6 +53,8 @@ def main():
 
         includes = []
         headers = root / "usr/include/c++" / cc.parent.name.rsplit(".", 1)[0]
+        if gcc30:
+            headers = root / "usr/include/g++-v3"
         if (headers / "typeinfo").is_file():
             (config,) = headers.glob(
                 "*/64/bits/c++config.h" if wide else "*/bits/c++config.h"
@@ -61,7 +69,8 @@ def main():
         tool(
             cc,
             "-quiet",
-            *(["-DCORPUS_GCC33"] if cc.parent.name == "3.3.5" else []),
+            *(["-DCORPUS_EARLY_GNU3"] if gcc30 or cc.parent.name == "3.3.5" else []),
+            *(["-D__hppa__"] if gcc30 and hppa else []),
             *(["-m64"] if wide else []),
             *(["-DCORPUS_GCC34"] if cc.parent.name == "3.4.4" else []),
             optimization,
@@ -94,7 +103,7 @@ def main():
             stdlib,
             lib / "libm.so.6",
             gcc / "libgcc.a",
-            lib / "libgcc_s.so.1",
+            *shared_gcc,
             lib / "libc.so.6",
             usr / "libc_nonshared.a",
             "--end-group",
@@ -107,9 +116,15 @@ def main():
         if symbols == "stripped":
             tool(root / "usr/bin/strip", "--strip-all", "fixture")
         libraries = subprocess.check_output(
-            [*target, "--list", "./fixture"], cwd=work, text=True
+            [
+                *target,
+                *(["-E", "LD_TRACE_LOADED_OBJECTS=1"] if gcc30 else ["--list"]),
+                "./fixture",
+            ],
+            cwd=work,
+            text=True,
         )
-        for path in (stdlib, lib / "libgcc_s.so.1", lib / "libc.so.6"):
+        for path in (stdlib, *shared_gcc, lib / "libc.so.6"):
             assert str(path) in libraries, libraries
         subprocess.run([*target, "./fixture"], cwd=work, check=True)
         shutil.copyfile(work / "fixture", output)

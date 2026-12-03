@@ -1,4 +1,4 @@
-"""Read RTTI names backed by copy relocations in big-endian ELF32."""
+"""Read dynamic tags and RTTI relocations from linked big-endian ELF32 images."""
 
 from struct import iter_unpack, unpack, unpack_from
 
@@ -59,14 +59,12 @@ def dynamic_symbol_count(tags, mapped):
     # DT_HASH.nchain is the number of symbols in the dynamic symbol table.
     # GNU-hash-only images commonly place the string table directly after it.
     hash_header = read_bytes(mapped(tags[4], 8), 8) if 4 in tags else None
-    return (
-        unpack(">II", hash_header)[1] if hash_header else (tags[5] - tags[6]) // 16
-    )
+    return unpack(">II", hash_header)[1] if hash_header else (tags[5] - tags[6]) // 16
 
 
-def copy_rtti_names():
-    """Recover runtime vtable and typeinfo aliases from ELF copy relocations."""
-    image = dynamic_image((4, 15, 20))
+def rtti_names(*, import_vptrs=False):
+    """Map copy destinations or PA-RISC DIR32 vptr fields to their dynamic RTTI symbols."""
+    image = dynamic_image((15,) if import_vptrs else (4, 15, 20))
     if not image:
         return {}
     machine, tags, mapped = image
@@ -82,21 +80,25 @@ def copy_rtti_names():
     if not relocs:
         return {}
     names = {}
+    expected_type, expected_addend = (1, 8) if import_vptrs else (copy_reloc, 0)
     for place, info, addend in iter_unpack(">III", relocs):
         index = info >> 8
-        if info & 255 != copy_reloc or not 0 < index < symbol_count or addend:
+        if (
+            info & 255 != expected_type
+            or not 0 < index < symbol_count
+            or addend != expected_addend
+        ):
             continue
         sym = read_bytes(mapped(tags[6] + 16 * index, 16), 16)
         if not sym:
             continue
         name, value, size, symbol_info, _, section = unpack(">IIIBBH", sym)
-        if (
-            place != value
-            or symbol_info & 15 != 1
-            or not section
-            or size < 8
-            or name >= tags[10]
-        ):
+        if symbol_info & 15 != 1 or size < 8 or name >= tags[10]:
+            continue
+        if import_vptrs:
+            if value or section:
+                continue
+        elif place != value or not section:
             continue
         length = min(128, tags[10] - name)
         text = read_bytes(mapped(tags[5] + name, length), length)
@@ -104,11 +106,12 @@ def copy_rtti_names():
             continue
         name = text.split(b"\0", 1)[0]
         if not (
-            name.startswith(b"_ZTI")
+            not import_vptrs
+            and name.startswith(b"_ZTI")
             or (size >= 12 and name.startswith(b"_ZTVN10__cxxabiv1"))
         ):
             continue
-        target = mapped(place, size, bss=True)
+        target = mapped(place, 4 if import_vptrs else size, bss=True)
         if target != ida_idaapi.BADADDR:
             if name.isascii():
                 names[target] = name.decode("ascii")

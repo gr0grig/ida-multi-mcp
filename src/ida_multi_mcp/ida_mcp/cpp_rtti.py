@@ -246,6 +246,8 @@ class ItaniumRtti:
         self.component = 4 if relative else width
         self.m68k = m68k
         self.copy_names = None
+        self.hppa = width == 4 and ida_ida.inf_get_procname().lower() == "hppa"
+        self.import_vptrs = None
         self.width = width
         self.nodes = {}
         # Darwin arm64 libc++ marks non-unique RTTI names with the pointer's top bit.
@@ -263,9 +265,9 @@ class ItaniumRtti:
         ):
             return ""
         if self.copy_names is None:
-            from .cpp_elf_copy import copy_rtti_names
+            from .cpp_elf_copy import rtti_names
 
-            self.copy_names = copy_rtti_names()
+            self.copy_names = rtti_names()
         return self.copy_names.get(ea, "")
 
     def encoded_name(self, td):
@@ -280,6 +282,24 @@ class ItaniumRtti:
         if not vptr or vptr < 2 * w:
             raise InvalidLayout("Missing Itanium type_info vptr")
         sym = ida_name.get_ea_name(vptr - 2 * self.component).lstrip("_").split("@")[0]
+        if self.hppa:
+            # Old PA-RISC RELA objects also contain the addend in the input word.
+            # IDA may apply it twice, landing beside an unrelated imported symbol.
+            candidates = (vptr - 8, vptr - 16)
+            if any(
+                (seg := ida_segment.getseg(a)) and seg.type == ida_segment.SEG_XTRN
+                for a in candidates
+            ):
+                if self.import_vptrs is None:
+                    from .cpp_elf_copy import rtti_names
+
+                    self.import_vptrs = rtti_names(import_vptrs=True)
+                name = self.import_vptrs.get(td)
+                if not name or not any(
+                    ida_name.get_ea_name(a).split("@")[0] == name for a in candidates
+                ):
+                    raise InvalidLayout("Unverified PA-RISC type_info vptr relocation")
+                sym = name.lstrip("_")
         kind = _ITANIUM_KINDS.get(sym[3:]) if sym.startswith("ZTV") else None
         if not kind:
             alias = self.copy_name(vptr - 2 * w)

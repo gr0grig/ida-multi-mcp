@@ -20,8 +20,8 @@ typedef __SIZE_TYPE__ Word;
 #ifdef _WIN32
 extern "C" char __ImageBase[];
 #define NOINLINE __declspec(noinline)
-#elif defined(CORPUS_GCC33)
-// GCC 3.3 rejects attributes before constructors. The build passes -fno-inline.
+#elif defined(CORPUS_EARLY_GNU3)
+// Early GCC 3 rejects attributes before constructors. The build passes -fno-inline.
 #define NOINLINE
 #else
 #define NOINLINE __attribute__((noinline))
@@ -50,7 +50,7 @@ struct Concrete : Abstract { int pure() OVERRIDE { return 74; } };
 
 struct Left { virtual int left() { return 11; } virtual int common() { return 12; } };
 struct Right { virtual int right() { return 21; } virtual int common() { return 22; } };
-#ifdef CORPUS_GCC33
+#ifdef CORPUS_EARLY_GNU3
 struct Mixed : Left, private Right { int left() { return 73; } };
 #endif
 struct Gadget : Left, Right {
@@ -134,7 +134,7 @@ int main(int argc, char **) {
 #endif
     Concrete concrete;
     if (concrete.pure() != 74) return 3;
-#ifdef CORPUS_GCC33
+#ifdef CORPUS_EARLY_GNU3
     Mixed mixed;
     table("mixed", &mixed, static_cast<Left *>(&mixed));
 #endif

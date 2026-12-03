@@ -59,7 +59,7 @@ class ProcedureLabels:
     def imported_entry(self, pointer):
         if (
             not pointer
-            or pointer & 7 != 2
+            or (pointer - 2 - self.start) % 8
             or not self.start <= pointer - 2 <= self.end - 8
         ):
             return None
@@ -84,7 +84,7 @@ class ProcedureLabels:
         if not pointer or pointer & 3 != 2:
             return None
         addr = pointer - 2
-        if addr % 8 or not self.start <= addr <= self.end - 8:
+        if (addr - self.start) % 8 or not self.start <= addr <= self.end - 8:
             return None
         entry, gp = read_pointer(addr, 4), read_pointer(addr + 4, 4)
         if entry == 0 and gp == self.local_imports.get(addr) and gp is not None:
@@ -117,6 +117,25 @@ def _load(ea):
     if src.type == ida_ua.o_displ and dst.type == ida_ua.o_reg:
         return src.reg, src.addr, dst.reg
     return None
+
+
+def _receiver_load(ea, start, load):
+    if not load or load[1]:
+        return False
+    if load[0] == 26:
+        return True
+    # GCC 3.0 copies the incoming receiver to a scratch register before the loads.
+    if ea - 4 < start or list(idautils.CodeRefsTo(ea, True)) != [ea - 4]:
+        return False
+    ins = ida_ua.insn_t()
+    return (
+        idc.print_insn_mnem(ea - 4) == "copy"
+        and ida_ua.decode_insn(ins, ea - 4)
+        and ins.ops[0].type == ida_ua.o_reg
+        and ins.ops[0].reg == 26
+        and ins.ops[1].type == ida_ua.o_reg
+        and ins.ops[1].reg == load[0]
+    )
 
 
 def _recorded_instructions(entry):
@@ -191,7 +210,7 @@ def function_evidence(ea, labels, offset, limit):
             pc >= start + 8
             and table
             and method
-            and table[:2] == (26, 0)
+            and _receiver_load(pc - 8, start, table)
             and method[0] == table[2]
             and method[2] == 22
             and method[1] < 0x80000000
