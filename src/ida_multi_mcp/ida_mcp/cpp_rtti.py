@@ -260,14 +260,17 @@ class ItaniumRtti:
     def copy_name(self, ea):
         if (
             self.width != 4
-            or not ida_ida.inf_is_be()
+            or (
+                not ida_ida.inf_is_be()
+                and ida_ida.inf_get_procname().lower() not in ("sh3", "sh4")
+            )
             or ida_ida.inf_get_filetype() != ida_ida.f_ELF
         ):
             return ""
         if self.copy_names is None:
             from .cpp_elf_copy import rtti_names
 
-            self.copy_names = rtti_names()
+            self.copy_names = rtti_names(endian=">" if ida_ida.inf_is_be() else "<")
         return self.copy_names.get(ea, "")
 
     def encoded_name(self, td):

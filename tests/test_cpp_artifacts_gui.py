@@ -22,6 +22,12 @@ ARM32 = {
 }
 
 CROSS_ELF = {
+    "gcc-sh4-elf": ("SH4", "GXX"),
+    "gcc-sh4-elf-stripped": ("SH4", "GXX"),
+    "gcc-sh4-elf-O2": ("SH4", "GXX"),
+    "gcc54-sh4-elf": ("SH4_GCC54", "GXX"),
+    "gcc54-sh4-elf-stripped": ("SH4_GCC54", "GXX"),
+    "gcc54-sh4-elf-O2": ("SH4_GCC54", "GXX"),
     "gcc-hppa-elf": ("HPPA", "GXX"),
     "gcc-hppa-elf-stripped": ("HPPA", "GXX"),
     "gcc-ppc64v1-elf-O2": ("PPC64V1", "GXX"),
@@ -332,6 +338,8 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
             "PPC32": ["-m32"],
             "M68K": [],
             "HPPA": [],
+            "SH4": [],
+            "SH4_GCC54": [],
             "RISCV64": ["-mabi=lp64d"],
         }.get(arch, ["-mabi=32"])
         if (arch, driver) == ("RISCV64", "CLANG"):
@@ -357,6 +365,8 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
                 *(
                     ["-fPIE", "-pie", "-DORACLE_PIE"]
                     if "pie" in case
+                    else ["-fno-pie"]
+                    if arch == "SH4_GCC54"
                     else ["-fno-pie", "-no-pie"]
                 ),
                 source,
@@ -710,12 +720,17 @@ def check_adjusting_entries(c, native, image, case):
             assert slot["thunk_transfer"] == (
                 "call" if case.startswith("clang") else "tail_jump"
             )
+        elif "sh4" in case:
+            assert (
+                slot["thunk_evidence"] == "sh_instructions"
+                and slot["thunk_transfer"] == "tail_jump"
+            )
         else:
             assert slot["thunk_evidence"] == "riscv_instructions"
         if label == "shared":
             assert slot["this_adjustment"] == 0
             vcall = slot["vcall_offset"]
-            width = 4 if "relative_offset" in slot else 8
+            width = 4 if "relative_offset" in slot or "sh4" in case else 8
             assert vcall <= -3 * width and vcall % width == 0
             stored = c.python(
                 f"import ida_bytes;print(ida_bytes.get_{'dword' if width == 4 else 'qword'}({image + table + vcall}))"
@@ -724,6 +739,29 @@ def check_adjusting_entries(c, native, image, case):
         else:
             assert slot["this_adjustment"] == -displacement
             assert "vcall_offset" not in slot
+
+
+def check_sh_dispatch(c, native, case):
+    for name, slot in (("via_left", 0), ("via_right", 1), ("callback_reader", None)):
+        events = c.call("cpp_evidence", scope="function", addr=hex(native[name][0]))[
+            "observations"
+        ]
+        expected_count = 2 if name == "via_right" and case == "gcc-sh4-elf-O2" else 1
+        assert len(events) == expected_count, events
+        for event in events:
+            assert event["evidence"] == "sh_register_transfer"
+            if slot is None:
+                assert event["kind"] == "indirect_call" and event["field_offset"] == 8
+                assert "slot_index" not in event and event["transfer"] == "call"
+            else:
+                assert (
+                    event["kind"] == "indirect_member_call"
+                    and event["slot_index"] == slot
+                )
+                assert event["slot_offset"] == 4 * slot
+                assert event["transfer"] == (
+                    "tail_jump" if case.endswith("-O2") else "call"
+                )
 
 
 def check_m68k_evidence(c, native, case):
@@ -992,19 +1030,27 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
         assert (
             page["tables"][0]["address"] == hex(ea) and int(page["next_start"], 16) > ea
         )
+        if "sh4" in case:
+            check_sh_dispatch(c, native, case)
         if "m68k" in case:
             check_m68k_evidence(c, native, case)
-        if "riscv64" in case or "ppc64v1" in case:
-            check_adjusting_entries(c, native, image, case)
-        check_recovery(c, decompiler=not any(p in case for p in ("m68k", "hppa")))
-        save_and_verify(c, saved)
-    with live_session(saved, load_exports=False) as c:
-        if "m68k" in case:
-            check_m68k_evidence(c, native, case)
-        if "riscv64" in case or "ppc64v1" in case:
+        if any(arch in case for arch in ("riscv64", "ppc64v1", "sh4")):
             check_adjusting_entries(c, native, image, case)
         check_recovery(
-            c, reopen=True, decompiler=not any(p in case for p in ("m68k", "hppa"))
+            c, decompiler=not any(p in case for p in ("m68k", "hppa", "sh4"))
+        )
+        save_and_verify(c, saved)
+    with live_session(saved, load_exports=False) as c:
+        if "sh4" in case:
+            check_sh_dispatch(c, native, case)
+        if "m68k" in case:
+            check_m68k_evidence(c, native, case)
+        if any(arch in case for arch in ("riscv64", "ppc64v1", "sh4")):
+            check_adjusting_entries(c, native, image, case)
+        check_recovery(
+            c,
+            reopen=True,
+            decompiler=not any(p in case for p in ("m68k", "hppa", "sh4")),
         )
         after = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
         assert after["recognized"] and int(after["slots"][0]["target"], 16) == image + (
@@ -1022,6 +1068,65 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
                 for b in layout["bases"]
                 if "Shared" in b["name"]
             )
+
+
+@pytest.mark.parametrize("case", ["gcc-sh4-elf-stripped", "gcc54-sh4-elf-stripped"])
+def test_sh4_register_and_thunk_evidence(case, tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    binary, native = compile_fixture(case, tmp_path)
+    with live_session(binary, load_exports=False) as c:
+
+        def events():
+            return c.call(
+                "cpp_evidence", addr=hex(native["via_left"][0]), scope="function"
+            )["observations"]
+
+        def slot():
+            return c.call(
+                "cpp_evidence", addr=hex(native["shared"][0]), scope="tables", limit=1
+            )["slots"][0]
+
+        (before,) = events()
+        call = int(before["ea"], 16)
+
+        def patch(ea, old, new):
+            c.python(
+                f"import ida_bytes; assert ida_bytes.get_word({ea}) == {old}; ida_bytes.patch_word({ea}, {new})"
+            )
+
+        # The branch latches r0 before the delay slot but passes r4 after it.
+        patch(call + 2, 0x0009, 0xE000)
+        assert events() == [before]
+        patch(call + 2, 0xE000, 0xE400)
+        assert events() == []
+        patch(call + 2, 0xE400, 0x0009)
+        patch(call, 0x400B, 0x450B)  # jsr @r5, which never received the slot
+        assert events() == []
+
+        row = slot()
+        assert row["thunk_evidence"] == "sh_instructions" and row["vcall_offset"] == -12
+        entry = int(row["target"], 16)
+        patch(entry + 6, 0x340C, 0x350C)  # adjust r5 instead of this
+        assert "thunk_evidence" not in slot()
+        patch(entry + 6, 0x350C, 0x340C)
+        patch(entry + 12, 0x0009, 0xE400)
+        assert "thunk_evidence" not in slot()
+
+        # An explicitly queried callback may be code without an IDA function.
+        reader = native["callback_reader"][0]
+        existed = c.python(
+            f"import ida_funcs; print(ida_funcs.get_func({reader}) is not None)"
+        )
+        callback = c.call("cpp_evidence", addr=hex(reader), scope="function")
+        assert callback["observations"][0]["field_offset"] == 8
+        if existed == "False":
+            assert callback["function_bounds_evidence"] == "referenced_code"
+        assert (
+            c.python(
+                f"import ida_funcs; print(ida_funcs.get_func({reader}) is not None)"
+            )
+            == existed
+        )
 
 
 @pytest.mark.parametrize(

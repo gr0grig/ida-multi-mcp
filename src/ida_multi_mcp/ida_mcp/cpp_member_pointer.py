@@ -117,7 +117,19 @@ def stored_value(parser, info, ea, obj):
 
     proc = ida_ida.inf_get_procname().lower()
     if (
-        proc not in ("metapc", "arm", "ppc", "ppcl", "mipsb", "mipsl", "riscv", "hppa")
+        proc
+        not in (
+            "metapc",
+            "arm",
+            "ppc",
+            "ppcl",
+            "mipsb",
+            "mipsl",
+            "riscv",
+            "hppa",
+            "sh3",
+            "sh4",
+        )
         and not parser.m68k
     ):
         raise InvalidLayout(

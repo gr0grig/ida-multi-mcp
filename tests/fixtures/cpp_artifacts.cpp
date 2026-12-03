@@ -121,8 +121,8 @@ static int (*volatile handlers[])() = {one, two};
 int main(int argc, char **) {
     if (!corpus_check()) return 83;
     using namespace sample;
-#if defined(__riscv) || (defined(_CALL_ELF) && _CALL_ELF == 1)
-#ifdef __riscv
+#if defined(__sh__) || defined(__riscv) || (defined(_CALL_ELF) && _CALL_ELF == 1)
+#if defined(__sh__) || defined(__riscv)
     extern void right_body() asm("_ZN6sample6Gadget5rightEv");
     extern void shared_body() asm("_ZN6sample7Diamond6sharedEv");
     const Word right_code = (Word)&right_body, shared_code = (Word)&shared_body;
@@ -146,7 +146,7 @@ int main(int argc, char **) {
     Gadget *heap = make_gadget();
     if (via_left(heap) != 31) return 2;
     drop_gadget(heap);
-#if defined(__m68k__) || defined(__hppa__)
+#if defined(__m68k__) || defined(__hppa__) || defined(__sh__)
     const Word *right_slots = *reinterpret_cast<const Word *const *>(static_cast<Right *>(&gadget));
     printf("right_slot " U64 "\n", (unsigned long long)address(right_slots[1]));
     printf("via_right " U64 "\n", (unsigned long long)address((Word)&via_right));

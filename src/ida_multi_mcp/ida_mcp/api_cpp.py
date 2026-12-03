@@ -339,6 +339,11 @@ def _details(ea, parser, info, bases, offset, limit, obj):
     ia64_thunks = (
         parser.opd is not None and ida_ida.inf_get_procname().lower() == "ia64l"
     )
+    sh_thunks = (
+        info["evidence"] == "itanium_rtti" and ida_idp.ph_get_id() == ida_idp.PLFM_SH
+    )
+    if sh_thunks:
+        from .cpp_sh import adjusting_entry as sh_adjusting_entry
     if ia64_thunks:
         from .cpp_ia64 import adjusting_entry as ia64_adjusting_entry
     if decode_thunks:
@@ -381,6 +386,8 @@ def _details(ea, parser, info, bases, offset, limit, obj):
                     row["relative_offset"] = target - ea
                 if ia64_thunks and "function_descriptor" in row:
                     row.update(ia64_adjusting_entry(target))
+                elif sh_thunks:
+                    row.update(sh_adjusting_entry(target))
                 elif decode_thunks:
                     row.update(
                         adjusting_entry(target, stride, ppc64=parser.opd is not None)
@@ -848,20 +855,30 @@ def _function_evidence(ea, parser, offset, limit):
 
     desc = parser.opd.resolve(ea) if parser.opd else None
     func = ida_funcs.get_func(desc[0] if desc else ea)
+    sh = ida_idp.ph_get_id() == ida_idp.PLFM_SH
+    inferred = sh and func is None
+    if inferred:
+        from .cpp_sh import referenced_function
+
+        func = referenced_function(ea)
     if not func:
         return dict(
             recognized=False, address=hex(ea), reason="No function at this address"
         )
     requested = ea if desc else func.start_ea
-    if parser.m68k:
-        from .cpp_m68k import dispatch
+    if parser.m68k or sh:
+        if parser.m68k:
+            from .cpp_m68k import dispatch
+        else:
+            from .cpp_sh import dispatch
 
-        observations = dispatch(func)
-        ident = _symbol(ida_funcs.get_func_name(requested))
+        observations = dispatch(func, inferred=inferred) if sh else dispatch(func)
+        ident = _symbol(ida_name.get_ea_name(requested) or "")
         return dict(
             address=hex(requested),
             recognized=True,
             role=ident[1] if ident else None,
+            **({"function_bounds_evidence": "referenced_code"} if inferred else {}),
             observations=observations[offset : offset + limit],
             total=len(observations),
             next_offset=offset + limit if len(observations) > offset + limit else None,
@@ -1292,7 +1309,7 @@ def cpp_evidence(
         "Optional address of a known null data-member pointer of the same type in x86/x64 PE. Disambiguates compact zero or minus-one offsets.",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. MinGW GCC 2.95 PE32 also supports padded 16-byte huge-object records. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. PA-RISC ELF32 slots expose the tagged pointer, procedure label, executable entry and global pointer. Function scope recognizes GNU indirect-call helpers and their virtual slots. Windows IA-64 PE32+ slots expose the function_descriptor, code target and global_pointer. Function scope traces entry and gp loads to the same descriptor and reports virtual-style slot offsets. Single-bundle IA-64 receiver thunks expose the signed adjustment and tail-branch target. Clang AIX XCOFF32/64 slots expose relocated function_descriptor, toc and code target. A descriptor callback loaded directly from the first argument reports descriptor_field_offset. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target, including instruction-based receiver and null-preserving return adjustments. Itanium covariant thunk symbols encode separate this_adjustment and return_adjustment values, optional vcall_offset and return_vbase_offset, and an implementation_target when resolvable. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86, x64 and IA-64 ThrowInfo exposes catchable types, copy routines and the destructor. IA-64 copy and destructor entries include their function descriptor addresses. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. For a small x86-64 ELF exit callback that calls one function on a fixed object, callback_callee and callback_object identify the inner call. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. MinGW GCC 2.95 PE32 also supports padded 16-byte huge-object records. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. SuperH ELF32 function queries trace register-indirect calls and tail jumps from first-argument vtables and callback fields, including the delay slot. Fixed and vcall thunks expose the receiver adjustment and tail target from instructions. PA-RISC ELF32 slots expose the tagged pointer, procedure label, executable entry and global pointer. Function scope recognizes GNU indirect-call helpers and their virtual slots. Windows IA-64 PE32+ slots expose the function_descriptor, code target and global_pointer. Function scope traces entry and gp loads to the same descriptor and reports virtual-style slot offsets. Single-bundle IA-64 receiver thunks expose the signed adjustment and tail-branch target. Clang AIX XCOFF32/64 slots expose relocated function_descriptor, toc and code target. A descriptor callback loaded directly from the first argument reports descriptor_field_offset. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target, including instruction-based receiver and null-preserving return adjustments. Itanium covariant thunk symbols encode separate this_adjustment and return_adjustment values, optional vcall_offset and return_vbase_offset, and an implementation_target when resolvable. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86, x64 and IA-64 ThrowInfo exposes catchable types, copy routines and the destructor. IA-64 copy and destructor entries include their function descriptor addresses. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. For a small x86-64 ELF exit callback that calls one function on a fixed object, callback_callee and callback_object identify the inner call. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if member_null and (not member_value or ida_ida.inf_get_filetype() != ida_ida.f_PE):
         raise ValueError("member_null requires a stored PE data-member pointer")
     if member_value and (
@@ -1380,6 +1397,10 @@ def cpp_evidence(
             and ida_ida.inf_is_32bit_exactly()
             and ida_ida.inf_get_filetype() == ida_ida.f_ELF
         )
+    elif proc in ("sh3", "sh4"):
+        from .cpp_sh import supported_database
+
+        supported = supported_database()
     elif proc == "hppa":
         from .cpp_hppa import ProcedureLabels
 
@@ -1435,7 +1456,7 @@ def cpp_evidence(
         )
     if not supported:
         return {
-            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64, little-endian RISC-V ELF64, MIPS32 ELF in either byte order, big-endian Motorola 680x0 ELF32, TI C6000 ELF in either byte order, PowerPC64 ELFv2, big-endian PowerPC64 ELFv1 with .opd, AIX PowerPC XCOFF32/64 with TOC and fixups, big-endian PowerPC32, PA-RISC ELF32 with procedure labels, and Windows IA-64 PE32+ with a Global Ptr directory"
+            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64, little-endian RISC-V ELF64, MIPS32 ELF in either byte order, big-endian Motorola 680x0 ELF32, little-endian SuperH ELF32 with direct function pointers, TI C6000 ELF in either byte order, PowerPC64 ELFv2, big-endian PowerPC64 ELFv1 with .opd, AIX PowerPC XCOFF32/64 with TOC and fixups, big-endian PowerPC32, PA-RISC ELF32 with procedure labels, and Windows IA-64 PE32+ with a Global Ptr directory"
         }
     width = 8 if ida_ida.inf_is_64bit() else 4
     parser = TableParser(width, opd)
