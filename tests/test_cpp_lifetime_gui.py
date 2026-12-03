@@ -1,4 +1,4 @@
-"""Cross-check compiler-generated static destruction registrations against the ELF and runtime."""
+"""Check static destruction and throw arguments against ELF symbols and live C++ programs."""
 
 import os
 from pathlib import Path
@@ -9,9 +9,7 @@ from test_cpp_artifacts_gui import run
 from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
 
 
-@pytest.mark.parametrize("stripped", [False, True])
-@pytest.mark.parametrize("compiler", ["gcc", "gcc-arm", "clang-arm"])
-def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatch):
+def compile_elf(compiler, stripped, tmp_path, source):
     settings = ["IDA_GUI", "CPP_WSL_DISTRO"]
     arm = compiler.endswith("-arm")
     if arm:
@@ -24,13 +22,15 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
             pytest.skip("set " + key)
     wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
     src = run(
-        [*wsl, "wslpath", "-a", (FIXTURES / "cpp_static_lifetime.cpp").as_posix()],
+        [*wsl, "wslpath", "-a", (FIXTURES / source).as_posix()],
         tmp_path,
     ).strip()
     run(
         [
             *wsl,
-            os.environ[driver] if arm else "g++",
+            os.environ[driver]
+            if arm
+            else ("clang++" if compiler == "clang" else "g++"),
             "-O1",
             "-fno-inline",
             "-no-pie",
@@ -47,13 +47,9 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
         if arm
         else []
     )
-    assert run([*wsl, *runner, "./fixture"], tmp_path).splitlines() == [
-        "callback",
-        "second",
-        "first",
-    ]
+    output = run([*wsl, *runner, "./fixture"], tmp_path).splitlines()
     symbols = {
-        parts[2]: int(parts[0], 16)
+        parts[2].split("@", 1)[0]: int(parts[0], 16)
         for line in run(
             [*wsl, "nm", "--defined-only", "fixture"], tmp_path
         ).splitlines()
@@ -68,6 +64,21 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
             ],
             tmp_path,
         )
+    return symbols, output
+
+
+@pytest.mark.parametrize("stripped", [False, True])
+@pytest.mark.parametrize("compiler", ["gcc", "gcc-arm", "clang-arm"])
+def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatch):
+    arm = compiler.endswith("-arm")
+    symbols, output = compile_elf(
+        compiler, stripped, tmp_path, "cpp_static_lifetime.cpp"
+    )
+    assert output == [
+        "callback",
+        "second",
+        "first",
+    ]
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "lifetime.i64"
     mask = ~1 if arm else -1
@@ -122,6 +133,60 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
         if not stripped:
             assert len(callbacks) == 1, indirect
         assert all("callback" not in e for e in callbacks)
+
+    with gui(tmp_path / "fixture", load_exports=False) as client:
+        verify(client)
+        save_and_verify(client, saved)
+    with gui(saved, load_exports=False) as client:
+        verify(client)
+
+
+@pytest.mark.parametrize("stripped", [False, True])
+@pytest.mark.parametrize("compiler", ["gcc", "clang", "gcc-arm", "clang-arm"])
+def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
+    symbols, output = compile_elf(compiler, stripped, tmp_path, "itanium_throw.cpp")
+    assert output == ["31 43 11 17 1 53"]
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    mask = ~1 if compiler.endswith("-arm") else -1
+    saved = tmp_path / "throw.i64"
+
+    def verify(client):
+        def throws(name):
+            function = client.call(
+                "cpp_evidence", scope="function", addr=hex(symbols[name] & mask)
+            )
+            return [r for r in function["observations"] if r["kind"] == "throw"]
+
+        (obj,) = throws("raise_object")
+        assert obj["type_name"] == "Error" and obj["type_evidence"] == "type_info", obj
+        assert obj["type_descriptor"] == hex(symbols["_ZTI5Error"])
+        assert int(obj["destructor"], 16) in {
+            addr & mask
+            for name, addr in symbols.items()
+            if name in ("_ZN5ErrorD1Ev", "_ZN5ErrorD2Ev")
+        }
+        (number,) = throws("raise_number")
+        assert number["type_name"] == "int" and number["destructor"] is None, number
+        assert number["type_descriptor"] == hex(symbols["_ZTIi"])
+        choices = throws("raise_choice")
+        assert choices
+        if len(choices) == 1:
+            # One machine call serves both live branches. Its local has no fixed type.
+            assert "type_descriptor" not in choices[0], choices
+            assert {r["type_descriptor"] for r in choices[0]["type_candidates"]} == {
+                hex(symbols["_ZTI1A"]),
+                hex(symbols["_ZTI1B"]),
+            }
+        else:
+            assert {r["type_descriptor"] for r in choices} == {
+                hex(symbols["_ZTI1A"]),
+                hex(symbols["_ZTI1B"]),
+            }
+        assert all(r["destructor"] is None for r in choices)
+        (dynamic,) = throws("raise_dynamic")
+        assert {"type_descriptor", "type_candidates", "destructor"}.isdisjoint(
+            dynamic
+        ), dynamic
 
     with gui(tmp_path / "fixture", load_exports=False) as client:
         verify(client)

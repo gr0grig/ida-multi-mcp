@@ -727,9 +727,58 @@ def _function_evidence(ea, parser, offset, limit):
         ident = _symbol(name)
         return (callee.obj_ea, name, ident[1] if ident else None)
 
-    def registration_args(call, name, role):
-        # A plain global pointer expression loads its contents. Only a fixed code
-        # entry, an address expression or a mapped pointer literal establishes a target.
+    def fixed_argument(arg, code=False):
+        # A global pointer expression loads its contents. Taking its address,
+        # passing an array or passing a function entry gives a fixed address.
+        expr = _bare(arg)
+        address = None
+        if expr.op == hx.cot_ref:
+            obj = _bare(expr.x)
+            if obj.op == hx.cot_obj:
+                address = obj.obj_ea
+        elif expr.op == hx.cot_obj:
+            if expr.type.is_array() or (code and ida_funcs.get_func(expr.obj_ea)):
+                address = expr.obj_ea
+        elif expr.op == hx.cot_num:
+            address = _number(expr)
+        if not address:
+            return address
+        if code:
+            if _arm32():
+                address &= ~1
+            fn = ida_funcs.get_func(address)
+            return address if fn and fn.start_ea == address else None
+        return address if ida_segment.getseg(address) else None
+
+    def local_throw_types(arg):
+        # A compiler can merge throw sites through one type_info local. Report the
+        # named assignments only when this argument is the local's sole read.
+        nonlocal local_uses
+        if local_uses is None:
+            local_uses = {}
+            for expr in exprs:
+                if expr.op == hx.cot_var:
+                    local_uses.setdefault(expr.v.idx, []).append(expr)
+        candidates = {}
+        for use in local_uses.get(arg.v.idx, ()):
+            if use.index == arg.index:
+                continue
+            parent = parents.get(use.index)
+            if not parent or parent.op != hx.cot_asg or parent.x.index != use.index:
+                return []
+            td = fixed_argument(parent.y)
+            if not td:
+                return []
+            if td not in candidates:
+                if len(candidates) >= 8:
+                    return []
+                ty = parser.itanium.exception_type(td)
+                if "type_name" not in ty:
+                    return []
+                candidates[td] = ty
+        return list(candidates.values())
+
+    def runtime_args(call, name, role):
         api = (
             name.lstrip(".")
             .removeprefix("j_")
@@ -737,6 +786,20 @@ def _function_evidence(ea, parser, offset, limit):
             .lstrip("_")
             .split("@")[0]
         )
+        if role == "throw":
+            if api != "cxa_throw" or len(call.a) != 3:
+                return {}
+            arg = _bare(call.a[1])
+            td = fixed_argument(arg)
+            result = parser.itanium.exception_type(td) if td else {}
+            if not td and arg.op == hx.cot_var and not locals_[arg.v.idx].is_arg_var:
+                candidates = local_throw_types(arg)
+                if candidates:
+                    result["type_candidates"] = candidates
+            destructor = fixed_argument(call.a[2], code=True)
+            if destructor is not None:
+                result["destructor"] = hex(destructor) if destructor else None
+            return result
         fields = (
             ("callback",)
             if role == "exit_callback_registration"
@@ -748,28 +811,8 @@ def _function_evidence(ea, parser, offset, limit):
         )
         result = dict(registration_api=api)
         for key, arg in zip(fields, call.a):
-            expr = _bare(arg)
-            address = None
-            if expr.op == hx.cot_ref:
-                obj = _bare(expr.x)
-                if obj.op == hx.cot_obj:
-                    address = obj.obj_ea
-            elif expr.op == hx.cot_obj:
-                if expr.type.is_array() or (
-                    key == "callback" and ida_funcs.get_func(expr.obj_ea)
-                ):
-                    address = expr.obj_ea
-            elif expr.op == hx.cot_num:
-                address = _number(expr)
-            if address is None:
-                continue
-            if key == "callback":
-                if _arm32():
-                    address &= ~1
-                fn = ida_funcs.get_func(address)
-                if fn and fn.start_ea == address:
-                    result[key] = hex(address)
-            elif address == 0 or ida_segment.getseg(address):
+            address = fixed_argument(arg, code=key == "callback")
+            if address is not None and (address or key != "callback"):
                 result[key] = hex(address) if address else None
         return result
 
@@ -794,6 +837,7 @@ def _function_evidence(ea, parser, offset, limit):
 
     matched = {}
     assigned = {}
+    local_uses = None
     for e in exprs:
         if e.op != hx.cot_asg:
             continue
@@ -873,8 +917,12 @@ def _function_evidence(ea, parser, offset, limit):
                     if not role and args.get("storage") == "new_result":
                         role = "call_on_new_result"
             if role:
-                if role in ("atexit_registration", "exit_callback_registration"):
-                    args.update(registration_args(e, name, role))
+                if role in (
+                    "atexit_registration",
+                    "exit_callback_registration",
+                    "throw",
+                ):
+                    args.update(runtime_args(e, name, role))
                 event(e, role, target=hex(dest), symbol=name, **args)
         elif target.op in (hx.cot_memptr, hx.cot_ptr, hx.cot_idx, hx.cot_memref):
             disp = slot_offset(target)
@@ -938,7 +986,7 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records and Itanium RTTI on MIPS32 and big-endian PowerPC32 ELF. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. x64 PE unwind queries decode Microsoft FH3 and FH4 catch handlers, cleanup actions and instruction states. ThrowInfo queries on Windows x86/x64 expose catchable conversions and copy and destruction functions. ARM method slots expose the stored pointer and canonical code address. Function observations resolve static destructor registrations to the callback, object and DSO when their addresses are known. DOS near and relocated far method tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. x64 PE unwind decodes FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":

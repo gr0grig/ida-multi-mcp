@@ -299,6 +299,29 @@ class ItaniumRtti:
         )
         return name, raw, kind
 
+    def exception_type(self, td):
+        result = dict(type_descriptor=hex(td))
+        try:
+            name, raw, kind = self.type_header(td)
+            result.update(
+                type_name=name, raw_name=raw, type_kind=kind, type_evidence="type_info"
+            )
+        except InvalidLayout:
+            # Dynamic linking can leave just the imported type_info symbol in the IDB.
+            symbol = ida_name.get_ea_name(td).split("@")[0].lstrip("_")
+            if symbol.startswith("ZTI"):
+                raw = symbol[3:]
+                name = ida_name.demangle_name("_ZTS" + raw, ida_name.MNG_SHORT_FORM)
+                if name:
+                    result.update(
+                        type_name=name.removeprefix("`typeinfo name for'").removeprefix(
+                            "typeinfo name for "
+                        ),
+                        raw_name=raw,
+                        type_evidence="symbol",
+                    )
+        return result
+
     def node(self, td):
         if td in self.nodes:
             return self.nodes[td]

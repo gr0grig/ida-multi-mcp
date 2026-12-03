@@ -44,7 +44,7 @@ def test_cpp_evidence_is_available_offline():
     assert properties["include_candidates"]["type"] == "boolean"
     assert "unwind" in properties["scope"]["description"] and "AArch32" in schema["description"]
     assert "x64 PE" in properties["scope"]["description"] and "throw" in properties["scope"]["description"]
-    assert "FH4" in schema["description"] and "ThrowInfo" in schema["description"]
+    assert all(term in schema["description"] for term in ("FH4", "ThrowInfo", "__cxa_throw"))
     assert "next_start" in schema["description"] and "next_offset" in schema["description"]
 
 
