@@ -565,7 +565,64 @@ def test_djgpp_vtables(layout, tmp_path, monkeypatch):
     assert re.search(
         rf"^{table:08x} \w {re.escape(prefix)}Q26sample6Gadget$", symbols, re.M
     )
-    check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch)
+    check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch, djgpp=True)
+
+
+@pytest.mark.parametrize("layout", ["thunk", "delta16", "delta32"])
+def test_mingw295_vtables(layout, tmp_path, monkeypatch):
+    root = os.environ.get("CPP_MINGW295_ROOT")
+    distro = os.environ.get("CPP_WSL_DISTRO")
+    if not root or not distro:
+        pytest.skip("set CPP_MINGW295_ROOT and CPP_WSL_DISTRO")
+    target = root + "/usr/i586-mingw32msvc"
+    gcc = root + "/usr/lib/gcc-lib/i586-mingw32msvc/2.95.3-7"
+    wsl = ["wsl", "-d", distro, "--exec"]
+    source = run([*wsl, "wslpath", "-a", FIXTURES.as_posix()], tmp_path).strip()
+    # cpp0 needs native Linux inodes and LF on continued macro lines.
+    build = """import pathlib, shutil, subprocess, sys, tempfile
+with tempfile.TemporaryDirectory() as work:
+    for name in ("legacy_classes.cpp", "corpus.h"):
+        (pathlib.Path(work) / name).write_text((pathlib.Path(sys.argv[1]) / name).read_text())
+    subprocess.run(sys.argv[2:], cwd=work, check=True)
+    shutil.copyfile(pathlib.Path(work) / "fixture.exe", "fixture.exe")
+"""
+    flags = {
+        "thunk": ["-fvtable-thunks"],
+        "delta16": ["-fno-vtable-thunks", "-DLEGACY_GNU_DELTA=short"],
+        "delta32": [
+            "-fno-vtable-thunks",
+            "-fhuge-objects",
+            "-DLEGACY_GNU_DELTA=int",
+            "-DLEGACY_GNU_PADDED",
+        ],
+    }
+    run(
+        [
+            *wsl,
+            "python3",
+            "-c",
+            build,
+            source,
+            root + "/usr/bin/i586-mingw32msvc-g++",
+            "-B" + gcc + "/",
+            "-B" + target + "/bin/",
+            "-B" + target + "/lib/",
+            "-L" + target + "/lib",
+            "-Wl,-T," + target + "/lib/ldscripts/i386pe.x",
+            "-O0",
+            "-DLEGACY_GNU",
+            *flags[layout],
+            "legacy_classes.cpp",
+            "-o",
+            "fixture.exe",
+        ],
+        tmp_path,
+    )
+    binary = tmp_path / "fixture.exe"
+    oracle = run([binary], tmp_path)
+    check_gnu2_vtables(
+        binary, oracle, layout, tmp_path, monkeypatch, padded=layout == "delta32"
+    )
 
 
 def check_gnu2_vtables(
@@ -579,6 +636,8 @@ def check_gnu2_vtables(
     m68k=False,
     ns="sample::",
     check_inlined=False,
+    djgpp=False,
+    padded=False,
 ):
     native = {
         r[0]: list(map(int, r[1:]))
@@ -597,13 +656,15 @@ def check_gnu2_vtables(
             row = c.call("cpp_evidence", addr=hex(ea))
             assert row.get("evidence") == "gnu2_rtti" and name in row["class_name"], row
             assert row["vfptr_offset"] == offset
-            stride = {"thunk": 4, "delta16": 8, "delta32": 12}[layout]
+            stride = {"thunk": 4, "delta16": 8, "delta32": 16 if padded else 12}[layout]
             first = ea + (8 if layout == "thunk" else stride)
             assert row["slot_stride"] == stride and row["slot_encoding"] == "gnu2_" + (
                 "thunk_pointer" if layout == "thunk" else layout
             )
             if layout != "thunk":
-                assert int(row["slots"][0]["pointer_ea"], 16) == first + stride - 4
+                assert int(row["slots"][0]["pointer_ea"], 16) == first + (
+                    4 if layout == "delta16" else 8
+                )
                 if label in ("secondary", "shared"):
                     assert (
                         row["slots"][0]["this_adjustment"]
@@ -720,7 +781,22 @@ print(idc.get_operand_value(pc,0)+4)""")
             ), damaged
             c.python(f"ida_bytes.patch_dword({flags},{original})")
             assert c.call("cpp_evidence", addr=primary)["evidence"] == "gnu2_rtti"
-        if binary.suffix.lower() == ".exe" and layout == "delta16":
+        if padded:
+            primary = native["primary"][0]
+            target_field = primary + 16 + 8
+            target = native["primary"][2]
+            c.python(
+                f"import ida_bytes;assert ida_bytes.get_dword({target_field}) == {target}"
+            )
+            c.python(f"import ida_bytes;ida_bytes.patch_dword({target_field}, 0)")
+            damaged = c.call("cpp_evidence", addr=hex(primary))
+            assert damaged.get("evidence") != "gnu2_rtti"
+            c.python(
+                f"import ida_bytes;ida_bytes.patch_dword({target_field}, {target})"
+            )
+            restored = c.call("cpp_evidence", addr=hex(primary))
+            assert restored["slots"][0]["target"] == hex(target)
+        if djgpp and layout == "delta16":
             addr = native["secondary"][0]
             c.python(
                 f"import ida_name, ida_segment\nassert ida_segment.getseg(0xfffc).type == ida_segment.SEG_CODE\nassert ida_name.set_name({addr}, '')"

@@ -49,7 +49,13 @@ int (*volatile handlers[])() = {one, two};
 static void report(const char *label, void *top, void *part) {
     Word *slots = *(Word **)part;
 #ifdef LEGACY_GNU_DELTA
-    struct Entry { LEGACY_GNU_DELTA adjustment, unused; Word target; };
+    struct Entry {
+        LEGACY_GNU_DELTA adjustment, unused;
+        Word target;
+#ifdef LEGACY_GNU_PADDED
+        Word padding;
+#endif
+    };
     const Entry *entries = (const Entry *)slots;
     Word method = entries[1].target;
 #elif defined(LEGACY_GNU)

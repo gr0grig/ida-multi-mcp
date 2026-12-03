@@ -882,14 +882,23 @@ class Gnu2Rtti:
             delta_size = 4
         else:
             return None
-        stride = 2 * delta_size + 4
-        if (
-            read_pointer(ea + delta_size, delta_size) != 0
-            or read_pointer(ea + stride + delta_size, delta_size) != 0
-        ):
+        pointer_offset = 2 * delta_size
+        packed = pointer_offset + 4
+        strides = [packed]
+        if delta_size == 4 and ida_ida.inf_get_filetype() == ida_ida.f_PE:
+            # MinGW 2.95 huge-object records have a trailing four-byte pad.
+            strides.append(16)
+        if read_pointer(ea + delta_size, delta_size) != 0:
             return None
-        target = code_target(ea + 2 * stride - 4, 4)
-        if not target or self.is_type_reference(target):
+        for stride in strides:
+            if read_pointer(ea + stride + delta_size, delta_size) != 0:
+                continue
+            if stride != packed and read_pointer(ea + packed, 4) != 0:
+                continue
+            target = code_target(ea + stride + pointer_offset, 4)
+            if target and not self.is_type_reference(target):
+                break
+        else:
             return None
         top = signed_word(read_pointer(ea, delta_size), delta_size)
         return (
