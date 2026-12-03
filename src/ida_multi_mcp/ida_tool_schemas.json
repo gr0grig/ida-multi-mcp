@@ -765,6 +765,51 @@
     }
   },
   {
+    "name": "cpp_evidence",
+    "description": "Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records. DOS small-model near tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string",
+          "description": "Table address point, ABI symbol, or function entry for the selected scope. Cfront, GNU 2 and Metrowerks use the table header. Omit for discovery."
+        },
+        "start": {
+          "type": "string",
+          "description": "Inclusive discovery cursor from next_start"
+        },
+        "count": {
+          "type": "integer",
+          "description": "Discovery budget per page (1..16384 words, names, or DOS store targets)"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Maximum rows per result list (1..100)"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "First row in each detail list for an exact address"
+        },
+        "include_candidates": {
+          "type": "boolean",
+          "description": "Include code-referenced function arrays with at least two slots when RTTI and vftable symbols are missing"
+        },
+        "scope": {
+          "type": "string",
+          "description": "auto (tables then named artifacts), tables, symbols, or function (requires addr)"
+        },
+        "object_addr": {
+          "type": "string",
+          "description": "Optional complete object in the IDB for resolving virtual-base displacements"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "declare_stack",
     "description": "Create stack vars",
     "inputSchema": {

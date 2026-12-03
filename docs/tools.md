@@ -127,6 +127,28 @@ To find unnamed globals throughout the database, send `{"instance_id":"<id>","ki
 
 To check a repair, rescan the same functions and inspect the new `decompile` output. A zero count means the enabled rules found no candidates. Distinguishing two plausible field names or establishing a function's purpose can require caller or format evidence. The [scanner](../src/ida_multi_mcp/ida_mcp/api_decomp_scan.py) and [GUI recovery regressions](../tests/test_decomp_scan_gui.py) cover this workflow. The live tests build disposable x86 and x64 DLLs, apply repairs through MCP and reopen saved snapshots. Set `IDA_GUI` to the IDA executable and `MSVC_X86_BIN` to the directory containing the x86-targeting `cl.exe` and `link.exe`. The x64 sample uses the sibling `x64` directory or `MSVC_X64_BIN`. Then run `python -m pytest tests/test_decomp_scan_gui.py`.
 
+## C++ ABI evidence
+
+`cpp_evidence` reads the current IDB. Call `analysis_wait` first so function entries and references are available. Start with a small discovery page. Copy each non-null `next_start` into `start`, including after pages with an empty result list. The default `auto` scope scans for tables, then switches to named artifacts using a `symbols:` cursor.
+
+```json
+{"instance_id":"<id>","scope":"tables","count":4096,"limit":8}
+```
+
+Pass a returned table address to inspect its evidence, method slots, code references and available base descriptors. Ordinary address points refer to the first method pointer. GNU 2, Cfront and the tested Metrowerks EABI use a header address stored in the object. Their results identify the first slot separately. For an Itanium `_ZTV` group symbol, use `scope="symbols"` to inspect the group.
+
+```json
+{"instance_id":"<id>","addr":"0x401000","limit":8}
+```
+
+- **RTTI.** An `*_rtti` result identifies a validated ABI layout. Microsoft results expose the complete-object locator, class hierarchy and PMD base displacements. Itanium results expose the type descriptor, offset to top and available base edges. Watcom, Digital Mars and Metrowerks return the base lists their runtimes store. These lists can omit intermediate edges or inaccessible bases. Borland classic and GNU 2 use their own descriptors. A supplied `object_addr` must hold an initialized complete object in the IDB with the expected vfptr. Where the ABI permits it, the tool uses the object's pointers to resolve virtual-base offsets.
+- **Method records and candidates.** Named Cfront tables expose the method target and signed `this_adjustment` for each record. Symbol-only evidence identifies the compiler-emitted name. For RTTI-free function arrays, `include_candidates=true` enables a structural check. On small-model DOS this checks near pointers and an instruction that stores the table address. Candidates carry no inferred class hierarchy.
+- **Symbols.** Use `scope="symbols"` for named artifacts such as VTTs, construction vtables, thunks, guard variables, deleting destructors and runtime helpers. Missing symbols limit this search. Addresses validated from binary RTTI remain available through `scope="tables"`.
+- **Functions.** With `scope="function"` and `addr`, inspect Hex-Rays observations such as a receiver field access, table store, indirect member call, or a call involving a newly allocated object. Where IDA resolves an entry thunk, `analyzed_address` identifies the body inspected. An indirect call may also dispatch through an ordinary callback table. Constructor and destructor roles require additional evidence.
+- **Pagination.** `count` is the discovery budget (1–16,384) and `limit` caps each returned list (1–100). For exact-address detail, pass each `next_offset` back as `offset` with the same address. Preserve the tool's cursor and object address across pages.
+
+The command leaves IDB changes to the caller. It can provide evidence for field offsets, stack or heap use, and class relationships. Whole-program lifetime inference, recovery of erased source-level field names, automatic insertion of dynamic call edges, exception-unwind table decoding and UML export are outside its current coverage. The matrix specifies the evidence that each target produced. [Compiler test matrix](compiler-test-matrix.md)
+
 ## Batch warning review
 
 Pass `warnings_only=true` to `analyze_batch` to freshly decompile each supplied function. The one-element result list contains the request count, successful count, warning-bearing functions and separate per-address failures. The response omits pseudocode.

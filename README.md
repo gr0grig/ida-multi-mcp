@@ -1,11 +1,12 @@
 This is a fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-multi-mcp) that fixes bugs in individual MCP tools and in the server that routes requests to IDA.
 
-The fork's recovery tests ran on **IDA Pro 9.2** with Hex-Rays 9.2.0.250908 on Windows. The tests compiled x86 and x64 C and C++ fixtures with MSVC, applied repairs through MCP, reopened the saved databases in a fresh IDA process and checked the types, pseudocode and scan results. [Recovery tests and setup](docs/tools.md#live-recovery-tests)
+The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The matrix lists the compiler version, target, C++ artifacts and type repairs checked in each build, including which programs ran under emulation and which were checked against linker output. [Compiler test matrix](docs/compiler-test-matrix.md) · [Recovery tests](docs/tools.md#live-recovery-tests)
 
 ## MCP command changes since upstream commit `8ff8831`
 
 | Command | What changed |
 | --- | --- |
+| `cpp_evidence` (new) | Read C++ vtables, RTTI, base displacements and method adjustments across compiler ABIs. Inspect constructors, table stores and indirect calls in individual functions. [Tool arguments and examples](docs/tools.md#c-abi-evidence) |
 | `decomp_scan` (new) | Find machine traces using the Hex-Rays tree, IDA types, method tables and instructions. Check placeholder names on the selected union member. Find unnamed globals, including unreferenced data objects. Report missing function and callback prototypes and conflicting callback declarations at registration or when passing a callback to another function. |
 | `declare_type` | Parse declarations through IDAPython. Fix a Windows hang when declaring function-pointer members and return parser errors for individual batch entries. |
 | `rename` | Verify local renames in fresh pseudocode and restore local settings if Hex-Rays drops a name. |

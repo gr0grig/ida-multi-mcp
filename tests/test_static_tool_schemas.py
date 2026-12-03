@@ -34,6 +34,17 @@ def test_static_schemas_load():
     assert len(tools) > 40
 
 
+def test_cpp_evidence_is_available_offline():
+    tools = {t["name"]: t for t in server_mod._load_static_ida_tools()}
+    schema = tools["cpp_evidence"]
+    properties = schema["inputSchema"]["properties"]
+    assert set(properties) == {
+        "addr", "scope", "object_addr", "start", "count", "offset", "limit", "include_candidates"
+    }
+    assert properties["include_candidates"]["type"] == "boolean"
+    assert "next_start" in schema["description"] and "next_offset" in schema["description"]
+
+
 def test_static_schemas_survive_a_non_utf8_default_locale(monkeypatch):
     """The real failure mode: locale-dependent decoding of a UTF-8 file."""
     real_open = open
