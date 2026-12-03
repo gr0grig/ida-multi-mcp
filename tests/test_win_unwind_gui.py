@@ -443,3 +443,38 @@ def test_windows_x86_frame_info(case, version, buffer, tmp_path, monkeypatch):
         assert not client.call("cpp_evidence", scope="unwind", addr=row["address"])[
             "recognized"
         ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["vc6-x86", "vc2003-x86", "vc2005-x64", "msvc-x86", "msvc-x64", "clang-cl-x64"],
+)
+@pytest.mark.parametrize("model", ["vmb", "vmg"])
+def test_windows_member_pointer_throw(case, model, tmp_path, monkeypatch):
+    if not LIVE_IDA:
+        pytest.skip("set IDA_HEADLESS=1 or IDA_GUI")
+    flags = "/GX" if case.startswith(("vc6-", "vc2003-")) else "/EHsc"
+    binary, native = compile_fixture(
+        case,
+        tmp_path,
+        src=FIXTURES / "msvc_member_pointer.cpp",
+        compiler_flags=(flags, "/" + model),
+    )
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    with live_session(binary) as client:
+        for label, owner, size in zip(
+            ("single", "multiple", "virtual"),
+            ("Left", "Multiple", "Virtual"),
+            native["sizes"],
+            strict=True,
+        ):
+            function = client.call(
+                "cpp_evidence", scope="function", addr=client.exports["throw_" + label]
+            )
+            (ref,) = [
+                r for r in function["observations"] if r["kind"] == "throw_info_reference"
+            ]
+            row = client.call("cpp_evidence", scope="throw", addr=ref["throw_info"])
+            (entry,) = row["catchable_types"]
+            assert ref["type_name"] == entry["type_name"] == f"int ({owner}::*)(void)"
+            assert entry["size_or_offset"] == size
