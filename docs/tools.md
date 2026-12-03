@@ -24,7 +24,7 @@ Decompile functions and save results directly to files on disk. Requires `instan
 Open a binary in a new headless idalib session. Spawns a subprocess, waits for auto-analysis, registers in the shared registry.
 
 ### idalib_close(instance_id) *(IDA Pro only)*
-Terminate a headless idalib session and remove it from the registry.
+Terminate a headless idalib session owned by this manager and remove it from the registry after the worker exits. A different manager returns an ownership error.
 
 ### idalib_list() *(IDA Pro only)*
 List all managed headless idalib sessions.

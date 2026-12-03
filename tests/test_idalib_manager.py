@@ -3,6 +3,7 @@
 All tests mock subprocesses; no idapro required.
 """
 
+import sys
 import subprocess
 import time
 from unittest.mock import MagicMock, patch, PropertyMock
@@ -207,7 +208,8 @@ class TestGracefulTermination:
         proc = MagicMock()
         proc.poll.return_value = None
         # Both graceful and terminate waits time out → hard kill.
-        proc.wait.side_effect = subprocess.TimeoutExpired(cmd="worker", timeout=10)
+        timeout = subprocess.TimeoutExpired(cmd="worker", timeout=10)
+        proc.wait.side_effect = [timeout, timeout, 0] if sys.platform == "win32" else [timeout, 0]
         IdalibManager._terminate_gracefully(proc)
         proc.terminate.assert_called_once()
         proc.kill.assert_called_once()
@@ -295,3 +297,27 @@ class TestListInstancesTypeField:
         result = list_instances()
         assert result["count"] == 1
         assert result["instances"][0]["type"] == "idalib"
+
+
+def test_failed_registration_reaps_worker(tmp_registry, tmp_path):
+    binary = tmp_path / "test.bin"
+    binary.write_bytes(bytes(16))
+    mgr = IdalibManager(tmp_registry)
+    with patch("ida_multi_mcp.idalib_manager.subprocess.Popen") as popen, \
+         patch.object(mgr, "_wait_for_ready", return_value=True), \
+         patch("ida_multi_mcp.idalib_manager.query_binary_metadata", return_value={}), \
+         patch("ida_multi_mcp.idalib_manager.query_binary_identity", return_value=None), \
+         patch.object(tmp_registry, "register", side_effect=ValueError("Registry full")):
+        proc = popen.return_value
+        proc.poll.return_value = None
+        proc.stderr.read.return_value = b""
+        result = mgr.spawn_session(str(binary))
+        assert "Registry full" in result["error"]
+        proc.wait.assert_called()
+        assert not mgr._processes
+
+
+def test_manager_preserves_another_managers_session(tmp_registry):
+    other = tmp_registry.register(pid=1234, port=4321, idb_path="other.i64", type="idalib")
+    assert "error" in IdalibManager(tmp_registry).close_session(other)
+    assert tmp_registry.get_instance(other)["pid"] == 1234

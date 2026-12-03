@@ -190,43 +190,36 @@ class IdalibManager:
                 pass
 
         stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
-        stderr_thread.start()
+        try:
+            stderr_thread.start()
+            if not self._wait_for_ready(host, port, proc, timeout):
+                raise TimeoutError(f"idalib worker did not become ready within {timeout}s")
 
-        # Wait for the worker to become ready.
-        if not self._wait_for_ready(host, port, proc, timeout):
-            # Worker didn't come up — terminate first so its dying stderr is
-            # captured by the drain thread, then collect it for diagnostics.
-            try:
-                proc.terminate()
-                proc.wait(timeout=5)
-            except Exception:
-                proc.kill()
-            stderr_thread.join(timeout=1)
-            stderr_text = b"".join(stderr_chunks).decode(errors="replace")[-500:]
-            return {
-                "error": (
-                    f"idalib worker did not become ready within {timeout}s. "
-                    f"Last stderr: {stderr_text}"
-                )
-            }
-
-        # Ask the worker for its canonical module name so the registry matches
-        # what the metadata resource reports. Falls back to basename when the
-        # input was an IDB (e.g. foo.exe.i64 → module is "foo.exe") or query fails.
-        metadata = query_binary_metadata(host, port, timeout=5.0)
-        module_name = (metadata or {}).get("module") if metadata else None
-        binary_name = module_name or os.path.basename(resolved_path)
-        identity = query_binary_identity(host, port)
-        instance_id = self.registry.register(
-            pid=proc.pid,
-            port=port,
-            idb_path=resolved_path,
-            host=host,
-            binary_name=binary_name,
-            binary_path=resolved_path,
-            input_fingerprint=(identity or {}).get("input_fingerprint"),
-            type="idalib",
-        )
+            # Ask the worker for its canonical module name so the registry matches
+            # what the metadata resource reports. Falls back to basename when the
+            # input was an IDB (e.g. foo.exe.i64 → module is "foo.exe") or query fails.
+            metadata = query_binary_metadata(host, port, timeout=5.0)
+            module_name = (metadata or {}).get("module") if metadata else None
+            binary_name = module_name or os.path.basename(resolved_path)
+            identity = query_binary_identity(host, port)
+            instance_id = self.registry.register(
+                pid=proc.pid,
+                port=port,
+                idb_path=resolved_path,
+                host=host,
+                binary_name=binary_name,
+                binary_path=resolved_path,
+                input_fingerprint=(identity or {}).get("input_fingerprint"),
+                type="idalib",
+            )
+        except BaseException as exc:
+            self._terminate_gracefully(proc)
+            if stderr_thread.ident is not None:
+                stderr_thread.join(timeout=1)
+            if not isinstance(exc, Exception):
+                raise
+            stderr_text = b"".join(list(stderr_chunks)).decode(errors="replace")[-500:]
+            return {"error": f"Could not start idalib session: {exc}. Last stderr: {stderr_text}"}
 
         self._processes[instance_id] = proc
         return {
@@ -244,19 +237,17 @@ class IdalibManager:
         """
         proc = self._processes.get(instance_id)
         if proc is None:
-            # Not managed by us (might be GUI or already closed).
-            info = self.registry.get_instance(instance_id)
-            if info is not None and info.get("type") == "idalib":
-                # Orphaned idalib entry — clean it up from registry.
-                self.registry.unregister(instance_id)
-                return {"ok": True, "note": "orphaned entry removed"}
+            # The registry is shared; another manager may own this live process.
             return {"error": f"Instance '{instance_id}' is not a managed idalib session"}
 
         # Terminate the subprocess, preferring a graceful shutdown so the
         # worker can close its IDB cleanly.
-        self._terminate_gracefully(proc)
+        try:
+            self._terminate_gracefully(proc)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"error": f"Could not confirm idalib worker exit: {exc}"}
 
-        del self._processes[instance_id]
+        self._processes.pop(instance_id, None)
         self.registry.unregister(instance_id)
         return {"ok": True}
 
@@ -300,10 +291,8 @@ class IdalibManager:
                 pass
 
         # Step 3: hard kill.
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        proc.kill()
+        proc.wait(timeout=5)
 
     def close_all_sessions(self) -> int:
         """Terminate all managed idalib workers. Returns count closed."""
