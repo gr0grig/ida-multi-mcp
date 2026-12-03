@@ -635,6 +635,7 @@ def check_gnu2_vtables(
     startup_rtti=False,
     m68k=False,
     sh4=False,
+    big_endian=False,
     ns="sample::",
     check_inlined=False,
     djgpp=False,
@@ -725,7 +726,7 @@ def check_gnu2_vtables(
         words = native["object"]
         top = native["top"][0]
         words = [obj + w - top if top <= w < top + 4 * len(words) else w for w in words]
-        blob = b"".join(w.to_bytes(4, "big" if m68k else "little") for w in words)
+        blob = b"".join(w.to_bytes(4, "big" if m68k or big_endian else "little") for w in words)
         c.python(
             f"import ida_segment,ida_bytes\nassert ida_segment.add_segm(0,{obj},{obj + 4096},'layout','DATA')\nida_bytes.put_bytes({obj},{blob!r})"
         )

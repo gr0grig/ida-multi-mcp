@@ -129,6 +129,8 @@ def stored_value(parser, info, ea, obj):
             "hppa",
             "sh3",
             "sh4",
+            "sh3b",
+            "sh4b",
         )
         and not parser.m68k
     ):

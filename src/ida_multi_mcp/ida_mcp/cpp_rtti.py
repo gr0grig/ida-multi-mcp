@@ -821,7 +821,7 @@ class Gnu2Rtti:
                     raise InvalidLayout("Invalid GNU v2 RTTI base count")
                 for i in range(args[3]):
                     child, word = read_record(args[2] + i * 8, "2I", 8)
-                    if self.m68k:
+                    if ida_ida.inf_is_be():
                         access, virtual, displacement = (
                             word & 3,
                             bool(word & 4),

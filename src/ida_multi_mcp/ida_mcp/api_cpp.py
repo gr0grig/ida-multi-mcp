@@ -1397,7 +1397,7 @@ def cpp_evidence(
             and ida_ida.inf_is_32bit_exactly()
             and ida_ida.inf_get_filetype() == ida_ida.f_ELF
         )
-    elif proc in ("sh3", "sh4"):
+    elif ida_idp.ph_get_id() == ida_idp.PLFM_SH:
         from .cpp_sh import supported_database
 
         supported = supported_database()
@@ -1456,7 +1456,7 @@ def cpp_evidence(
         )
     if not supported:
         return {
-            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64, little-endian RISC-V ELF64, MIPS32 ELF in either byte order, big-endian Motorola 680x0 ELF32, little-endian SuperH ELF32 with direct function pointers, TI C6000 ELF in either byte order, PowerPC64 ELFv2, big-endian PowerPC64 ELFv1 with .opd, AIX PowerPC XCOFF32/64 with TOC and fixups, big-endian PowerPC32, PA-RISC ELF32 with procedure labels, and Windows IA-64 PE32+ with a Global Ptr directory"
+            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64, little-endian RISC-V ELF64, MIPS32 ELF in either byte order, big-endian Motorola 680x0 ELF32, SuperH ELF32 in either byte order with direct function pointers, TI C6000 ELF in either byte order, PowerPC64 ELFv2, big-endian PowerPC64 ELFv1 with .opd, AIX PowerPC XCOFF32/64 with TOC and fixups, big-endian PowerPC32, PA-RISC ELF32 with procedure labels, and Windows IA-64 PE32+ with a Global Ptr directory"
         }
     width = 8 if ida_ida.inf_is_64bit() else 4
     parser = TableParser(width, opd)

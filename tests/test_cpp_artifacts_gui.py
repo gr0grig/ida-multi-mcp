@@ -25,6 +25,9 @@ CROSS_ELF = {
     "gcc-sh4-elf": ("SH4", "GXX"),
     "gcc-sh4-elf-stripped": ("SH4", "GXX"),
     "gcc-sh4-elf-O2": ("SH4", "GXX"),
+    "gcc64-sh4eb-elf": ("SH4EB", "GXX"),
+    "gcc64-sh4eb-elf-stripped": ("SH4EB", "GXX"),
+    "gcc64-sh4eb-elf-O2": ("SH4EB", "GXX"),
     "gcc54-sh4-elf": ("SH4_GCC54", "GXX"),
     "gcc54-sh4-elf-stripped": ("SH4_GCC54", "GXX"),
     "gcc54-sh4-elf-O2": ("SH4_GCC54", "GXX"),
@@ -340,6 +343,7 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
             "HPPA": [],
             "SH4": [],
             "SH4_GCC54": [],
+            "SH4EB": ["-static"],
             "RISCV64": ["-mabi=lp64d"],
         }.get(arch, ["-mabi=32"])
         if (arch, driver) == ("RISCV64", "CLANG"):
@@ -1070,7 +1074,10 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
             )
 
 
-@pytest.mark.parametrize("case", ["gcc-sh4-elf-stripped", "gcc54-sh4-elf-stripped"])
+@pytest.mark.parametrize(
+    "case",
+    ["gcc-sh4-elf-stripped", "gcc54-sh4-elf-stripped", "gcc64-sh4eb-elf-stripped"],
+)
 def test_sh4_register_and_thunk_evidence(case, tmp_path, monkeypatch):
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     binary, native = compile_fixture(case, tmp_path)

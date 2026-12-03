@@ -12,12 +12,14 @@ from test_legacy_cpp_gui import check_gnu2_vtables
 
 @pytest.mark.skipif(not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI")
 @pytest.mark.parametrize("layout", ["thunk", "delta16", "delta32"])
-def test_sh4_gnu2952(layout, tmp_path, monkeypatch):
+@pytest.mark.parametrize("endian", ["little", "big"])
+def test_sh4_gnu2952(layout, endian, tmp_path, monkeypatch):
+    arch = "SH4EB" if endian == "big" else "SH4"
     keys = (
         "CPP_SH_GCC2952_ROOT",
-        "CPP_WSL_SH4_GXX",
-        "CPP_WSL_QEMU_SH4",
-        "CPP_WSL_SH4_SYSROOT",
+        f"CPP_WSL_{arch}_GXX",
+        f"CPP_WSL_QEMU_{arch}",
+        f"CPP_WSL_{arch}_SYSROOT",
     )
     for key in keys:
         if not os.environ.get(key):
@@ -42,7 +44,14 @@ def test_sh4_gnu2952(layout, tmp_path, monkeypatch):
         "-D__SIZE_TYPE__=unsigned int",
         "-D__PTRDIFF_TYPE__=int",
     ]
-    codegen = ["-quiet", "-O1", "-m4", "-ml", "-fno-leading-underscore", "-frtti"]
+    codegen = [
+        "-quiet",
+        "-O1",
+        "-m4",
+        "-mb" if endian == "big" else "-ml",
+        "-fno-leading-underscore",
+        "-frtti",
+    ]
     runtime = ["tinfo", "tinfo2", "exception", "new2"]
     for name in runtime:
         exception = name == "exception"
@@ -119,6 +128,7 @@ def test_sh4_gnu2952(layout, tmp_path, monkeypatch):
             *wsl,
             linker,
             "-no-pie",
+            *(["-static"] if endian == "big" else []),
             "-Wl,--gc-sections",
             "-Wl,--defsym,main=sh_legacy_entry__FiPPc",
             "fixture.s",
@@ -130,7 +140,15 @@ def test_sh4_gnu2952(layout, tmp_path, monkeypatch):
     )
     oracle = run([*wsl, emulator, "-L", sysroot, "./fixture"], tmp_path)
     binary = tmp_path / "fixture"
-    check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch, sh4=True)
+    check_gnu2_vtables(
+        binary,
+        oracle,
+        layout,
+        tmp_path,
+        monkeypatch,
+        sh4=True,
+        big_endian=endian == "big",
+    )
     if layout == "thunk":
         with live_session(tmp_path / "reopened.i64", load_exports=False) as c:
             primary = next(

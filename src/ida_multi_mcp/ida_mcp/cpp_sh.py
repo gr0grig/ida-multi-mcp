@@ -3,14 +3,13 @@
 import ida_bytes
 import ida_funcs
 import ida_gdl
-import ida_segment
 import ida_ida
+import ida_idp
 import ida_loader
 import ida_name
-import ida_idp
+import ida_segment
 import ida_ua
 import idautils
-
 
 from .cpp_rtti import gnu2_name, read_bytes, read_pointer, signed_word
 
@@ -19,16 +18,19 @@ def supported_database():
     if (
         ida_ida.inf_get_filetype() != ida_ida.f_ELF
         or not ida_ida.inf_is_32bit_exactly()
-        or ida_ida.inf_is_be()
     ):
         return False
     header = read_bytes(ida_loader.get_fileregion_ea(0), 52)
-    return bool(
-        header
-        and header[:7] == b"\x7fELF\x01\x01\x01"
-        and int.from_bytes(header[16:18], "little") in (2, 3)
-        and int.from_bytes(header[18:20], "little") == 42
-        and not (int.from_bytes(header[36:40], "little") & 0x8000)
+    byteorder = "big" if ida_ida.inf_is_be() else "little"
+    ident = b"\x7fELF\x01" + (b"\x02" if ida_ida.inf_is_be() else b"\x01") + b"\x01"
+    if not header or header[:7] != ident:
+        return False
+    flags = int.from_bytes(header[36:40], byteorder)
+    return (
+        int.from_bytes(header[16:18], byteorder) in (2, 3)
+        and int.from_bytes(header[18:20], byteorder) == 42
+        and not flags & 0x8000  # EF_SH_FDPIC uses function descriptors.
+        and flags & 31 != 10  # SH5 can contain SHmedia instructions.
     )
 
 

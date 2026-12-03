@@ -91,6 +91,7 @@ def check_tables(client, case, native, width):
         "gcc41-ppc64v1-elf",
         "gcc-sh4-elf",
         "gcc54-sh4-elf",
+        "gcc64-sh4eb-elf",
         "gcc-hppa-elf",
         "gcc-ppc64v1-elf",
         "clang19-ppc64v1-elf",

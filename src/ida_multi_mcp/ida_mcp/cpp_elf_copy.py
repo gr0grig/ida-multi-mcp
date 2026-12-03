@@ -71,7 +71,7 @@ def dynamic_symbol_count(tags, mapped, endian=">"):
 
 def rtti_names(*, import_vptrs=False, endian=">"):
     """Map copy destinations or PA-RISC DIR32 vptr fields to their dynamic RTTI symbols."""
-    machines = (15,) if import_vptrs else (42,) if endian == "<" else (4, 15, 20)
+    machines = (15,) if import_vptrs else (42,) if endian == "<" else (4, 15, 20, 42)
     image = dynamic_image(machines, endian)
     if not image:
         return {}
