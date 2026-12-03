@@ -634,6 +634,7 @@ def check_gnu2_vtables(
     *,
     startup_rtti=False,
     m68k=False,
+    sh4=False,
     ns="sample::",
     check_inlined=False,
     djgpp=False,
@@ -736,10 +737,10 @@ def check_gnu2_vtables(
         assert c.call("cpp_evidence", start=hex(ea), count=1, scope="tables")["tables"][
             0
         ]["address"] == hex(ea)
-        check_recovery(c, decompiler=not m68k)
+        check_recovery(c, decompiler=not (m68k or sh4))
         save_and_verify(c, tmp_path / "reopened.i64")
     with live_session(tmp_path / "reopened.i64", load_exports=False) as c:
-        check_recovery(c, reopen=True, decompiler=not m68k)
+        check_recovery(c, reopen=True, decompiler=not (m68k or sh4))
         saved_row = c.call("cpp_evidence", addr=hex(ea))
         assert saved_row["evidence"] == "gnu2_rtti"
         if check_inlined:

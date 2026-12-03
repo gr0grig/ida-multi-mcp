@@ -751,18 +751,38 @@ def _gnu_push_args(call, count, floor):
     return args
 
 
+def _gnu_stack_calls(getter, m68k):
+    import idautils
+    import idc
+    from itertools import islice
+
+    helpers = {"__rtti_user": 2, "__rtti_si": 3, "__rtti_class": 4}
+    for pc in islice(idautils.FuncItems(getter), 256):
+        mnemonic = idc.print_insn_mnem(pc).split(".")[0]
+        if mnemonic not in (("bsr", "jsr") if m68k else ("call",)):
+            continue
+        helper = gnu2_name(ida_name.get_ea_name(idc.get_operand_value(pc, 0)))
+        if helper not in helpers:
+            continue
+        if m68k:
+            from .cpp_m68k import getter_arguments
+
+            args = getter_arguments(pc, helpers[helper], getter)
+        else:
+            args = _gnu_push_args(pc, helpers[helper], getter)
+        yield pc, helper, args
+
+
 class Gnu2Rtti:
     """Pre-Itanium GNU vtables with getter-based or startup-initialized RTTI."""
 
-    def __init__(self, m68k=False):
+    def __init__(self, m68k=False, sh=False):
         self.nodes = {}
         self.m68k = m68k
+        self.sh = sh
+        self.initializers = {}
 
     def _getter(self, getter, inline_storage=None):
-        import idautils
-        import idc
-        from itertools import islice
-
         symbol = ida_name.get_ea_name(getter)
         if not gnu2_name(symbol).startswith("__tf"):
             raise InvalidLayout("Missing GNU v2 type_info getter symbol")
@@ -774,20 +794,20 @@ class Gnu2Rtti:
         if storage == ida_idaapi.BADADDR:
             raise InvalidLayout("Missing GNU v2 type_info storage")
         raw = gnu2_name(ida_name.get_ea_name(storage))[4:]
-        helpers = {"__rtti_user": 2, "__rtti_si": 3, "__rtti_class": 4}
-        for pc in islice(idautils.FuncItems(getter), 256):
-            mnemonic = idc.print_insn_mnem(pc).split(".")[0]
-            if mnemonic not in (("bsr", "jsr") if self.m68k else ("call",)):
-                continue
-            helper = gnu2_name(ida_name.get_ea_name(idc.get_operand_value(pc, 0)))
-            if helper not in helpers:
-                continue
-            if self.m68k:
-                from .cpp_m68k import getter_arguments
+        if self.sh:
+            from .cpp_sh import dispatch
+            import ida_funcs
 
-                args = getter_arguments(pc, helpers[helper], getter)
-            else:
-                args = _gnu_push_args(pc, helpers[helper], getter)
+            if getter not in self.initializers:
+                calls = []
+                func = ida_funcs.get_func(getter)
+                if func and func.start_ea == getter:
+                    dispatch(func, initializers=calls)
+                self.initializers[getter] = calls
+            calls = self.initializers[getter]
+        else:
+            calls = _gnu_stack_calls(getter, self.m68k)
+        for pc, helper, args in calls:
             if args[0] != storage:
                 # A derived getter may inline one or more base initializers.
                 continue
@@ -1085,8 +1105,13 @@ class TableParser:
         self.msvc = MsvcRtti(width)
         self.itanium = ItaniumRtti(width, self.m68k)
         self.gnu2 = (
-            Gnu2Rtti(self.m68k)
-            if width == 4 and (self.m68k or ida_ida.inf_get_procname() == "metapc")
+            Gnu2Rtti(self.m68k, ida_idp.ph_get_id() == ida_idp.PLFM_SH)
+            if width == 4
+            and (
+                self.m68k
+                or ida_idp.ph_get_id() == ida_idp.PLFM_SH
+                or ida_ida.inf_get_procname() == "metapc"
+            )
             else None
         )
         self.metrowerks = (

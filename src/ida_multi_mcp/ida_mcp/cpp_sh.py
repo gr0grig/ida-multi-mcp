@@ -6,12 +6,13 @@ import ida_gdl
 import ida_segment
 import ida_ida
 import ida_loader
+import ida_name
 import ida_idp
 import ida_ua
 import idautils
 
 
-from .cpp_rtti import read_bytes, read_pointer, signed_word
+from .cpp_rtti import gnu2_name, read_bytes, read_pointer, signed_word
 
 
 def supported_database():
@@ -100,10 +101,20 @@ def adjusting_entry(entry):
 
 
 def _step(ins, origins):
-    """Track a copied argument and up to two longword dereferences."""
+    """Track literal constants, copied arguments and up to two longword dereferences."""
     src, dst = ins.ops[0], ins.ops[1]
     name = ins.get_canon_mnem()
     path = origins.get(src.reg)
+    if src.type == ida_ua.o_imm and dst.type == ida_ua.o_reg:
+        opcode = read_pointer(ins.ea, 2)
+        if opcode is not None and opcode >> 12 == 0xD:
+            value = read_pointer(((ins.ea + 4) & ~3) + (opcode & 255) * 4, 4)
+            if value is not None:
+                origins[dst.reg] = value
+                return
+        if name == "mov":
+            origins[dst.reg] = src.value & 0xFFFFFFFF
+            return
     if name == "mov" and src.type == dst.type == ida_ua.o_reg and path is not None:
         origins[dst.reg] = path
         return
@@ -112,7 +123,7 @@ def _step(ins, origins):
         and dst.type == ida_ua.o_reg
         and src.type in (ida_ua.o_phrase, ida_ua.o_displ)
         and not src.specflag1
-        and path is not None
+        and isinstance(path, tuple)
         and len(path) < 2
     ):
         origins[dst.reg] = (*path, src.addr if src.type == ida_ua.o_displ else 0)
@@ -125,7 +136,7 @@ def _step(ins, origins):
             origins.pop(op.reg, None)
 
 
-def _block(block, origins, observations):
+def _block(block, origins, observations, initializers):
     ea = block.start_ea
     while ea < block.end_ea:
         ins = ida_ua.insn_t()
@@ -140,6 +151,8 @@ def _block(block, origins, observations):
         target = (
             origins.get(reg.reg)
             if name in ("jsr", "jmp") and reg.type == ida_ua.o_phrase
+            else reg.addr
+            if reg.type == ida_ua.o_near
             else None
         )
         # The target register is sampled before the delay slot, r4 after it.
@@ -152,12 +165,19 @@ def _block(block, origins, observations):
             evidence="sh_register_transfer",
             transfer="tail_jump" if name == "jmp" else "call",
         )
-        if target and len(target) == 1:
+        if isinstance(target, int) and initializers is not None:
+            helper = gnu2_name(ida_name.get_ea_name(target))
+            count = {"__rtti_user": 2, "__rtti_si": 3, "__rtti_class": 4}.get(helper)
+            if count:
+                args = [origins.get(r) for r in range(4, 4 + count)]
+                if all(isinstance(value, int) for value in args):
+                    initializers.append((ea, helper, args))
+        if isinstance(target, tuple) and len(target) == 1:
             observations.append(
                 dict(event, kind="indirect_call", field_offset=target[0])
             )
         elif (
-            target
+            isinstance(target, tuple)
             and len(target) == 2
             and target[0] == 0
             and not target[1] % 4
@@ -201,7 +221,7 @@ def referenced_function(ea):
     return None
 
 
-def dispatch(func, *, inferred=False):
+def dispatch(func, *, inferred=False, initializers=None):
     flags = ida_gdl.FC_PREDS | ida_gdl.FC_NOEXT
     graph = (
         ida_gdl.FlowChart(bounds=(func.start_ea, func.end_ea), flags=flags)
@@ -216,7 +236,7 @@ def dispatch(func, *, inferred=False):
     observations = []
     while pending:
         block, origins = pending.pop()
-        if not _block(block, origins, observations):
+        if not _block(block, origins, observations, initializers):
             continue
         exits[block.id] = origins
         for child in block.succs():
