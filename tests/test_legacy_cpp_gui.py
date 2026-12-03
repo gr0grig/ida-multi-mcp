@@ -308,9 +308,10 @@ def test_classic_win32(family, tmp_path, monkeypatch):
         assert c.call("cpp_evidence", addr=hex(ea)).get("evidence") != kind
 
 
-@pytest.mark.parametrize(
+GNU2_COMPILERS = pytest.mark.parametrize(
     "setting,tool_dir,cxx_archive",
     [
+        ("CPP_EGCS103_ROOT", "i486-linux/egcs-2.90.29", "libstdc++.a"),
         ("CPP_GNU295_ROOT", "i386-linux/2.95.2", "libstdc++-libc6.1-2.a.3"),
         (
             "CPP_EGCS112_ROOT",
@@ -318,11 +319,27 @@ def test_classic_win32(family, tmp_path, monkeypatch):
             "libstdc++-2-libc6.0-1-2.9.0.a",
         ),
     ],
-    ids=["gcc-2.95.2", "egcs-1.1.2"],
+    ids=["egcs-1.0.3", "gcc-2.95.2", "egcs-1.1.2"],
 )
+
+
+@GNU2_COMPILERS
 @pytest.mark.parametrize("layout", ["thunk", "delta16", "delta32"])
 def test_gnu2_vtables(setting, tool_dir, cxx_archive, layout, tmp_path, monkeypatch):
     run_gnu2_layout(setting, tool_dir, cxx_archive, layout, tmp_path, monkeypatch)
+
+
+@GNU2_COMPILERS
+def test_optimized_gnu2_vtables(setting, tool_dir, cxx_archive, tmp_path, monkeypatch):
+    run_gnu2_layout(
+        setting,
+        tool_dir,
+        cxx_archive,
+        "delta16",
+        tmp_path,
+        monkeypatch,
+        optimization="-O2",
+    )
 
 
 def test_gnu27_vtables(tmp_path, monkeypatch):
@@ -338,7 +355,15 @@ def test_gnu27_vtables(tmp_path, monkeypatch):
 
 
 def run_gnu2_layout(
-    setting, tool_dir, cxx_archive, layout, tmp_path, monkeypatch, *, startup_rtti=False
+    setting,
+    tool_dir,
+    cxx_archive,
+    layout,
+    tmp_path,
+    monkeypatch,
+    *,
+    startup_rtti=False,
+    optimization="-O0",
 ):
     root = os.environ.get(setting)
     qemu = os.environ.get("CPP_WSL_QEMU_I386")
@@ -369,6 +394,9 @@ def run_gnu2_layout(
             "-T",
             root + "/usr/lib/ldscripts/elf_i386.x",
         ]
+    no_namespace = startup_rtti or setting == "CPP_EGCS103_ROOT"
+    if no_namespace:
+        cpp_flags.append("-DLEGACY_NO_NAMESPACE")
     run(
         [
             *wsl,
@@ -398,7 +426,7 @@ def run_gnu2_layout(
             root,
             gcc + "/cc1plus",
             "-quiet",
-            "-O0",
+            optimization,
             *(["-frtti"] if startup_rtti else []),
             *(["-fno-vtable-thunks"] if layout != "thunk" else []),
             *(["-fhuge-objects"] if layout == "delta32" else []),
@@ -439,6 +467,8 @@ def run_gnu2_layout(
         tmp_path,
         monkeypatch,
         startup_rtti=startup_rtti,
+        ns="" if no_namespace else "sample::",
+        check_inlined=optimization == "-O2" and setting == "CPP_GNU295_ROOT",
     )
 
 
@@ -448,6 +478,11 @@ def test_djgpp_vtables(layout, tmp_path, monkeypatch):
     box = compiler_root("CPP_DOSBOX")
     shutil.copyfile(FIXTURES / "legacy_classes.cpp", tmp_path / "fixture.cpp")
     shutil.copyfile(FIXTURES / "corpus.h", tmp_path / "corpus.h")
+    if layout == "delta16":
+        # The packed -4 adjustment becomes 0xfffc when read as an unsigned
+        # pointer. Make that address fall inside the executable code segment.
+        with (tmp_path / "fixture.cpp").open("a", encoding="ascii") as source:
+            source.write('\nasm(".text\\n.space 73728, 0x90");\n')
     # Use the original library with an 8.3 name visible to DOSBox.
     shutil.copyfile(root / "lib/libstdcxx.a", tmp_path / "cxx.a")
     flags = {
@@ -505,9 +540,16 @@ def test_djgpp_vtables(layout, tmp_path, monkeypatch):
 
 
 def check_gnu2_vtables(
-    binary, oracle, layout, tmp_path, monkeypatch, *, startup_rtti=False
+    binary,
+    oracle,
+    layout,
+    tmp_path,
+    monkeypatch,
+    *,
+    startup_rtti=False,
+    ns="sample::",
+    check_inlined=False,
 ):
-    ns = "" if startup_rtti else "sample::"
     native = {
         r[0]: list(map(int, r[1:]))
         for line in oracle.splitlines()
@@ -604,6 +646,33 @@ def check_gnu2_vtables(
         check_recovery(c, reopen=True)
         saved_row = c.call("cpp_evidence", addr=hex(ea))
         assert saved_row["evidence"] == "gnu2_rtti"
+        if check_inlined:
+            branches = [
+                b
+                for b in saved_row["bases"]
+                if b["name"] in ("sample::Arm", "sample::Other")
+            ]
+            assert len(branches) == 2
+            for b in branches:
+                assert "type_getter" not in b
+                pc = b["type_initializer"]
+                target = c.python(
+                    f"import idc\nprint(idc.get_name(idc.get_operand_value({pc}, 0)))"
+                )
+                assert target == "__rtti_class"
+                assert (
+                    c.python(
+                        f"print(hex(idc.get_operand_value(idc.prev_head({pc}), 0)))"
+                    )
+                    == b["type_descriptor"]
+                )
+        if binary.suffix.lower() == ".exe" and layout == "delta16":
+            addr = native["secondary"][0]
+            c.python(
+                f"import ida_name, ida_segment\nassert ida_segment.getseg(0xfffc).type == ida_segment.SEG_CODE\nassert ida_name.set_name({addr}, '')"
+            )
+            row = c.call("cpp_evidence", addr=hex(addr))
+            assert row["vfptr_offset"] == 4 and row["slots"][0]["this_adjustment"] == -4
         if startup_rtti:
             # The constructor's access array uses 0/1/2 for public/protected/private.
             call = saved_row["type_initializer"]
