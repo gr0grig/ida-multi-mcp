@@ -895,7 +895,7 @@
   },
   {
     "name": "decomp_scan",
-    "description": "Find machine traces using fresh Hex-Rays ctrees, lvar and function types, table contents and IDA Problems. Findings include evidence, address and confidence class (defect/review/remnant). For a complete scan exhaust next_finding_offset before advancing next_offset; reset finding_offset on each new function page. Failures are reported separately.",
+    "description": "Find machine traces in fresh Hex-Rays ctrees using database types, instructions, method tables and IDA Problems. The default 'all' returns defects and review candidates. Exact rule IDs, width and remnants also return their code-generation idioms. Set include_remnants to include those across all selected groups. Exhaust next_finding_offset before advancing next_offset, then reset finding_offset. Inspect errors for incomplete coverage.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -911,7 +911,7 @@
               "type": "string"
             }
           ],
-          "description": "Rule IDs or groups: names, layout, data, prototypes, virtual_calls, width, control_flow, uninitialized, remnants, all"
+          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict. data: global_name, absolute_memory, untyped_constant. prototypes: return_cast, call_signature, argument_type, register_argument, return_width. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits. control_flow: jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion"
         },
         "addrs": {
           "anyOf": [
@@ -951,7 +951,120 @@
       "required": []
     },
     "outputSchema": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "functions_total": {
+          "type": "integer"
+        },
+        "functions_scanned": {
+          "type": "integer",
+          "description": "Inputs attempted on this page, including errors"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "addr": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "addr",
+              "error"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "Findings per rule across this function page before finding pagination"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "rule": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "description": "defect, review or remnant"
+              },
+              "function": {
+                "type": "string",
+                "description": "Containing function entry address"
+              },
+              "ea": {
+                "type": "string",
+                "description": "Evidence location; falls back to the function entry for locationless ctree items"
+              },
+              "evidence": {
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "rule",
+              "status",
+              "function",
+              "ea",
+              "evidence"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "findings_total": {
+          "type": "integer"
+        },
+        "next_finding_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "functions_total",
+        "functions_scanned",
+        "errors",
+        "counts",
+        "findings",
+        "findings_total",
+        "next_finding_offset",
+        "next_offset"
+      ],
+      "additionalProperties": false
     }
   },
   {

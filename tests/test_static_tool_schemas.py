@@ -90,3 +90,13 @@ def test_recovery_tools_are_available_offline():
     assert tools["list_locals"]["required"] == ["addr"]
     assert tools["analysis_snapshot"]["required"] == ["action", "context_id"]
     assert '"local_id"' in json.dumps(tools["set_type"]["properties"]["edits"])
+
+
+def test_decomp_scan_advertises_filters_and_evidence_offline():
+    schema = next(t for t in server_mod._load_static_ida_tools() if t["name"] == "decomp_scan")
+    inputs = schema["inputSchema"]["properties"]
+    assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants"} == set(inputs)
+    assert "register_argument" in inputs["kinds"]["description"]
+    result = schema["outputSchema"]["properties"]
+    assert {"next_offset", "next_finding_offset", "findings_total", "errors"} <= set(result)
+    assert {"rule", "status", "function", "ea", "evidence"} == set(result["findings"]["items"]["required"])

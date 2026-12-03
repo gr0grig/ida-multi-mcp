@@ -97,7 +97,7 @@ _ANALYSIS_SENSITIVE_TOOLS = frozenset({
     "list_funcs", "func_query", "func_profile", "classify_functions",
     "lookup_funcs", "export_funcs", "list_globals", "survey_binary",
     "callgraph", "callees", "xrefs_to", "xrefs_from", "xrefs_to_field",
-    "analyze_component", "analyze_batch", "index_functions", "similar_functions",
+    "analyze_component", "analyze_batch", "decomp_scan", "index_functions", "similar_functions",
 })
 _ANALYSIS_STATE_TTL_SEC = 10.0
 

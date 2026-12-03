@@ -12,6 +12,7 @@ import subprocess
 import time
 
 import pytest
+import jsonschema
 
 from ida_multi_mcp.registry import InstanceRegistry
 from ida_multi_mcp.server import IdaMultiMcpServer
@@ -126,9 +127,16 @@ def gui(input_file):
         yield client
     finally:
         if process.poll() is None:
-            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                            f"(Get-Process -Id {process.pid}).CloseMainWindow() | Out-Null"],
-                           timeout=10)
+            subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    f"(Get-Process -Id {process.pid}).CloseMainWindow() | Out-Null",
+                ],
+                timeout=10,
+            )
         try:
             process.wait(timeout=8)
         except subprocess.TimeoutExpired:
@@ -140,8 +148,14 @@ def gui(input_file):
 def build(tmp_path, monkeypatch):
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
 
-    def compile_sample(name):
+    def compile_sample(name, architecture="x86", optimization="/O1"):
         tools = Path(os.environ["MSVC_X86_BIN"])
+        if architecture == "x64":
+            tools = Path(os.environ.get("MSVC_X64_BIN", tools.parent / "x64"))
+            if not (tools / "cl.exe").is_file():
+                pytest.skip(
+                    "requires x64-targeting MSVC alongside the x86 tools or MSVC_X64_BIN"
+                )
         src = FIXTURES / (name + ".c")
         subprocess.run(
             [
@@ -149,7 +163,7 @@ def build(tmp_path, monkeypatch):
                 "/nologo",
                 "/c",
                 "/GS-",
-                "/O1",
+                optimization,
                 "/Oy-",
                 "/Fofixture.obj",
                 src,
@@ -201,6 +215,40 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
             f["rule"] == "raw_fields" and f["function"] == c.exports["array_sum"]
             for f in before["findings"]
         )
+        schema = next(
+            t
+            for t in c.server.server.registry.methods["tools/list"]()["tools"]
+            if t["name"] == "decomp_scan"
+        )
+        jsonschema.validate(before, schema["outputSchema"])
+        for name in ("get_dword_4_fixture", "raw_record"):
+            result = c.call(
+                "rename",
+                batch={"func": {"addr": c.exports["raw_record"], "name": name}},
+            )
+            assert result["func"][0]["ok"]
+            names = c.scan(addrs=c.exports["typed_record"], kinds="function_name")
+            assert bool(names["findings"]) == (name == "get_dword_4_fixture")
+        assert c.scan(addrs=[])["functions_total"] == 0
+        assert c.scan(kinds="partial_value", addrs=c.exports["flags"])["counts"] == {
+            "partial_value": 1
+        }
+        assert c.scan(kinds="width", addrs=c.exports["byte_slice"])["counts"] == {
+            "packed_bits": 1
+        }
+        assert not c.scan(kinds="virtual_calls", addrs=c.exports["array_sum"])[
+            "findings"
+        ]
+        missing = c.call(
+            "decomp_scan", addrs=["no_such_scan_symbol", c.exports["raw_record"]]
+        )
+        assert len(missing["errors"]) == 1 and missing["counts"]["raw_fields"] == 1
+        first = c.call("decomp_scan", count=1)
+        assert (
+            first["next_offset"] == 1
+            and c.call("decomp_scan", offset=1, count=1)["next_offset"] == 2
+        )
+
         page = c.scan(addrs=[c.exports["raw_record"], c.exports["flags"]], limit=1)
         next_page = c.scan(
             addrs=[c.exports["raw_record"], c.exports["flags"]],
@@ -292,6 +340,8 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
             pop_two="int __stdcall f(int first)",
             plus_reg="int __cdecl f(void)",
             halves="unsigned __int64 __cdecl f(unsigned low, unsigned high)",
+            narrow_result="unsigned int __cdecl f(unsigned char value)",
+            do_x87="void __noreturn f(void)",
         )
         # Prime the listing before changing the global to catch stale dependency caches.
         c.code("read_word")
@@ -310,12 +360,23 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
                 "read_word": "table_element",
                 "plus_reg": "uninitialized_local",
                 "pop_two": "call_signature",
+                "narrow_result": "return_width",
+                "do_x87": "noreturn",
             }
         )
         findings = c.scan(kinds="call_signature")["findings"]
         assert any(
             "RET pops 8" in row["evidence"] and row["status"] == "defect"
             for row in findings
+        )
+        c.declare("struct CountAndLabel { unsigned count; const char *label; };")
+        c.types(
+            forwarded="int __cdecl f(CountAndLabel *value)",
+            get_pair="void *__usercall f@<eax>(int fake@<eax>)",
+        )
+        c.verify_findings(
+            {"forwarded": "type_conflict", "get_pair": "register_argument"},
+            kinds=["type_conflict", "register_argument"],
         )
 
         # Move the branch target into the middle of a separate function.
@@ -324,10 +385,14 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
             f"import ida_funcs as f, ida_problems as p\nassert f.set_func_end({ea},{ea + 9})\nassert f.add_func({ea + 9},{ea + 12})\np.remember_problem(p.PR_ILLADDR,{ea},'test operand')"
         )
         c.verify_findings({"branch": "jumpout ida_problem"}, addrs=c.exports["branch"])
-        for name in ("get_word_12_sample", "do_x87"):
-            result = c.call("rename", batch={"func": {"addr":c.exports["do_x87"],"name":name}})
+        for name in ("get_word_12_sample", "get_byte_count", "do_x87"):
+            result = c.call(
+                "rename", batch={"func": {"addr": c.exports["do_x87"], "name": name}}
+            )
             assert result["func"][0]["ok"]
-            assert bool(c.scan(addrs=c.exports["do_x87"], kinds="function_name")["findings"]) == name.startswith("get_word_")
+            assert bool(
+                c.scan(addrs=c.exports["do_x87"], kinds="function_name")["findings"]
+            ) == name.startswith("get_word_")
         c.python(
             f"import ida_funcs as f, ida_problems as p, ida_auto\nf.del_func({ea + 9})\nf.del_func({ea})\nassert f.add_func({ea},{ea + 12})\np.forget_problem(p.PR_ILLADDR,{ea})\nida_auto.plan_and_wait({ea},{ea + 12})"
         )
@@ -345,6 +410,7 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
             branch="int __cdecl f(int value)",
             fetch="int __cdecl f(void)",
             do_x87="void __cdecl f(void)",
+            narrow_result="unsigned char __cdecl f(unsigned char value)",
         )
         c.edit(
             "set_type",
@@ -398,3 +464,60 @@ def test_restore_decompiler_failure_and_explain_codegen(build, tmp_path):
         save_and_verify(c, saved)
     with gui(saved) as c:
         assert c.scan()["findings"] == [] and "COERCE_DOUBLE" in c.code("from_words")
+
+
+@pytest.mark.parametrize("optimization", ["/O1", "/O2"])
+def test_restore_record_above_4gb(build, tmp_path, optimization):
+    src = build("decomp_record64", "x64", optimization)
+    saved = tmp_path / "restored.i64"
+    with gui(src) as c:
+        assert int(c.exports["weight"], 16) > 0xFFFFFFFF
+        c.verify_findings(
+            {"weight": "raw_fields argument_name", "transform": "untyped_constant"}
+        )
+        c.declare(
+            "struct Event { unsigned short kind, group; unsigned count; const void *owner; unsigned __int64 serial; };",
+            "enum Operation { Increment, Multiply, Shift, SetBits, Divide, Invert, AddQuarter, Modulo, ShiftByte, Toggle, Square, Divide13 };",
+        )
+        c.types(
+            weight="unsigned __int64 f(const Event *event)",
+            transform="unsigned f(Operation operation, unsigned value)",
+            read_histogram="unsigned f(const unsigned *histogram, unsigned index)",
+        )
+        body = c.code("transform")
+        # /O1 lowers the switch into two chains of single-assignment differences.
+        # Name each temporary from its verified RHS in this fixture.
+        import re
+
+        names = {"value": "fallback_value"}
+        offsets = {"operation": 0}
+        edits = []
+        for local, source, step in re.findall(
+            r"^\s*(v\d+) = (\w+)(?: - (\d+))?;", body, re.M
+        ):
+            if step and source in offsets:
+                offsets[local] = offsets[source] + int(step)
+                new = f"distance_from_case_{offsets[local]}"
+            elif source in names and not step:
+                new = names[source]
+            else:
+                continue
+            edits.append(
+                {"func_addr": c.exports["transform"], "old": local, "new": new}
+            )
+        if edits:
+            assert all(
+                row["ok"] for row in c.call("rename", batch={"local": edits})["local"]
+            )
+        assert c.scan()["findings"] == []
+        assert all(
+            field in c.code("weight") for field in ("->group", "->count", "->serial")
+        )
+        assert (
+            "case Divide:" if optimization == "/O2" else "distance_from_case_7"
+        ) in c.code("transform")
+        save_and_verify(c, saved)
+    with gui(saved) as c:
+        assert c.scan()["findings"] == [] and "histogram[index]" in c.code(
+            "read_histogram"
+        )

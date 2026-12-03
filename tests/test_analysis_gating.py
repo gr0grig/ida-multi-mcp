@@ -101,8 +101,9 @@ def _has_warning(result):
                for c in result.get("content", []))
 
 
-def test_warning_is_attached_to_a_normal_result(srv):
-    out = _call_tool(srv, "list_funcs", {"structuredContent": {"fns": [1, 2]}}, incomplete=True)
+@pytest.mark.parametrize("name", ["list_funcs", "decomp_scan"])
+def test_warning_is_attached_to_a_normal_result(srv, name):
+    out = _call_tool(srv, name, {"structuredContent": {"fns": [1, 2]}}, incomplete=True)
     assert _has_warning(out)
 
 

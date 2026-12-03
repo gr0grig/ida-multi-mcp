@@ -9,6 +9,8 @@ import ida_hexrays
 import ida_nalt
 import ida_bytes
 import ida_frame
+import ida_auto
+import ida_funcs
 import ida_ida
 import idaapi
 import idc
@@ -554,9 +556,23 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
                     results.append({"edit": edit, "error": "Not a function type"})
                     continue
 
-                success = ida_typeinf.apply_tinfo(
-                    func.start_ea, tif, ida_typeinf.PT_SIL
+                previous = ida_typeinf.tinfo_t()
+                old_args = ida_typeinf.func_type_data_t()
+                new_args = ida_typeinf.func_type_data_t()
+                removing_noret = (
+                    ida_nalt.get_tinfo(previous, func.start_ea)
+                    and previous.get_func_details(old_args) and old_args.is_noret()
+                    and tif.get_func_details(new_args) and not new_args.is_noret()
                 )
+                success = ida_typeinf.apply_tinfo(func.start_ea, tif, ida_typeinf.TINFO_DEFINITE)
+                if success and removing_noret:
+                    current = ida_funcs.get_func(func.start_ea)
+                    if current.flags & ida_funcs.FUNC_NORET:
+                        current.flags &= ~ida_funcs.FUNC_NORET
+                        if not ida_funcs.update_func(current):
+                            raise ValueError("Prototype saved, but IDA retained the noreturn function flag")
+                    ida_auto.reanalyze_callers(current.start_ea, False)
+                    ida_hexrays.mark_cfunc_dirty(current.start_ea)
                 results.append(
                     {
                         "edit": edit,
