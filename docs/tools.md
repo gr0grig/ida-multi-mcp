@@ -87,3 +87,7 @@ Call `list_locals(addr)` for names, types, storage and per-function local IDs. P
 Create a `py_context`, then call `analysis_snapshot(action="capture", context_id=ctx, addrs=[...])`. After editing the IDB, use `action="compare"` with the same context and omit `addrs`. Each changed function lists the affected sections: prototype, locals, layouts of structures or enums seen on local variables or expressions, call-site types, warnings and rendered pseudocode. Only section hashes are retained. The comparison decompiles the selected functions again even when their bytes are unchanged.
 
 Each context holds one baseline. A successful capture replaces it. Failed captures preserve the previous baseline, and comparisons report unavailable functions separately. Resetting or deleting the context or closing the database releases the baseline.
+
+## Structure fields
+
+Read `ida://struct/{name}` for exact `bit_offset` and `bit_size` alongside byte offset and size. For `set_type`, send an edit such as `{"kind":"field","struct":"Channel","field":"state","expected_type":"void *","ty":"State *","preview":true}`. Changes list the old and new bit offset, bit width and type. Omit preview to apply. Layout changes require `allow_resize=true`; IDA can reject overlaps. The plugin checks the current member type before applying and rereads the complete layout afterward.

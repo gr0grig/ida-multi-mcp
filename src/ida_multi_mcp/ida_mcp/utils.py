@@ -240,6 +240,11 @@ class TypeEdit(TypedDict, total=False):
     signature: Annotated[str, "Function signature (for kind=function)"]
     variable: Annotated[str, "Local variable name (for kind=local)"]
     local_id: Annotated[str, "Definition and storage identifier returned by list_locals"]
+    struct: Annotated[str, "Named structure for kind=field"]
+    field: Annotated[str, "Direct member name for kind=field"]
+    expected_type: Annotated[str, "Expected current member type as printed by ida://struct/{name}"]
+    preview: Annotated[bool, "Preview the field edit without modifying the IDB"]
+    allow_resize: Annotated[bool, "Explicitly allow a change of member width or layout"]
 
 
 class StackVarDecl(TypedDict):
@@ -349,6 +354,8 @@ class Xref(TypedDict):
 
 
 class StructureMember(TypedDict):
+    bit_offset: int
+    bit_size: int
     name: str
     offset: str
     size: str

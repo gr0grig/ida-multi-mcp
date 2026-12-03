@@ -224,6 +224,8 @@ def struct_name_resource(name: Annotated[str, "Structure name"]) -> dict:
          StructureMember(
             name=member.name,
             offset=hex(member.offset // 8),
+            bit_offset=member.offset,
+            bit_size=member.size,
             size=hex(member.size // 8),
             type=str(member.type),
          )

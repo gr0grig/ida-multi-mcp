@@ -336,10 +336,62 @@ def _set_local_type(ea, edit):
             "local_id": _local_id(ea, current[0])}
 
 
+def _member_layout(tif):
+    return {m.name: (m.offset, m.size, str(m.type)) for m in tif.iter_udt()}
+
+
+def _set_field_type(edit):
+    owner = ida_typeinf.tinfo_t()
+    name = edit["struct"]
+    field = edit["field"]
+    if not owner.get_named_type(None, name) or not owner.is_udt():
+        raise ValueError(f"Unknown structure or union: {name}")
+    index, member = owner.get_udm(field)
+    if index < 0:
+        raise ValueError(f"Unknown field: {field}")
+    if str(member.type) != edit["expected_type"]:
+        raise ValueError(f"Expected type is stale; current type is {member.type}")
+    new_type = ida_typeinf.tinfo_t()
+    if not new_type.get_named_type(None, edit["ty"]):
+        new_type = ida_typeinf.tinfo_t(edit["ty"], None, ida_typeinf.PT_SIL)
+    old_bits = member.size
+    new_bits = new_type.get_size() * 8
+    before = _member_layout(owner)
+    details = ida_typeinf.udt_type_data_t()
+    trial = ida_typeinf.tinfo_t()
+    if not owner.get_udt_details(details) or not trial.create_udt(details, owner.get_realtype()):
+        raise ValueError("Could not detach the layout for preview")
+    flags = ida_typeinf.ETF_NO_ARRAY
+    if old_bits == new_bits:
+        flags |= ida_typeinf.ETF_NO_LAYOUT
+    rc = trial.set_udm_type(index, new_type, flags)
+    if rc != ida_typeinf.TERR_OK:
+        return {"edit": edit, "ok": False, "applied": False, "old_bits": old_bits,
+                "requested_bits": new_bits, "error": f"IDA rejected this member layout ({rc})"}
+    after = _member_layout(trial)
+    resized = owner.get_size() != trial.get_size() or any(
+        before[k][:2] != after[k][:2] for k in before)
+    changes = {k: {"before": before[k], "after": after[k]} for k in before if before[k] != after[k]}
+    result = {"edit": edit, "applied": False, "changes": changes,
+              "old_bytes": owner.get_size(), "new_bytes": trial.get_size()}
+    if edit.get("preview"):
+        return dict(result, ok=True)
+    if resized and not edit.get("allow_resize"):
+        return dict(result, ok=False, error="Layout would change; inspect preview and set allow_resize")
+    rc = owner.set_udm_type(index, new_type, flags)
+    if rc != ida_typeinf.TERR_OK:
+        raise ValueError(f"Could not apply field type: {rc}")
+    actual = ida_typeinf.tinfo_t()
+    verified = (actual.get_named_type(None, name) and actual.get_size() == trial.get_size()
+                and _member_layout(actual) == after)
+    return dict(result, applied=True, ok=verified,
+                error=None if verified else "Saved layout differs from preview; inspect the current type")
+
+
 @tool
 @idasync
 def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
-    """Apply types (function/global/local/stack)"""
+    """Apply function, global, local, stack or named field types. Field edits require expected_type."""
 
     def parse_addr_type(s: str) -> dict:
         # Support "addr:typename" format (auto-detects kind)
@@ -359,6 +411,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
             if not kind:
                 if "signature" in edit:
                     kind = "function"
+                elif "field" in edit:
+                    kind = "field"
                 elif "variable" in edit or "local_id" in edit:
                     kind = "local"
                 elif "addr" in edit:
@@ -375,7 +429,9 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
                 else:
                     kind = "global"
 
-            if kind == "function":
+            if kind == "field":
+                results.append(_set_field_type(edit))
+            elif kind == "function":
                 func = idaapi.get_func(parse_address(edit["addr"]))
                 if not func:
                     results.append({"edit": edit, "error": "Function not found"})

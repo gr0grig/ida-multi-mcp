@@ -3133,7 +3133,7 @@
   },
   {
     "name": "set_type",
-    "description": "Apply types (function/global/local/stack)",
+    "description": "Apply function, global, local, stack or named field types. Field edits require expected_type.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3171,6 +3171,26 @@
                   "local_id": {
                     "type": "string",
                     "description": "Definition and storage identifier returned by list_locals"
+                  },
+                  "struct": {
+                    "type": "string",
+                    "description": "Named structure for kind=field"
+                  },
+                  "field": {
+                    "type": "string",
+                    "description": "Direct member name for kind=field"
+                  },
+                  "expected_type": {
+                    "type": "string",
+                    "description": "Expected current member type as printed by ida://struct/{name}"
+                  },
+                  "preview": {
+                    "type": "boolean",
+                    "description": "Preview the field edit without modifying the IDB"
+                  },
+                  "allow_resize": {
+                    "type": "boolean",
+                    "description": "Explicitly allow a change of member width or layout"
                   }
                 },
                 "required": [],
@@ -3207,6 +3227,26 @@
                 "local_id": {
                   "type": "string",
                   "description": "Definition and storage identifier returned by list_locals"
+                },
+                "struct": {
+                  "type": "string",
+                  "description": "Named structure for kind=field"
+                },
+                "field": {
+                  "type": "string",
+                  "description": "Direct member name for kind=field"
+                },
+                "expected_type": {
+                  "type": "string",
+                  "description": "Expected current member type as printed by ida://struct/{name}"
+                },
+                "preview": {
+                  "type": "boolean",
+                  "description": "Preview the field edit without modifying the IDB"
+                },
+                "allow_resize": {
+                  "type": "boolean",
+                  "description": "Explicitly allow a change of member width or layout"
                 }
               },
               "required": [],
