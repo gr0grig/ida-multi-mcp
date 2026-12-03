@@ -40,6 +40,8 @@ CASES = (
     "msvc-x64",
     "vc2005-x86",
     "vc2005-x64",
+    "open64-i386-elf",
+    "open64-x64-elf",
     "gcc9-elf",
     "gcc48-elf",
     "musl32-elf",
@@ -150,6 +152,42 @@ def compile_fixture(case, folder):
     no_rtti = "no-rtti" in case
     if case == "atfe-thumb-elf":
         binary, oracle = compile_atfe(src, folder)
+    elif case.startswith("open64-"):
+        small = case == "open64-i386-elf"
+        keys = ["CPP_WSL_DISTRO", "CPP_WSL_OPEN64"]
+        if small:
+            keys += ["CPP_WSL_MUSL32_CXX", "CPP_WSL_QEMU_I386"]
+        for key in keys:
+            if not os.environ.get(key):
+                pytest.skip("set " + key)
+        wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
+        src_path = run([*wsl, "wslpath", "-a", src.parent.as_posix()], folder).strip()
+        # The 2011 frontend uses 32-bit stat and cannot open Windows-mounted source files.
+        stage = """import pathlib, shutil, subprocess, sys, tempfile
+source, compiler, mode = sys.argv[1:]
+with tempfile.TemporaryDirectory() as work:
+    for name in ('cpp_artifacts.cpp', 'corpus.h'):
+        shutil.copyfile(pathlib.Path(source) / name, pathlib.Path(work) / name)
+    subprocess.run([compiler, mode, '-O1', '-fno-inline', '-Doverride=', '-c', 'cpp_artifacts.cpp', '-o', 'fixture.o'], cwd=work, check=True)
+    shutil.copyfile(pathlib.Path(work) / 'fixture.o', 'fixture.o')
+"""
+        run(
+            [
+                *wsl,
+                "python3",
+                "-c",
+                stage,
+                src_path,
+                os.environ["CPP_WSL_OPEN64"],
+                "-m32" if small else "-m64",
+            ],
+            folder,
+        )
+        linker = [os.environ["CPP_WSL_MUSL32_CXX"], "-static"] if small else ["g++"]
+        run([*wsl, *linker, "-no-pie", "fixture.o", "-o", "fixture"], folder)
+        runner = [os.environ["CPP_WSL_QEMU_I386"]] if small else []
+        oracle = run([*wsl, *runner, "./fixture"], folder)
+        binary = folder / "fixture"
     elif case in CROSS_ELF32:
         arch, driver = CROSS_ELF32[case]
         keys = [
