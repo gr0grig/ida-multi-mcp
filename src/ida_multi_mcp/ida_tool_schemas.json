@@ -1,13 +1,13 @@
 [
   {
     "name": "analysis_snapshot",
-    "description": "Compare freshly decompiled functions with an in-memory baseline for this IDB.\n\n    Capture replaces the baseline only after every requested function succeeds.\n    Compare reports changed sections and errors while retaining the original baseline.",
+    "description": "Compare freshly decompiled functions with an in-memory baseline for this IDB.\n\n    details takes one captured function and returns before/after differences in changed sections.\n\n    Capture replaces the baseline only after every requested function succeeds.\n    Compare reports changed sections and errors while retaining the original baseline.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "description": "capture or compare"
+          "description": "capture, compare or details"
         },
         "context_id": {
           "type": "string",

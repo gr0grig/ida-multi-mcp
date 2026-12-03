@@ -5,7 +5,7 @@ This is a fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-m
 | Command | What changed |
 | --- | --- |
 | `list_locals` (new), `set_type` | Identify automatic locals by definition and storage and verify a local type change by decompiling again. |
-| `analysis_snapshot` (new) | Capture a baseline for selected functions and report which parts of their analysis changed after IDB edits. |
+| `analysis_snapshot` (new) | Capture a baseline, report changed sections, and request before/after details for an individual function. |
 | `set_type`, `ida://struct/{name}` | Preview and verify individual member type edits, and inspect exact bit offsets and widths. |
 | `analyze_batch` | Request a warning-only summary with per-function failures. |
 | `decompile` | Select a pseudocode window around a literal match or mapped instruction address. |

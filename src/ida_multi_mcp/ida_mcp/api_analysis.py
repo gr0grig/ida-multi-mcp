@@ -1,5 +1,6 @@
 from itertools import islice
-import hashlib
+import zlib
+from difflib import unified_diff
 import json
 import struct
 import re
@@ -1652,9 +1653,9 @@ def analyze_batch(
     return results
 
 
-def _snapshot_digest(value):
+def _pack_snapshot(value):
     data = json.dumps(value, separators=(",", ":"), sort_keys=True)
-    return hashlib.sha256(data.encode("ascii")).hexdigest()
+    return zlib.compress(data.encode("ascii"), level=1)
 
 
 def _referenced_layout(tif, cache):
@@ -1668,7 +1669,7 @@ def _referenced_layout(tif, cache):
             members = [(m.name, m.offset, m.size, str(m.type)) for m in tif.iter_udt()]
         else:
             members = [(m.name, m.value) for m in tif.iter_enum()]
-        cache[name] = _snapshot_digest([tif.get_size(), members])
+        cache[name] = [tif.get_size(), members]
     return name, cache[name]
 
 
@@ -1676,10 +1677,12 @@ def _snapshot_function(cf, layout_cache):
     from .api_types import _local_id
 
     layouts = {}
-    locals_ = []
-    calls = []
+    locals_ = {}
+    calls = {}
     for var in cf.get_lvars():
-        locals_.append((_local_id(cf.entry_ea, var), var.name, str(var.type()), var.has_user_type))
+        locals_.setdefault(_local_id(cf.entry_ea, var), []).append({
+            "name": var.name, "type": str(var.type()), "definition": hex(var.defea),
+            "user_type": var.has_user_type})
         layout = _referenced_layout(var.type(), layout_cache)
         if layout:
             layouts[layout[0]] = layout[1]
@@ -1693,21 +1696,35 @@ def _snapshot_function(cf, layout_cache):
         if expr.op == ida_hexrays.cot_call:
             target = expr.x
             declared = idc.get_type(target.obj_ea) if target.op == ida_hexrays.cot_obj else None
-            calls.append((expr.ea, str(target.type), declared))
+            calls.setdefault(hex(expr.ea), []).append([str(target.type), declared])
     sections = {"prototype": str(cf.type), "locals": locals_, "layouts": layouts,
                 "calls": calls, "warnings": _function_warnings(cf), "pseudocode": str(cf)}
-    return {name: _snapshot_digest(value) for name, value in sections.items()}
+    return {name: _pack_snapshot(value) for name, value in sections.items()}
+
+
+def _snapshot_difference(section, old, new):
+    before = json.loads(zlib.decompress(old))
+    after = json.loads(zlib.decompress(new))
+    if section == "pseudocode":
+        return "\n".join(unified_diff(before.splitlines(), after.splitlines(),
+                                      fromfile="before", tofile="after", lineterm=""))
+    if isinstance(before, dict) and isinstance(after, dict):
+        return {key: {"before": before.get(key), "after": after.get(key)}
+                for key in sorted(before.keys() | after.keys()) if before.get(key) != after.get(key)}
+    return {"before": before, "after": after}
 
 
 @tool
 @idasync
 @tool_timeout(180.0)
 def analysis_snapshot(
-    action: Annotated[str, "capture or compare"],
+    action: Annotated[str, "capture, compare or details"],
     context_id: Annotated[str, "Owning py_context ID; one baseline per context"],
     addrs: Annotated[list[str] | str, "Functions for capture; omit when comparing the saved selection"] = "",
 ) -> dict:
     """Compare freshly decompiled functions with an in-memory baseline for this IDB.
+
+    details takes one captured function and returns before/after differences in changed sections.
 
     Capture replaces the baseline only after every requested function succeeds.
     Compare reports changed sections and errors while retaining the original baseline.
@@ -1720,12 +1737,16 @@ def analysis_snapshot(
         if not baseline or addrs:
             return {"error": "Compare requires a captured baseline and no addrs"}
         addresses = list(baseline)
+    elif action == "details":
+        addresses = normalize_list_input(addrs) if addrs else []
+        if not baseline or len(addresses) != 1:
+            return {"error": "Details requires one function from a captured baseline"}
     elif action == "capture":
         addresses = normalize_list_input(addrs) if addrs else []
         if not addresses:
             return {"error": "Capture requires at least one function address"}
     else:
-        return {"error": "Expected capture or compare"}
+        return {"error": "Expected capture, compare or details"}
 
     current = {}
     errors = []
@@ -1734,6 +1755,8 @@ def analysis_snapshot(
         try:
             cf = _review_cfunc(addr)
             entry = hex(cf.entry_ea)
+            if action == "details" and entry not in baseline:
+                raise ValueError("Function is absent from baseline")
             if action == "compare" and entry != addr:
                 raise ValueError("Original function entry no longer exists")
             current[entry] = _snapshot_function(cf, layout_cache)
@@ -1751,7 +1774,11 @@ def analysis_snapshot(
         for addr, sections in current.items():
             differences = [k for k in sections if sections[k] != baseline[addr][k]]
             if differences:
-                changed.append({"addr": addr, "sections": differences})
+                change = {"addr": addr, "sections": differences}
+                if action == "details":
+                    change["details"] = {k: _snapshot_difference(k, baseline[addr][k], sections[k])
+                                         for k in differences}
+                changed.append(change)
         result["changed"] = changed
     return result
 
