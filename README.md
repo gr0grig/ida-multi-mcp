@@ -4,12 +4,13 @@ This is a fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-m
 
 | Command | What changed |
 | --- | --- |
+| `decomp_scan` (new) | Find machine traces by rule or category using the Hex-Rays tree, IDA types, method tables and instruction evidence. Page through findings and rescan after repairs. |
 | `list_locals` (new), `set_type` | Identify automatic locals by definition and storage and verify a local type change by decompiling again. |
 | `analysis_snapshot` (new) | Capture a baseline, report changed sections, and request before/after details for an individual function. |
-| `set_type`, `ida://struct/{name}` | Preview and verify individual member type edits, and inspect exact bit offsets and widths. |
+| `set_type`, `ida://struct/{name}` | Preview and verify individual member type edits, inspect exact bit offsets and widths, and clear the stale IDA function flag when a replacement prototype removes an explicit `__noreturn`. |
 | `union_selection` (new) | Inspect overlapping members in pseudocode, select a specific expression, and verify the resulting line. |
 | `analyze_batch` | Request a warning-only summary with per-function failures. |
-| `decompile` | Select a pseudocode window around a literal match or mapped instruction address. |
+| `decompile` | Read fresh pseudocode after type edits and select a window around a literal match or mapped instruction address. |
 | `diff_before_after` | Request a unified diff with configurable context after applying a change. |
 | `find_bytes` | Handles IDA 9 search results, hex bytes, wildcards, quoted UTF-8 strings and `L"…"` UTF-16LE strings. Invalid patterns return an error without opening an IDA dialog. |
 | `find` | String and immediate searches use IDA’s compiled-pattern API. Invalid immediate values return an explicit error. |

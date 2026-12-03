@@ -74,6 +74,32 @@ Send the standard `notifications/cancelled` notification with the original clien
 
 Pass the target `instance_id` with each call. Implementation and schemas are in [the IDA tools](../src/ida_multi_mcp/ida_mcp/) and [the bundled catalogue](../src/ida_multi_mcp/ida_tool_schemas.json).
 
+## Finding machine traces
+
+`decomp_scan` reads the current IDB and decompiles each selected function afresh. Call `analysis_wait` first on a newly opened binary. For example, to inspect layout and calling conventions in two functions, send these arguments to `decomp_scan`.
+
+```json
+{"instance_id":"<id>","addrs":["0x401000","0x401120"],"kinds":["layout","prototypes"],"limit":20}
+```
+
+Each finding has a rule ID, the function entry, the evidence address, an explanation and a status. A `defect` records a concrete failure, generated name or demonstrated ABI inconsistency. A `review` records observable evidence that requires judgment, such as three fixed offsets from the same untyped base. A `remnant` records a recognizable code-generation idiom. The default `kinds="all"` returns defects and review candidates. Pass `include_remnants=true` to see all three classes. Requesting an exact rule ID, `width` or `remnants` also shows the corresponding remnants.
+
+| Group | Rule IDs | Evidence |
+| --- | --- | --- |
+| `names` | `function_name`, `argument_name`, `local_name` | Function and callee names, arguments and locals that occur in the final tree |
+| `layout` | `raw_fields`, `pointer_stride`, `field_type`, `type_conflict`, `object_type`, `table_element` | Byte offsets and access widths grouped by object, scalar address arithmetic with variable indices, placeholder members, casts between records, method-table stores and indexed loads wider than the declared element |
+| `data` | `global_name`, `absolute_memory`, `untyped_constant` | Referenced data symbols, raw addresses and unnamed discriminants in switch tables, comparisons and lowered subtraction chains |
+| `prototypes` | `return_cast`, `argument_type`, `call_signature`, `register_argument`, `return_width` | Caller/callee type evidence, Hex-Rays diagnostics and ABI checks. On x86-32 the scanner also checks stack cleanup at RET, incoming registers overwritten before use, and partial EAX definitions in straight-line leaf returns |
+| `virtual_calls` | `method_table`, `virtual_slot` | Function pointers stored as a table at object offset zero and indirect calls through the receiver's table |
+| `width` | `partial_value`, `bit_coercion`, `packed_bits` | Partial-register helpers, pair/coercion helpers and masked bit assembly |
+| `control_flow` | `jumpout`, `noreturn`, `ida_problem`, `decompile_failed`, `warning` | Escaping control flow, x86-32 RET in a function marked noreturn, IDA Problems within function chunks, native failure reasons and other Hex-Rays warnings |
+| `uninitialized` | `uninitialized_local` | Undefined-variable warnings or a register local read without a visible definition |
+| `remnants` | `inline_assembly`, `partial_value`, `bit_coercion`, `packed_bits` | Assembly blocks and width-related code-generation idioms |
+
+Omit `addrs` to page through the IDB function list. `offset` and `count` select the function page. `finding_offset` and `limit` page through its findings. Follow `next_finding_offset` on the same function page before advancing to `next_offset` with `finding_offset=0`. Counts cover the selected function page. Check `errors` for addresses the scanner could not inspect. Finish paging before editing the IDB because a new call reads current state.
+
+To check a repair, rescan the same functions and inspect the new `decompile` output. A zero count means the enabled rules found no candidates. Distinguishing two plausible field names or establishing a function's purpose can require caller or format evidence. The [scanner](../src/ida_multi_mcp/ida_mcp/api_decomp_scan.py) and [GUI recovery regressions](../tests/test_decomp_scan_gui.py) cover this workflow. The live tests build disposable x86 and x64 DLLs, apply repairs through MCP and reopen saved snapshots. Set `IDA_GUI` to the IDA executable and `MSVC_X86_BIN` to the directory containing the x86-targeting `cl.exe` and `link.exe`. The x64 sample uses the sibling `x64` directory or `MSVC_X64_BIN`. Then run `python -m pytest tests/test_decomp_scan_gui.py`.
+
 ## Batch warning review
 
 Pass `warnings_only=true` to `analyze_batch` to freshly decompile each supplied function. The one-element result list contains the request count, successful count, warning-bearing functions and separate per-address failures. The response omits pseudocode.
