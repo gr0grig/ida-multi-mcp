@@ -20,6 +20,7 @@ from typing import (
 import ida_funcs
 import ida_hexrays
 import ida_bytes
+import ida_ida
 import ida_kernwin
 import ida_nalt
 import ida_typeinf
@@ -479,12 +480,20 @@ def read_bytes_bss_safe(ea: int, size: int) -> bytes:
     """Read bytes from the IDB, substituting zeros for unloaded BSS bytes."""
     if size <= 0:
         return b""
-    # Fast path: one bulk read when the whole range is loaded. get_bytes
-    # returns None if any byte is missing, so we only fall back to the slow
-    # per-byte loop for regions that actually straddle a BSS gap.
-    data = ida_bytes.get_bytes(ea, size)
-    if data is not None and len(data) == size:
-        return bytes(data)
+    # IDA can return 0xFF for an unloaded byte. Only the validity mask
+    # distinguishes that byte from an initialized 0xFF.
+    block = ida_bytes.get_bytes_and_mask(ea, size)
+    if block is not None:
+        data, mask = block
+        if len(data) == size and len(mask) >= (size + 7) // 8:
+            valid = int.from_bytes(mask, "little")
+            if not valid:
+                return bytes(size)
+            required = (1 << size) - 1
+            if valid & required == required:
+                return data
+            return bytes(byte if mask[i // 8] & (1 << (i % 8)) else 0
+                         for i, byte in enumerate(data))
     out = bytearray(size)
     for offset in range(size):
         current_ea = ea + offset
@@ -495,17 +504,17 @@ def read_bytes_bss_safe(ea: int, size: int) -> bytes:
 
 def read_int_bss_safe(ea: int, size: int) -> int:
     """Read a sized integer, treating unloaded BSS bytes as zero."""
-    if not ida_bytes.is_loaded(ea):
-        return 0
+    if size not in (1, 2, 4, 8):
+        raise ValueError(f"unsupported integer size: {size}")
+    if not all(ida_bytes.is_loaded(ea + i) for i in range(size)):
+        return int.from_bytes(read_bytes_bss_safe(ea, size), "big" if ida_ida.inf_is_be() else "little")
     if size == 1:
         return ida_bytes.get_byte(ea)
     if size == 2:
         return ida_bytes.get_word(ea)
     if size == 4:
         return ida_bytes.get_dword(ea)
-    if size == 8:
-        return ida_bytes.get_qword(ea)
-    raise ValueError(f"unsupported integer size: {size}")
+    return ida_bytes.get_qword(ea)
 
 
 MAX_BATCH_SIZE = 500  # Security: prevent DoS via unbounded batch requests
