@@ -25,5 +25,6 @@ This is a fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-m
 - Routed tools advertise their JSON page limit and validate it before running the operation. Instance registration validates port and process ID types before saving them.
 - The installer preserves TOML dates and arrays of tables and skips client files with invalid UTF-8. File locks release descriptors on interruption. Headless workers are cleaned up after failed registration, and closing a session respects manager ownership.
 - The `ida://types` resource enumerates local types on IDA 9 as well as older SDKs.
+- Concurrent jTrans model installations publish a complete model directory atomically.
 - Client cancellation reaches the matching IDA operation, including requests queued for execution.
 - The router serves the installed schemas for bundled tools even when an older IDA instance connects. List results follow the advertised object wrapper, and arguments that accept either a string or a structured value preserve literal string input.

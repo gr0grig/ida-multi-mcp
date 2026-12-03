@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import functools
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 _MODELS_DIR = Path.home() / ".ida-mcp" / "models"
 _MODEL_SUBDIR = "jTrans-finetune"
@@ -38,22 +38,44 @@ def ensure_model() -> Path:
     download; only the ``jTrans-finetune`` member is kept.
     """
     model_dir = _MODELS_DIR / _MODEL_SUBDIR
-    if model_dir.exists():
+    if (model_dir / "config.json").is_file():
         return model_dir
     import shutil
     import tarfile
     import tempfile
     import urllib.request
     _MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(dir=_MODELS_DIR) as td:
         tar_path = Path(td) / "models.tar.gz"
-        urllib.request.urlretrieve(_JTRANS_URL, tar_path)  # noqa: S310 (pinned author URL)
+        urllib.request.urlretrieve(_JTRANS_URL, tar_path)
+        staged = Path(td) / "staged"
+        staged.mkdir()
         with tarfile.open(tar_path) as tf:
-            members = [m for m in tf.getmembers()
-                       if _MODEL_SUBDIR in m.name.replace("\\", "/")]
-            tf.extractall(td, members=members)  # noqa: S202 (trusted archive)
-        src = next(Path(td).rglob(_MODEL_SUBDIR + "/config.json")).parent
-        shutil.move(str(src), str(model_dir))
+            roots = {PurePosixPath(m.name).parent for m in tf.getmembers()
+                     if m.isfile() and PurePosixPath(m.name).parts[-2:] == (_MODEL_SUBDIR, "config.json")}
+            if len(roots) != 1:
+                raise ValueError("Expected one jTrans-finetune directory with config.json")
+            root = roots.pop()
+            for member in tf.getmembers():
+                path = PurePosixPath(member.name)
+                if not path.is_relative_to(root) or member.isdir():
+                    continue
+                relative = path.relative_to(root)
+                if (not member.isfile() or not relative.parts or
+                    any(part == ".." or ":" in part or "\\" in part or
+                        part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
+                        for part in relative.parts)):
+                    raise ValueError("Invalid file in model archive")
+                dest = staged.joinpath(*relative.parts)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with tf.extractfile(member) as source, dest.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+        try:
+            staged.rename(model_dir)
+        except OSError:
+            if not (model_dir / "config.json").is_file():
+                raise
+            # A concurrent installer published its complete directory first.
     return model_dir
 
 

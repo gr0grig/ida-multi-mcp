@@ -129,3 +129,42 @@ class EmbedBatchBatchingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_concurrent_model_install_publishes_one_complete_directory(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import io
+    import tarfile
+    import threading
+    import urllib.request
+
+    models = tmp_path / "models"
+    monkeypatch.setattr(neural_backend, "_MODELS_DIR", models)
+    barrier = threading.Barrier(2)
+    def retrieve(url, filename):
+        with tarfile.open(filename, "w:gz") as archive:
+            for name in ("config.json", "weights.bin"):
+                item = tarfile.TarInfo("bundle/jTrans-finetune/" + name)
+                item.size = 2
+                archive.addfile(item, io.BytesIO(b"ok"))
+        barrier.wait(timeout=10)
+    monkeypatch.setattr(urllib.request, "urlretrieve", retrieve)
+    with ThreadPoolExecutor(2) as pool:
+        a, b = [pool.submit(neural_backend.ensure_model) for _ in range(2)]
+        model = a.result()
+        assert b.result() == model
+    assert {p.name for p in model.iterdir()} == {"config.json", "weights.bin"}
+
+
+def test_incomplete_model_archive_is_not_published(tmp_path, monkeypatch):
+    import tarfile
+    import urllib.request
+    import pytest
+    monkeypatch.setattr(neural_backend, "_MODELS_DIR", tmp_path)
+    def retrieve(url, filename):
+        with tarfile.open(filename, "w:gz"):
+            pass
+    monkeypatch.setattr(urllib.request, "urlretrieve", retrieve)
+    with pytest.raises(ValueError, match="config.json"):
+        neural_backend.ensure_model()
+    assert list(tmp_path.iterdir()) == []
