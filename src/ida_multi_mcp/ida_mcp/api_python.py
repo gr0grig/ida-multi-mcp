@@ -122,6 +122,7 @@ def py_context(
             del _PY_CONTEXTS[context_id]
             return {"context_id": context_id, "deleted": True}
         if action == "reset":
+            record.pop("analysis_snapshot", None)
             record.update(namespace=None, reserved_names=set(), executions=0,
                           last_used_at=None, last_status="new")
         return _python_context_info(context_id, record, include_variables=True)

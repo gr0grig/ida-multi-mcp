@@ -1,5 +1,43 @@
 [
   {
+    "name": "analysis_snapshot",
+    "description": "Compare freshly decompiled functions with an in-memory baseline for this IDB.\n\n    Capture replaces the baseline only after every requested function succeeds.\n    Compare reports changed sections and errors while retaining the original baseline.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "capture or compare"
+        },
+        "context_id": {
+          "type": "string",
+          "description": "Owning py_context ID; one baseline per context"
+        },
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Functions for capture; omit when comparing the saved selection"
+        }
+      },
+      "required": [
+        "action",
+        "context_id"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "analysis_status",
     "description": "Check whether IDA's auto-analysis has work outstanding. Non-blocking.\n\n    On a freshly opened binary, analysis runs in the background and the function\n    list, xrefs, strings and decompiler output are all INCOMPLETE until it\n    settles. Check this before drawing conclusions from a first pass, and use\n    analysis_wait() to drive it to completion.\n\n    `queue_empty` is a SNAPSHOT, not a latch. It reports IDA's auto_is_ok() at\n    this instant — \"are the analysis queues empty right now\". IDA re-queues work\n    as it goes, so the value can read True and then False again moments later;\n    observed live on a 23MB DLL. Read it as:\n\n      queue_empty=False -> definitely still working, do not trust results yet\n      queue_empty=True  -> nothing queued at this instant; combine with a stable\n                           function_count across calls before treating analysis\n                           as done\n\n    `finished` is kept as an alias of `queue_empty` for compatibility and\n    carries the same caveat.",
     "inputSchema": {

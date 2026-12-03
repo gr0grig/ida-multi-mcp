@@ -13,7 +13,7 @@ import pytest
 def load_operations(**overrides):
     path = Path(__file__).parents[1] / 'src/ida_multi_mcp/ida_mcp/api_analysis.py'
     names = {'_compile_search_pattern', '_bin_search_address', 'find_bytes', 'find',
-             'insn_query', '_scan_insn_ranges', 'export_funcs', 'decompile'}
+             'insn_query', '_scan_insn_ranges', 'export_funcs', 'decompile', 'analyze_batch', 'analysis_snapshot'}
     nodes = [ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)]
     for node in ast.parse(path.read_text(encoding='utf-8')).body:
         if isinstance(node, ast.FunctionDef) and node.name in names:
@@ -140,3 +140,30 @@ def test_decompile_windows_use_one_based_lines_and_exact_addresses():
     assert api.decompile("40", at_ea="51")["matching_lines"] == 0
     assert api.decompile("40", match="needle", occurrence=3)["code"] == ""
     assert "error" in api.decompile("40", match="needle", at_ea="50")
+
+def test_batch_warning_failures_and_snapshot_baseline(monkeypatch):
+    import sys
+
+    context = {}
+    module = SimpleNamespace(_get_python_context=lambda token: context)
+    monkeypatch.setitem(sys.modules, "review.api_python", module)
+    sections = {"locals": "old"}
+    def review(addr):
+        if addr == "missing":
+            raise ValueError("No function")
+        return SimpleNamespace(entry_ea=int(addr, 16))
+
+    api = load_operations(__package__="review", _review_cfunc=review,
+                          _function_warnings=lambda cf: [], normalize_list_input=lambda x: x,
+                          _snapshot_function=lambda cf, cache: sections.copy(),
+                          CancelledError=KeyboardInterrupt)
+    report = api.analyze_batch(["0x10", "missing"], warnings_only=True)[0]
+    assert report == {"requested": 2, "checked": 1, "functions_with_warnings": [],
+                      "errors": [{"addr": "missing", "error": "No function"}]}
+    assert api.analysis_snapshot("capture", "ctx", ["0x10"])["captured"]
+    assert not api.analysis_snapshot("capture", "ctx", ["missing"])["captured"]
+    assert api.analysis_snapshot("compare", "ctx")["changed"] == []
+    sections["locals"] = "new"
+    for _ in range(2):
+        report = api.analysis_snapshot("compare", "ctx")
+        assert report["changed"] == [{"addr": "0x10", "sections": ["locals"]}]

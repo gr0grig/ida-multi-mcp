@@ -82,3 +82,11 @@ def test_older_peer_does_not_replace_current_bundled_documentation(monkeypatch,t
     assert server._tool_cache['py_eval']['description'].startswith(current['description'])
     assert 'peer_extension' in server._tool_cache
     assert 'instance_id' not in current['inputSchema']['properties']
+
+
+def test_recovery_tools_are_available_offline():
+    tools = {t["name"]: t["inputSchema"] for t in server_mod._load_static_ida_tools()}
+    assert tools["analyze_batch"]["properties"]["warnings_only"]["type"] == "boolean"
+    assert tools["list_locals"]["required"] == ["addr"]
+    assert tools["analysis_snapshot"]["required"] == ["action", "context_id"]
+    assert '"local_id"' in json.dumps(tools["set_type"]["properties"]["edits"])

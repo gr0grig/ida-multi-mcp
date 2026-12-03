@@ -1,4 +1,6 @@
 from itertools import islice
+import hashlib
+import json
 import struct
 import re
 import ast
@@ -1648,6 +1650,110 @@ def analyze_batch(
             results.append({"addr": addr_str, "error": str(e)})
 
     return results
+
+
+def _snapshot_digest(value):
+    data = json.dumps(value, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(data.encode("ascii")).hexdigest()
+
+
+def _referenced_layout(tif, cache):
+    while tif.is_ptr_or_array():
+        tif = tif.get_ptrarr_object()
+    if not (tif.is_udt() or tif.is_enum()):
+        return None
+    name = str(tif)
+    if name not in cache:
+        if tif.is_udt():
+            members = [(m.name, m.offset, m.size, str(m.type)) for m in tif.iter_udt()]
+        else:
+            members = [(m.name, m.value) for m in tif.iter_enum()]
+        cache[name] = _snapshot_digest([tif.get_size(), members])
+    return name, cache[name]
+
+
+def _snapshot_function(cf, layout_cache):
+    from .api_types import _local_id
+
+    layouts = {}
+    locals_ = []
+    calls = []
+    for var in cf.get_lvars():
+        locals_.append((_local_id(cf.entry_ea, var), var.name, str(var.type()), var.has_user_type))
+        layout = _referenced_layout(var.type(), layout_cache)
+        if layout:
+            layouts[layout[0]] = layout[1]
+    for item in cf.treeitems:
+        if not item.is_expr():
+            continue
+        expr = item.cexpr
+        layout = _referenced_layout(expr.type, layout_cache)
+        if layout:
+            layouts[layout[0]] = layout[1]
+        if expr.op == ida_hexrays.cot_call:
+            target = expr.x
+            declared = idc.get_type(target.obj_ea) if target.op == ida_hexrays.cot_obj else None
+            calls.append((expr.ea, str(target.type), declared))
+    sections = {"prototype": str(cf.type), "locals": locals_, "layouts": layouts,
+                "calls": calls, "warnings": _function_warnings(cf), "pseudocode": str(cf)}
+    return {name: _snapshot_digest(value) for name, value in sections.items()}
+
+
+@tool
+@idasync
+@tool_timeout(180.0)
+def analysis_snapshot(
+    action: Annotated[str, "capture or compare"],
+    context_id: Annotated[str, "Owning py_context ID; one baseline per context"],
+    addrs: Annotated[list[str] | str, "Functions for capture; omit when comparing the saved selection"] = "",
+) -> dict:
+    """Compare freshly decompiled functions with an in-memory baseline for this IDB.
+
+    Capture replaces the baseline only after every requested function succeeds.
+    Compare reports changed sections and errors while retaining the original baseline.
+    """
+    from .api_python import _get_python_context
+
+    context = _get_python_context(context_id)
+    baseline = context.get("analysis_snapshot")
+    if action == "compare":
+        if not baseline or addrs:
+            return {"error": "Compare requires a captured baseline and no addrs"}
+        addresses = list(baseline)
+    elif action == "capture":
+        addresses = normalize_list_input(addrs) if addrs else []
+        if not addresses:
+            return {"error": "Capture requires at least one function address"}
+    else:
+        return {"error": "Expected capture or compare"}
+
+    current = {}
+    errors = []
+    layout_cache = {}
+    for addr in addresses:
+        try:
+            cf = _review_cfunc(addr)
+            entry = hex(cf.entry_ea)
+            if action == "compare" and entry != addr:
+                raise ValueError("Original function entry no longer exists")
+            current[entry] = _snapshot_function(cf, layout_cache)
+        except CancelledError:
+            raise
+        except Exception as exc:
+            errors.append({"addr": addr, "error": str(exc)})
+    result = {"checked": len(current), "errors": errors}
+    if action == "capture":
+        if not errors:
+            context["analysis_snapshot"] = current
+        result["captured"] = not errors
+    else:
+        changed = []
+        for addr, sections in current.items():
+            differences = [k for k in sections if sections[k] != baseline[addr][k]]
+            if differences:
+                changed.append({"addr": addr, "sections": differences})
+        result["changed"] = changed
+    return result
 
 
 # ============================================================================

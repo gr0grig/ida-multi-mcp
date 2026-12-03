@@ -81,3 +81,9 @@ Pass `warnings_only=true` to `analyze_batch` to freshly decompile each supplied 
 ## Local variables
 
 Call `list_locals(addr)` for names, types, storage and per-function local IDs. Page with `offset` and `count`. Pass the ID as `local_id` in a `set_type` edit with the same function address and a `ty`. A unique current `variable` name also works. A stale or ambiguous selection returns an error. Success requires a fresh decompilation that confirms the saved type. After a verification error, inspect the current locals before retrying.
+
+## Comparing analysis snapshots
+
+Create a `py_context`, then call `analysis_snapshot(action="capture", context_id=ctx, addrs=[...])`. After editing the IDB, use `action="compare"` with the same context and omit `addrs`. Each changed function lists the affected sections: prototype, locals, layouts of structures or enums seen on local variables or expressions, call-site types, warnings and rendered pseudocode. Only section hashes are retained. The comparison decompiles the selected functions again even when their bytes are unchanged.
+
+Each context holds one baseline. A successful capture replaces it. Failed captures preserve the previous baseline, and comparisons report unavailable functions separately. Resetting or deleting the context or closing the database releases the baseline.
