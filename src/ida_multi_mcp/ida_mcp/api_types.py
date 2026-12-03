@@ -471,6 +471,8 @@ def _set_field_type(edit):
     trial = ida_typeinf.tinfo_t()
     if not owner.get_udt_details(details) or not trial.create_udt(details, owner.get_realtype()):
         raise ValueError("Could not detach the layout for preview")
+    if trial.get_size() != owner.get_size() or _member_layout(trial) != before:
+        raise ValueError("Cannot reproduce the original layout for preview")
     flags = ida_typeinf.ETF_NO_ARRAY
     if old_bits == new_bits:
         flags |= ida_typeinf.ETF_NO_LAYOUT

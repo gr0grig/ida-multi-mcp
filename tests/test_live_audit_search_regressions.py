@@ -13,7 +13,8 @@ import pytest
 def load_operations(**overrides):
     path = Path(__file__).parents[1] / 'src/ida_multi_mcp/ida_mcp/api_analysis.py'
     names = {'_compile_search_pattern', '_bin_search_address', 'find_bytes', 'find',
-             'insn_query', '_scan_insn_ranges', 'export_funcs', 'decompile', 'analyze_batch', 'analysis_snapshot'}
+             'insn_query', '_scan_insn_ranges', 'export_funcs', 'decompile', 'analyze_batch', 'analysis_snapshot',
+             '_pack_snapshot', '_snapshot_difference'}
     nodes = [ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)]
     for node in ast.parse(path.read_text(encoding='utf-8')).body:
         if isinstance(node, ast.FunctionDef) and node.name in names:
@@ -147,7 +148,9 @@ def test_batch_warning_failures_and_snapshot_baseline(monkeypatch):
     context = {}
     module = SimpleNamespace(_get_python_context=lambda token: context)
     monkeypatch.setitem(sys.modules, "review.api_python", module)
-    sections = {"locals": "old"}
+    import json
+    import zlib
+    sections = {"locals": {"10:11:r1": [dict(type="old", definition="0x11")]}}
     def review(addr):
         if addr == "missing":
             raise ValueError("No function")
@@ -155,7 +158,8 @@ def test_batch_warning_failures_and_snapshot_baseline(monkeypatch):
 
     api = load_operations(__package__="review", _review_cfunc=review,
                           _function_warnings=lambda cf: [], normalize_list_input=lambda x: x,
-                          _snapshot_function=lambda cf, cache: sections.copy(),
+                          json=json, zlib=zlib,
+                          _snapshot_function=lambda cf, cache: {k: api._pack_snapshot(v) for k,v in sections.items()},
                           CancelledError=KeyboardInterrupt)
     report = api.analyze_batch(["0x10", "missing"], warnings_only=True)[0]
     assert report == {"requested": 2, "checked": 1, "functions_with_warnings": [],
@@ -163,7 +167,11 @@ def test_batch_warning_failures_and_snapshot_baseline(monkeypatch):
     assert api.analysis_snapshot("capture", "ctx", ["0x10"])["captured"]
     assert not api.analysis_snapshot("capture", "ctx", ["missing"])["captured"]
     assert api.analysis_snapshot("compare", "ctx")["changed"] == []
-    sections["locals"] = "new"
+    sections["locals"]["10:11:r1"][0]["type"] = "new"
     for _ in range(2):
         report = api.analysis_snapshot("compare", "ctx")
         assert report["changed"] == [{"addr": "0x10", "sections": ["locals"]}]
+    detail = api.analysis_snapshot("details", "ctx", ["0x10"])["changed"][0]["details"]
+    delta = detail["locals"]["10:11:r1"]
+    assert delta == {"before": [{"definition": "0x11", "type": "old"}],
+                     "after": [{"definition": "0x11", "type": "new"}]}

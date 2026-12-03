@@ -73,3 +73,28 @@ def test_declaring_stack_variable_uses_reported_frame_offset():
     result = declare({'addr': '0x401000', 'offset': '0x28', 'name': 'saved_result', 'ty': 'int'})
     assert result == [{'addr': '0x401000', 'name': 'saved_result', 'ok': True}]
     assert declared == [(function, 'saved_result', -8, supplied_type)]
+
+
+def test_resource_preserves_subbyte_positions():
+    members = [SimpleNamespace(name="a", offset=0, size=3, type="bits"),
+               SimpleNamespace(name="b", offset=3, size=2, type="bits")]
+    tif = SimpleNamespace(get_named_type=lambda *args: True, is_udt=lambda: True,
+                          get_size=lambda: 1, get_udt_details=lambda u: u.extend(members) or True)
+    read = load_operation("api_resources.py", "struct_name_resource", StructureDefinition=dict,
+                          StructureMember=dict, ida_typeinf=SimpleNamespace(
+                              tinfo_t=lambda: tif, udt_type_data_t=list))
+    rows = read("Bits")["members"]
+    assert [(r["offset"], r["size"], r["bit_offset"], r["bit_size"]) for r in rows] == [
+        ("0x0", "0x0", 0, 3), ("0x0", "0x0", 3, 2)]
+
+
+def test_union_requires_current_expression_id_before_mutating():
+    cf = SimpleNamespace(entry_ea=16)
+    row = {"expression_id": "current", "members": [{"index": 0}], "selected": 0, "line": "a.x"}
+    select = load_operation("api_types.py", "union_selection", parse_address=int,
+                            ida_hexrays=SimpleNamespace(decompile=lambda ea: cf),
+                            _union_accesses=lambda cf, ea: [(row, "key", [0], [1])])
+    assert select("16")["expressions"] == [row]
+    assert "error" in select("16", "stale", 0)
+    assert "error" in select("16", "current", 2)
+    assert select("16", "current", 0) == {"changed": False, "line": "a.x"}
