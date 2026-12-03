@@ -2,7 +2,7 @@
 
 Tests ran on December 3, 2026 with IDA Pro 9.2 and Hex-Rays 9.2.0.250908 on Windows. The tests opened disposable databases through the IDA GUI plugin and sent requests through the MCP server to a specific instance. Each synthetic target below includes a saved-IDB check in a fresh IDA process.
 
-The full Windows run passed **624 tests** and skipped three Unix process-health tests. All three passed under WSL. After extending the callback checks, all **50 compiler and artifact tests** passed again with the compiler environments enabled. The offline MCP catalogue matched all **67** schemas served by a fresh IDA instance.
+The full Windows run passed **638 tests**, including **64 compiler and artifact tests** with their toolchains enabled. Three Unix process-health tests skipped on Windows and passed under WSL. The offline MCP catalogue matched all **67** schemas served by a fresh IDA instance.
 
 ## What the tests check
 
@@ -32,9 +32,12 @@ The full Windows run passed **624 tests** and skipped three Unix process-health 
 | GNU C++ 9.5.0 | Linux ELF x86-64, runtime | Same Itanium fixture | Types + scan |
 | GNU C++ 11.2.1, musl | Linux ELF i386, static, QEMU | Same Itanium fixture with 32-bit pointers | Types + scan |
 | GNU C++ 13.3.0 | Linux ELF x86-64 under WSL, runtime | Itanium fixture, PIE, stripped build, RTTI disabled, invalid base cycle, `operator new` followed by a constructor | Types + scan |
+| GNU C++ 13.3.0, ARM hard-float cross compiler | Linux ELF Armv7-A, ARM and Thumb code, QEMU user mode | Primary/secondary and abstract tables, virtual diamond, stored mode bit and canonical method addresses. Thumb exception tests compare named and stripped ELF against the runtime and `readelf --unwind`. | Types + scan in ARM and Thumb builds |
 | GNU C++ 14.2.0 | Linux ELF x86-64, runtime | Same Itanium fixture | Types + scan |
 | MinGW-w64 GCC 16.1.0, MSYS2 UCRT64 | Windows PE32+ x64, runtime | Itanium RTTI inside PE, secondary/virtual bases, abstract and template classes, dispatch | Types + scan |
 | LLVM Clang 18.1.3 | Linux ELF x86-64 under WSL and ELF AArch64 under QEMU | Itanium RTTI and dispatch on both ISAs. A stripped x86-64 PIE also checks relocated pointers. | Types + scan on both architectures |
+| LLVM Clang 18.1.3, ARM hard-float target | Linux ELF Armv7-A, ARM and Thumb code, QEMU user mode | Same object layout, dispatch and mode-bit checks as GNU Armv7-A. Named and stripped Thumb exception fixtures check typed handlers and cleanups. | Types + scan in ARM and Thumb builds |
+| Arm Toolchain for Embedded 22.1.0 | Bare-metal Armv6-M ELF, Thumb on a Cortex-M0, QEMU micro:bit with semihosting | Object layout, dispatch, tagged method pointers and the picolibc exception index with its alignment padding. Named ELF checks GNU C++ action chains. Stripped ELF checks the generic personality address and range. | Types + scan on Cortex-M0 |
 | LLVM Clang 22.1.8, `clang-cl` | Windows PE32+ x64, runtime | Microsoft RTTI and virtual bases emitted by Clang | Types + scan |
 | LLVM Clang 22.1.8, Darwin target | Mach-O x86-64 (macOS 10.15) and arm64 (macOS 11), static | Linked dylib, `llvm-nm` symbol addresses and IDA relocations, primary slot, type descriptor, two base offsets, and VTT entries | Types + scan on both targets. No execution on macOS. |
 | Zig 0.15.2, `zig c++` | Windows PE32+ x64, Microsoft ABI, runtime | Microsoft RTTI, slot targets and virtual inheritance emitted by the bundled frontend | Types + scan |
@@ -44,6 +47,12 @@ The full Windows run passed **624 tests** and skipped three Unix process-health 
 | Freescale CodeWarrior for MPC55xx/MPC56xx 2.10, Embedded PowerPC C/C++ 4.3 build 224 | Big-endian ELF32, PowerPC EABI. QEMU executes the generated C++ and a Linux syscall entry harness writes the results. | Metrowerks RTTI header, flat public base list, secondary vfptr, virtual diamond, repeated nonvirtual base, template, exact targets and corrupt header. Runs with and without symbols. | Types + scan in both binaries, including big-endian bitfield and union values |
 
 Cfront runs used a Linux port of the historical translator and modern C backends. Watcom 11.0c's public package omits third-party OS import libraries, so the Win32 and OS/2 links use the corresponding Open Watcom 1.9 import libraries. The IBM fixture links the XL runtime archive. The CodeWarrior test uses its own compiled C++ object and a freestanding harness linked by LLD. [Cfront port](https://github.com/descent/cfront-3/tree/can_build_in_linux) · [Open Watcom archive](https://openwatcom.org/ftp/archive/11.0c/)
+
+## AArch32 exception checks
+
+GCC, Clang and Arm Toolchain for Embedded each built the same C++ source. All three programs ran two typed catches, a catch-all and four destructor cleanups. The IDA test compares protected ranges, external table addresses, personalities and unwind bytes with GNU `readelf --unwind`. It checks caught types against linker symbols recorded before stripping. The Linux builds retain an identifiable dynamic C++ personality after stripping. The stripped bare-metal build retains its address. Each test reopens the IDB and repeats the checks. [C++ fixture](../tests/fixtures/arm_exceptions.cpp) · [Test assertions](../tests/test_arm_unwind_gui.py) · [Arm toolchain release](https://github.com/arm/arm-toolchain/releases/tag/release-22.1.0-ATfE)
+
+Three additional fixtures use hand-written compact exception records for personalities PR0, PR1 and PR2. The GNU ARM unwinder executes the typed reference catch, catch-all, cleanup and exception-specification paths under QEMU. The propagation barrier is inspected in IDA and exercised on its normal-return path. The tests also check scope pagination and rejection of a reserved descriptor kind. These fixtures establish coverage of the documented encoding independently of a compiler's decision to emit it. [Assembly records](../tests/fixtures/arm_compact.S) · [Runtime witness](../tests/fixtures/arm_compact_witness.cpp) · [Arm EHABI specification](https://github.com/ARM-software/abi-aa/blob/main/ehabi32/ehabi32.rst)
 
 ## Original vendor binaries
 
@@ -64,11 +73,13 @@ Set `IDA_GUI` to the IDA executable with this plugin installed. Set `MSVC_X86_BI
 | Cfront | `CPP_WSL_CFRONT` for the x86-64 translator, `CPP_WSL_CFRONT32` for its i386 profile, and `CPP_WSL_CFRONT32_CC` for the target C backend. Each receives C++ preprocessor output and emits C with `+a1`. |
 | Intel | `CPP_WSL_ICPC`, `CPP_WSL_INTEL_LIBIRC`, `CPP_WSL_ICPX`. |
 | Linux AArch64 and IBM PowerPC64LE | `CPP_WSL_ARM64_CXX`, `CPP_WSL_QEMU_ARM64`, `CPP_WSL_ARM64_SYSROOT`, `CPP_WSL_XLC`, `CPP_WSL_QEMU_PPC64`, `CPP_WSL_PPC64_SYSROOT`. For XL, the compiler driver uses the native XL frontend, `-qrtti`, `-qnoinline` and the target XL runtime. |
+| Linux AArch32 | `CPP_WSL_ARM32_GXX`, `CPP_WSL_ARM32_CLANG`, `CPP_WSL_ARM32_SYSROOT`, `CPP_WSL_QEMU_ARM32`. The GCC driver also builds the compact assembly fixtures. |
+| Bare-metal Armv6-M | `CPP_WSL_ATFE` points to the Arm toolchain root with its bundled linker scripts. `CPP_WSL_QEMU_SYSTEM_ARM` selects a full-system emulator with the micro:bit machine. |
 | Embedded PowerPC | `CPP_MWCCEPPC`, `CPP_WSL_QEMU_PPC`, WSL Clang for the assembly harness, and `CPP_LLVM_BIN` for LLD and the symbol tools. |
 
 ```sh
 python -m pytest -q -rs
-python -m pytest -q -rs tests/test_cpp_artifacts_gui.py tests/test_legacy_cpp_gui.py tests/test_metrowerks_gui.py
+python -m pytest -q -rs tests/test_cpp_artifacts_gui.py tests/test_legacy_cpp_gui.py tests/test_metrowerks_gui.py tests/test_arm_unwind_gui.py
 python -m pytest -q -rs tests/test_decomp_scan_gui.py
 ```
 
@@ -76,4 +87,4 @@ Compiler-independent server, cancellation, Unicode, schema, pagination and resou
 
 ## Coverage limits
 
-Oracle Developer Studio 12.6 required an authenticated download and no local distribution was available. Sun/Oracle Studio, Metrowerks for vintage Mac and consoles, IBM VisualAge for OS/2, IBM XL for AIX, HP aCC and SGI MIPSpro have no verified row here. OS/2 and Mach-O results are static. A tested compiler family, ABI or processor does not independently verify another product, optimization setting, platform, or stripped variant.
+Oracle Developer Studio 12.6 required an authenticated download and no local distribution was available. Sun/Oracle Studio, Metrowerks for vintage Mac and consoles, IBM VisualAge for OS/2, IBM XL for AIX, HP aCC, SGI MIPSpro and proprietary Arm Compiler 5/6 have no verified row here. OS/2 and Mach-O results are static. A tested compiler family, ABI or processor does not independently verify another product, optimization setting, platform, or stripped variant.
