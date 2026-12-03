@@ -90,20 +90,38 @@ def function(ea):
     return dict(evidence="coroutine_symbols", kind="coroutine_" + role, **linked)
 
 
-def frame(ea):
+def instruction_candidate(ea):
+    if supported():
+        from .cpp_coroutine_x64 import candidate
+
+        return candidate(ea)
+
+
+def frame(ea, include_candidates=False):
     if ea % 8 or not supported():
         return None
     destroy = read_pointer(ea + 8, 8)
     if not destroy:
         return None
     name = ida_name.get_ea_name(destroy)
-    if not name.endswith(".destroy"):
+    if not include_candidates and not name.endswith(".destroy"):
         return None
-    linked = group(name)
-    if not linked or not all(ida_bytes.is_loaded(ea + i) for i in range(16)):
+    if not all(ida_bytes.is_loaded(ea + i) for i in range(16)):
         return None
     resume = read_pointer(ea, 8)
-    if resume not in (0, int(linked["resume"], 16)):
+    linked = group(name) if name.endswith(".destroy") else None
+    if not linked and include_candidates:
+        from .cpp_coroutine_x64 import candidate
+
+        linked = candidate(destroy, role="destroy", resume=resume)
+        if linked:
+            linked.update(
+                kind="coroutine_frame_candidate",
+                done_if_suspended=not resume,
+                stored_resume=hex(resume) if resume else None,
+            )
+            return linked
+    if not linked or resume not in (0, int(linked["resume"], 16)):
         return None
     return dict(
         evidence="coroutine_frame_header",

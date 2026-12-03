@@ -8,11 +8,13 @@ from test_cpp_artifacts_gui import run
 from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
 
 
-@pytest.mark.skipif(not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI")
-@pytest.mark.parametrize(
-    "compiler", ["CPP_WSL_CLANG22", "CPP_WSL_GCC15", "CPP_WSL_GCC16"]
+pytestmark = pytest.mark.skipif(
+    not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
 )
-def test_coroutine_entries(compiler, tmp_path, monkeypatch):
+COMPILERS = ["CPP_WSL_CLANG22", "CPP_WSL_CLANG23", "CPP_WSL_GCC15", "CPP_WSL_GCC16"]
+
+
+def build(compiler, tmp_path, pie=False):
     if not os.environ.get(compiler):
         pytest.skip("set " + compiler)
     wsl = ["wsl", "-d", os.environ.get("CPP_WSL_DISTRO", "Ubuntu"), "--exec"]
@@ -25,8 +27,7 @@ def test_coroutine_entries(compiler, tmp_path, monkeypatch):
             os.environ[compiler],
             "-std=c++20",
             "-O2",
-            "-fno-pie",
-            "-no-pie",
+            *(["-fPIE", "-pie"] if pie else ["-fno-pie", "-no-pie"]),
             src,
             "-o",
             "fixture",
@@ -38,15 +39,22 @@ def test_coroutine_entries(compiler, tmp_path, monkeypatch):
         tag: [0 if s == "(nil)" else int(s, 16) for s in slots]
         for tag, *slots in (line.split() for line in output.splitlines())
     }
+    symbols = {
+        words[-1]: int(words[0], 16)
+        for line in run([*wsl, "nm", "fixture"], tmp_path).splitlines()
+        if len(words := line.split()) == 3
+    }
+    return wsl, states, symbols
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+def test_coroutine_entries(compiler, tmp_path, monkeypatch):
+    _, states, symbols = build(compiler, tmp_path)
     resume, destroy = states["suspended"]
     assert (
         resume and destroy and resume != destroy and states["completed"] == [0, destroy]
     )
-    (ramp,) = [
-        int(words[0], 16)
-        for line in run([*wsl, "nm", "fixture"], tmp_path).splitlines()
-        if len(words := line.split()) == 3 and words[-1] == "_Z8sequencei"
-    ]
+    ramp = symbols["_Z8sequencei"]
     entries = dict(ramp=hex(ramp), resume=hex(resume), destroy=hex(destroy))
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     saved = tmp_path / "coroutine.i64"
@@ -123,3 +131,97 @@ def test_coroutine_entries(compiler, tmp_path, monkeypatch):
         assert not client.call("cpp_evidence", addr=hex(destroy), scope="symbols")[
             "recognized"
         ]
+
+
+@pytest.mark.parametrize("compiler", COMPILERS)
+@pytest.mark.parametrize("pie", [False, True], ids=["exec", "pie"])
+def test_stripped_coroutine(compiler, pie, tmp_path, monkeypatch):
+    wsl, states, symbols = build(compiler, tmp_path, pie)
+    bias = states["factory"][0] - symbols["_Z8sequencei"]
+    assert bool(bias) == pie
+    states = {
+        name: [ea - bias if ea else 0 for ea in values]
+        for name, values in states.items()
+    }
+    run([*wsl, "strip", "--strip-all", "-o", "stripped", "fixture"], tmp_path)
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    snapshot = 0x30000000
+    saved = tmp_path / "stripped.i64"
+    resume, destroy = states["suspended"]
+    assert states["completed"] == [0, destroy]
+    other_resume, other_destroy = states["other"]
+    pairs = [
+        states["suspended"],
+        states["completed"],
+        states["other"],
+        states["callbacks"],
+        [other_resume, destroy],
+        [destroy, resume],
+    ]
+    blob = b"".join(v.to_bytes(8, "little") for pair in pairs for v in pair)
+
+    def verify(client):
+        def query(ea, scope):
+            return client.call(
+                "cpp_evidence", addr=hex(ea), scope=scope, include_candidates=True
+            )
+
+        groups = [
+            (symbols["_Z8sequencei"], resume, destroy),
+            (symbols["_ZN4jobs6Worker3runEi"], other_resume, other_destroy),
+        ]
+        for ramp, step, release in groups:
+            expected = dict(ramp=hex(ramp), resume=hex(step), destroy=hex(release))
+            for role, ea in (("ramp", ramp), ("resume", step), ("destroy", release)):
+                row = query(ea, "function")
+                assert row.get("role") == "coroutine_" + role + "_candidate", (
+                    hex(ea),
+                    row,
+                )
+                assert expected.items() <= row["coroutine"].items()
+                assert row["coroutine"]["evidence"] == "coroutine_instructions"
+        assert (
+            not client.call("cpp_evidence", addr=hex(snapshot))
+            .get("kind", "")
+            .startswith("coroutine")
+        )
+        for idx, (step, release) in enumerate(pairs[:3]):
+            row = query(snapshot + idx * 16, "auto")
+            assert row.get("kind") == "coroutine_frame_candidate", row
+            assert row["done_if_suspended"] == (step == 0)
+            assert row["stored_resume"] == (hex(step) if step else None)
+            assert row["destroy"] == hex(release)
+            expected = groups[int(idx == 2)]
+            assert row["ramp"] == hex(expected[0]) and row["resume"] == hex(expected[1])
+        for idx in (3, 4, 5, 6):
+            assert (
+                query(snapshot + idx * 16, "auto").get("kind")
+                != "coroutine_frame_candidate"
+            )
+        for ea in [symbols["_Z16ordinary_factoryv"], *states["callbacks"]]:
+            assert not (query(ea, "function").get("role") or "").startswith("coroutine")
+        return int(query(resume, "function")["coroutine"]["completion_store"], 16)
+
+    with live_session(tmp_path / "stripped", load_exports=False) as client:
+        client.python(
+            f"import ida_bytes,ida_segment\nassert ida_segment.add_segm(0,{snapshot},{snapshot + 4096},'snapshots','DATA')\nida_bytes.put_bytes({snapshot},{blob!r})\nida_bytes.put_bytes({snapshot + 104},{destroy.to_bytes(8, 'little')!r})"
+        )
+        verify(client)
+        save_and_verify(client, saved)
+    with live_session(saved, load_exports=False) as client:
+        store = verify(client)
+        # Change the immediate in the completion store from zero to one.
+        client.python(
+            f"import ida_bytes,idautils\ni=idautils.DecodeInstruction({store})\nassert i.ops[1].offb and i.ops[1].value == 0\nida_bytes.patch_byte({store}+i.ops[1].offb,1)"
+        )
+        for ea, scope in (
+            (snapshot, "auto"),
+            (snapshot + 16, "auto"),
+            (resume, "function"),
+        ):
+            row = client.call(
+                "cpp_evidence", addr=hex(ea), scope=scope, include_candidates=True
+            )
+            assert not (row.get("kind") or row.get("role") or "").startswith(
+                "coroutine"
+            )

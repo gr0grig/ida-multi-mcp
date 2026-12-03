@@ -114,6 +114,11 @@ CASES = (
     "clang22-x64-elf-no-rtti",
     "clang22-x64-elf-relative-backward",
     "clang22-x64-elf-relative-pie-stripped",
+    "clang23-x64-elf",
+    "clang23-x64-elf-pie-stripped",
+    "clang23-x64-elf-no-rtti",
+    "clang23-x64-elf-relative-backward",
+    "clang23-x64-elf-relative-pie-stripped",
     "clang19-x64-elf",
     "clang19-x64-elf-relative-backward",
     "clang19-x64-elf-relative-pie-stripped",
@@ -261,9 +266,11 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
     lld = []
     arm64 = case.startswith("arm64-elf")
     if relative_flags and not arm64:
-        setting = {"clang19": "CPP_WSL_LLD19", "clang22": "CPP_WSL_LLD22"}.get(
-            case.split("-", 1)[0], "CPP_WSL_LLD"
-        )
+        setting = {
+            "clang19": "CPP_WSL_LLD19",
+            "clang22": "CPP_WSL_LLD22",
+            "clang23": "CPP_WSL_LLD23",
+        }.get(case.split("-", 1)[0], "CPP_WSL_LLD")
         if not os.environ.get(setting):
             pytest.skip("set " + setting + " to the LLVM linker path")
         lld = ["--ld-path=" + os.environ[setting]]
@@ -412,7 +419,7 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
         src_path = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
         compiler = "clang++" if case.startswith("clang") else "g++"
         family = case.split("-", 1)[0]
-        if family in ("clang35", "clang19", "clang22", "gcc15", "gcc16"):
+        if family in ("clang35", "clang19", "clang22", "clang23", "gcc15", "gcc16"):
             setting = "CPP_WSL_" + family.upper()
             compiler = os.environ.get(setting)
             if not compiler:
@@ -462,7 +469,9 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
         )
         linker = (
             compiler
-            if cross or relative_flags or family in ("gcc15", "gcc16", "clang22")
+            if cross
+            or relative_flags
+            or family in ("gcc15", "gcc16", "clang22", "clang23")
             else "g++"
         )
         intel_lib = (

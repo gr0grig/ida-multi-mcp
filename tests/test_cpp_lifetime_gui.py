@@ -24,7 +24,7 @@ def compile_elf(compiler, stripped, tmp_path, source):
     )
     if open64:
         settings.append(open64)
-    if compiler in ("clang35", "clang22", "gcc15", "gcc16"):
+    if compiler in ("clang35", "clang22", "clang23", "gcc15", "gcc16"):
         settings.append("CPP_WSL_" + compiler.upper())
     if stripped:
         settings.append("CPP_LLVM_BIN")
@@ -60,7 +60,7 @@ def compile_elf(compiler, stripped, tmp_path, source):
         driver_path = "clang++" if compiler == "clang" else "g++"
         if arm:
             driver_path = os.environ[driver]
-        elif compiler in ("clang22", "gcc15", "gcc16"):
+        elif compiler in ("clang22", "clang23", "gcc15", "gcc16"):
             driver_path = os.environ["CPP_WSL_" + compiler.upper()]
         run(
             [
@@ -110,6 +110,7 @@ def compile_elf(compiler, stripped, tmp_path, source):
         "gcc15",
         "gcc16",
         "clang22",
+        "clang23",
         "clang35",
         "open64",
         "open64-424",
@@ -228,6 +229,7 @@ ida_bytes.patch_byte(load + 2, 0xc6)  # Write RSI instead of the first argument 
         "gcc16",
         "clang",
         "clang22",
+        "clang23",
         "clang35",
         "open64",
         "open64-424",

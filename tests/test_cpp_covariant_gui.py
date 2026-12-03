@@ -87,6 +87,8 @@ def check_tables(client, case, native, width):
         "gcc16-x64-elf",
         "clang22-x64-elf",
         "clang22-x64-elf-relative",
+        "clang23-x64-elf",
+        "clang23-x64-elf-relative",
         "clang-x64-elf-relative",
         "arm64-elf",
         "gcc-ppc32-elf",

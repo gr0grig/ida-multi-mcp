@@ -37,7 +37,30 @@ Task Worker::run(int seed) {
 }
 }
 
+struct Callbacks {
+    void (*step)(Callbacks *);
+    void (*release)(Callbacks *);
+    int state;
+};
+
+__attribute__((noinline)) void ordinary_step(Callbacks *obj) {
+    if (obj->state) obj->release = nullptr;
+    else obj->state = 1;
+}
+
+__attribute__((noinline)) void ordinary_release(Callbacks *obj) { delete obj; }
+
+__attribute__((noinline)) Callbacks *ordinary_factory() {
+    return new Callbacks{ordinary_step, ordinary_release, 0};
+}
+
 int main() {
+    std::printf("factory %p\n", reinterpret_cast<void *>(&sequence));
+    auto *callbacks = ordinary_factory();
+    std::printf("callbacks %p %p\n", reinterpret_cast<void *>(callbacks->step),
+                reinterpret_cast<void *>(callbacks->release));
+    callbacks->step(callbacks);
+    callbacks->release(callbacks);
     auto task = sequence(41);
     void *slots[2]{};
     auto frame = task.handle.address();
