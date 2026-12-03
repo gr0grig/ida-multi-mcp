@@ -927,11 +927,11 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records and Itanium RTTI on MIPS32 and big-endian PowerPC32 ELF. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. ARM method slots expose the stored pointer and canonical code address. Function observations resolve static destructor registrations to the callback, object and DSO when their addresses are known. DOS small-model near tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records and Itanium RTTI on MIPS32 and big-endian PowerPC32 ELF. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. ARM method slots expose the stored pointer and canonical code address. Function observations resolve static destructor registrations to the callback, object and DSO when their addresses are known. DOS near and relocated far method tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
-        from .cpp_dos import near_tables, table_detail
+        from .cpp_dos import table_stores, table_detail
 
         if (
             scope not in ("auto", "tables", "symbols", "function")
@@ -960,7 +960,7 @@ def cpp_evidence(
                 count,
                 limit,
             )
-        stores, code = near_tables() if include_candidates else ({}, None)
+        stores, code = table_stores() if include_candidates else ({}, {})
         if addr:
             ea = parse_address(addr)
             entry = table_detail(ea, stores, code, offset, limit)
@@ -970,7 +970,7 @@ def cpp_evidence(
                 else dict(
                     recognized=False,
                     address=hex(ea),
-                    reason="No supported near table candidate. Use include_candidates for RTTI-free tables.",
+                    reason="No supported DOS table candidate. Use include_candidates for RTTI-free tables.",
                 )
             )
         cursor = parse_address(start) if start else 0
@@ -982,10 +982,9 @@ def cpp_evidence(
             if len(tables) == limit or scanned == count:
                 return dict(tables=tables, scanned=scanned, next_start=hex(ea))
             scanned += 1
-            if table_detail(ea, stores, code, 0, 2):
-                tables.append(
-                    dict(address=hex(ea), evidence="near_function_table_candidate")
-                )
+            detail = table_detail(ea, stores, code, 0, 2)
+            if detail:
+                tables.append(dict(address=hex(ea), evidence=detail["evidence"]))
         return dict(
             tables=tables,
             scanned=scanned,

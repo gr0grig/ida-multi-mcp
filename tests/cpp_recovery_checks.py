@@ -11,25 +11,40 @@ def check_recovery(c, *, reopen=False):
     values = ast.literal_eval(
         c.python(f"""import ida_bytes, ida_segment, idautils, ida_ida
 layout=list(ida_bytes.get_bytes({index + 16},16))
-width=layout[0]
+width,fn_width=layout[:2]
 order='big' if ida_ida.inf_is_be() else 'little'
-pointers=[int.from_bytes(ida_bytes.get_bytes({index + 32}+i*width,width),order) for i in range(7)]
+dos=ida_ida.inf_is_16bit()
+pos={index + 32}
+pointers=[]
+for i,size in enumerate([width,fn_width,fn_width]+[width]*4):
+    value=int.from_bytes(ida_bytes.get_bytes(pos,size),order)
+    pos+=size
+    if dos:
+        if size==4:
+            value=(ida_segment.sel2para(value>>16)<<4)+(value&0xffff)
+        else:
+            seg=ida_segment.getseg({index})
+            if i in (1,2):
+                code=[ida_segment.getseg(ea) for ea in idautils.Segments() if ida_segment.getseg(ea).type==ida_segment.SEG_CODE]
+                assert len(code)==1
+                seg=code[0]
+            value+=ida_segment.get_segm_base(seg)
+    pointers.append(value)
 layout[5:9]=[v-pointers[0] for v in pointers[3:]]
 pointers=pointers[:3]
 if width==4 and ida_ida.inf_get_procname().lower()=="arm":
     pointers[1:]=[address & ~1 for address in pointers[1:]]
-if width==2:
-    dat=ida_segment.get_segm_base(ida_segment.getseg({index}))
-    cs=[ida_segment.get_segm_base(ida_segment.getseg(i)) for i in idautils.Segments() if ida_segment.getseg(i).type==ida_segment.SEG_CODE]
-    assert len(cs)==1
-    pointers=[pointers[0]+dat,pointers[1]+cs[0],pointers[2]+cs[0]]
-print([layout,pointers,order])""")
+print([layout,pointers,order,dos])""")
     )
-    layout, (packet, reader, target), order = values
+    layout, (packet, reader, target), order, dos = values
     width, fn_width, bits_size, inner_size, packet_size, bits, inner, cb, tail = layout[
         :9
     ]
-    assert width == fn_width and bits_size in (2, 4) and inner_size == 4, layout
+    assert (dos or width == fn_width) and bits_size in (2, 4) and inner_size == 4, (
+        layout
+    )
+    data_dist = ("__near " if width == 2 else "__far ") if dos else ""
+    code_dist = ("__near " if fn_width == 2 else "__far ") if dos else ""
     # Preserve the compiler's independently recorded padding, including the tail padding.
     fields = []
     prev = 0
@@ -37,7 +52,7 @@ print([layout,pointers,order])""")
         (0, 1, "unsigned char version"),
         (bits, bits_size, "McpBits flags"),
         (inner, 4, "McpInner inner"),
-        (cb, width, "McpCallback callback"),
+        (cb, fn_width, "McpCallback callback"),
         (tail, 2, "short tail"),
     ]:
         assert start >= prev, (decl, layout)
@@ -53,9 +68,7 @@ print([layout,pointers,order])""")
             f"struct McpBits {{ unsigned {bit_unit} kind:3; signed {bit_unit} delta:5; unsigned {bit_unit} count:8; }};",
             "union McpCell { unsigned short word; unsigned char bytes[2]; };",
             "struct McpInner { McpCell lane[2]; };",
-            "typedef int (__cdecl "
-            + ("__near " if width == 2 else "")
-            + "*McpCallback)(const McpInner *record, unsigned which);",
+            f"typedef int (__cdecl {code_dist}*McpCallback)(const McpInner {data_dist}*record, unsigned which);",
             "struct __attribute__((packed)) McpPacket { " + "; ".join(fields) + "; };",
         )
         # Small-model near calls can be invisible to autoanalysis. The native witness
@@ -82,16 +95,16 @@ for ea in sorted({[reader, target]}):
                 dict(
                     kind="function",
                     addr=hex(reader),
-                    signature="int __cdecl corpus_read(const McpPacket *packet, unsigned which)",
+                    signature=f"int __cdecl {code_dist}corpus_read(const McpPacket {data_dist}*packet, unsigned which)",
                 ),
                 dict(
                     kind="function",
                     addr=hex(target),
-                    signature="int __cdecl corpus_target(const McpInner *record, unsigned which)",
+                    signature=f"int __cdecl {code_dist}corpus_target(const McpInner {data_dist}*record, unsigned which)",
                 ),
             ],
         )
-        if width > 2:
+        if not dos:
 
             def change_callback(ty):
                 previous = c.python("""import ida_typeinf as t
@@ -171,14 +184,14 @@ assert packet.get_size()=={packet_size}
 member=t.udm_t()
 member.name='callback'
 assert packet.find_udm(member,t.STRMEM_NAME)>=0
-assert member.type.is_funcptr() and member.type.get_size()=={width}
+assert member.type.is_funcptr() and member.type.get_size()=={fn_width}
 for fn in [member.type.get_pointed_object(),at({reader}),at({target})]:
     args=t.func_type_data_t()
     assert fn.get_func_details(args) and len(args)==2
-    assert args[0].type.is_ptr() and args[1].type.is_unsigned()
+    assert args[0].type.is_ptr() and args[0].type.get_size()=={width} and args[1].type.is_unsigned()
     assert args.rettype.is_signed()
 """)
-    if width > 2:
+    if not dos:
         # Run every scanner rule against the repaired functions on this actual ISA.
         scan = c.call(
             "decomp_scan",

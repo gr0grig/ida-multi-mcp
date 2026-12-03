@@ -26,17 +26,17 @@ static int dispatch(Animal *p) { return p->first() + p->second(); }
 int main(int argc, char **) {
   if (!corpus_check())
     return 83;
+  Animal animal;
   Bird bird;
-  if (dispatch(&bird) != 23 || handlers[argc & 1]() < 1)
+  if (dispatch(&animal) != 15 || dispatch(&bird) != 23 || handlers[argc & 1]() < 1)
     return 1;
-  Proc *slots = *(Proc **)&bird;
-  printf("widths %u %u\n", sizeof(slots), sizeof(Proc));
+  // Turbo stores a near vfptr under each of the four standard memory models.
+  // Read that word relative to DS, even when an ordinary data pointer is far.
+  Proc far *slots = (Proc far *)MK_FP(_DS, *(unsigned *)&bird);
+  printf("widths %u %u\n", sizeof(void *), sizeof(Proc));
   printf("table %lu\n", image_offset((void far *)slots));
   printf("handlers %lu\n", image_offset((void far *)handlers));
-  // Turbo small-model C++ can emit far virtual method entries even with near C
-  // functions.
-  for (unsigned i = 0; i < 8; ++i)
-    printf("%02x ", ((unsigned char *)slots)[i]);
-  printf("\n");
+  printf("first %lu\n", image_offset((void far *)slots[0]));
+  printf("second %lu\n", image_offset((void far *)slots[1]));
   return 0;
 }

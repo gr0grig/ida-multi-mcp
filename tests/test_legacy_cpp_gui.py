@@ -433,7 +433,12 @@ def test_gnu_295_thunk_vtables(tmp_path, monkeypatch):
         assert c.call("cpp_evidence", addr=hex(ea))["evidence"] == "gnu2_rtti"
 
 
-def test_turbo_cpp_101_near_vtables(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "model,data_width,code_width",
+    [("s", 2, 2), ("m", 2, 4), ("c", 4, 2), ("l", 4, 4)],
+    ids=["small", "medium", "compact", "large"],
+)
+def test_turbo_cpp_101_vtables(model, data_width, code_width, tmp_path, monkeypatch):
     root = compiler_root("CPP_TURBO101")
     box = compiler_root("CPP_DOSBOX")
     shutil.copyfile(FIXTURES / "turbo_vtables.cpp", tmp_path / "fixture.cpp")
@@ -443,7 +448,7 @@ def test_turbo_cpp_101_near_vtables(tmp_path, monkeypatch):
         f'mount c "{tmp_path}"',
         "c:",
         r"path t:\bin",
-        r"tcc -ms -M -It:\include -Lt:\lib fixture.cpp > build.txt",
+        rf"tcc -m{model} -M -It:\include -Lt:\lib fixture.cpp > build.txt",
         "fixture.exe > oracle.txt",
         "exit",
     ]
@@ -456,14 +461,31 @@ def test_turbo_cpp_101_near_vtables(tmp_path, monkeypatch):
     binary = tmp_path / "fixture.exe"
     assert binary.exists(), (tmp_path / "build.txt").read_text()
     out = (tmp_path / "oracle.txt").read_text().splitlines()
-    assert out[0] == "widths 2 2"
+    assert out[0] == f"widths {data_width} {code_width}"
+    encoding = "far16:16" if code_width == 4 else "near16"
+    evidence = (
+        "far_function_table_candidate"
+        if code_width == 4
+        else "near_function_table_candidate"
+    )
     table, handlers = [int(line.split()[1]) for line in out[1:3]]
     hdr = int.from_bytes(binary.read_bytes()[8:10], "little") * 16
     sym = (tmp_path / "fixture.map").read_text()
+
+    def symbol_offset(name):
+        match = re.search(
+            r"^\s*([0-9A-Fa-f]+):([0-9A-Fa-f]+)\s+" + re.escape(name) + r"\s*$",
+            sym,
+            re.M,
+        )
+        assert match, name
+        return 16 * int(match[1], 16) + int(match[2], 16)
+
     methods = [
-        int(re.search(r"0000:([0-9A-Fa-f]+)\s+Bird::" + m + r"\(\)", sym).group(1), 16)
-        for m in ("first", "second")
+        symbol_offset("Bird::" + method + "()") for method in ("first", "second")
     ]
+    assert table == symbol_offset("Bird::")
+    assert methods == [int(line.split()[1]) for line in out[3:5]]
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     with gui(binary, load_exports=False) as c:
         addresses = ast.literal_eval(
@@ -474,12 +496,14 @@ def test_turbo_cpp_101_near_vtables(tmp_path, monkeypatch):
         ea = hex(addresses[0])
         assert not c.call("cpp_evidence", addr=ea)["recognized"]
         row = c.call("cpp_evidence", addr=ea, include_candidates=True)
-        assert (
-            row["evidence"] == "near_function_table_candidate"
-            and row["slot_encoding"] == "near16"
-        ), row
+        assert row["evidence"] == evidence and row["slot_encoding"] == encoding, row
         assert [int(r["target"], 16) for r in row["slots"]] == addresses[2:], row
         assert row["code_references"] and not row["bases"]
+        if code_width == 4:
+            for slot in row["slots"]:
+                assert (int(slot["selector"], 16) << 4) + int(
+                    slot["segment_offset"], 16
+                ) == int(slot["target"], 16)
         assert not c.call(
             "cpp_evidence", addr=hex(addresses[1]), include_candidates=True
         )["recognized"]
@@ -499,8 +523,14 @@ def test_turbo_cpp_101_near_vtables(tmp_path, monkeypatch):
         check_recovery(c, reopen=True)
         assert (
             c.call("cpp_evidence", addr=ea, include_candidates=True)["slot_encoding"]
-            == "near16"
+            == encoding
         )
+        if code_width == 4:
+            # Keep the raw segment word intact and remove only its MZ relocation.
+            c.python(f"import ida_fixup\nida_fixup.del_fixup({ea}+6)")
+            assert not c.call("cpp_evidence", addr=ea, include_candidates=True)[
+                "recognized"
+            ]
 
 
 @pytest.mark.parametrize("width", [4, 8], ids=["i386", "x86_64"])
