@@ -6,7 +6,7 @@ import re
 import pytest
 
 from test_cpp_artifacts_gui import compile_fixture
-from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
 
 
 def link_symbols(folder):
@@ -35,8 +35,8 @@ def link_symbols(folder):
     ],
 )
 def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
-    if not os.environ.get("IDA_GUI"):
-        pytest.skip("set IDA_GUI")
+    if not LIVE_IDA:
+        pytest.skip("set IDA_HEADLESS=1 or IDA_GUI")
     binary, native = compile_fixture(
         case,
         tmp_path,
@@ -149,10 +149,10 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
             assert pieces == body[key]
         return body
 
-    with gui(binary, load_exports=False) as client:
+    with live_session(binary, load_exports=False) as client:
         verify(client)
         save_and_verify(client, saved)
-    with gui(saved, load_exports=False) as client:
+    with live_session(saved, load_exports=False) as client:
         row = verify(client)
         if model == "msvc_fh4":
             address = int(row["address"], 16)
@@ -207,8 +207,8 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
     ],
 )
 def test_windows_throw_info(case, tmp_path, monkeypatch):
-    if not os.environ.get("IDA_GUI"):
-        pytest.skip("set IDA_GUI")
+    if not LIVE_IDA:
+        pytest.skip("set IDA_HEADLESS=1 or IDA_GUI")
     binary, native = compile_fixture(
         case,
         tmp_path,
@@ -275,10 +275,10 @@ def test_windows_throw_info(case, tmp_path, monkeypatch):
         )["recognized"]
         return row
 
-    with gui(binary, load_exports=False) as client:
+    with live_session(binary, load_exports=False) as client:
         verify(client)
         save_and_verify(client, saved)
-    with gui(saved, load_exports=False) as client:
+    with live_session(saved, load_exports=False) as client:
         row = verify(client)
         client.python(
             f"import ida_bytes\nida_bytes.patch_dword({row['catchable_array']}, 0x10000)"
@@ -304,8 +304,8 @@ def test_windows_throw_info(case, tmp_path, monkeypatch):
     ],
 )
 def test_windows_x86_frame_info(case, version, buffer, tmp_path, monkeypatch):
-    if not os.environ.get("IDA_GUI"):
-        pytest.skip("set IDA_GUI")
+    if not LIVE_IDA:
+        pytest.skip("set IDA_HEADLESS=1 or IDA_GUI")
     flags = ("/GX" if case.startswith(("vc6-", "vc2003-")) else "/EHsc",)
     if buffer:
         flags += ("/GS", "/DTEST_FRAME_BUFFER")
@@ -400,10 +400,10 @@ def test_windows_x86_frame_info(case, version, buffer, tmp_path, monkeypatch):
         assert details["handlers"] + second["handlers"] == hs
         return catch
 
-    with gui(binary, load_exports=False) as client:
+    with live_session(binary, load_exports=False) as client:
         verify(client)
         save_and_verify(client, saved)
-    with gui(saved, load_exports=False) as client:
+    with live_session(saved, load_exports=False) as client:
         row = verify(client)
         if case == "msvc-x86":
             store = row["registration_store"]

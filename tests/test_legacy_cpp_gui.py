@@ -11,10 +11,10 @@ import pytest
 
 from test_cpp_artifacts_gui import run
 from cpp_recovery_checks import check_recovery
-from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
 
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("IDA_GUI"), reason="requires IDA_GUI"
+    not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
 )
 
 
@@ -124,7 +124,7 @@ def test_watcom_rtti(version, target, tmp_path, monkeypatch):
     if target != "os2":
         assert "object" in native and "$Gadget$" in oracle, oracle
     saved = tmp_path / "restored.i64"
-    with gui(binary, load_exports=False) as c:
+    with live_session(binary, load_exports=False) as c:
         segments = ast.literal_eval(
             c.python(
                 "import ida_segment,idautils\nprint({ida_segment.getseg(ea).sel:ea for ea in idautils.Segments()})"
@@ -183,7 +183,7 @@ def test_watcom_rtti(version, target, tmp_path, monkeypatch):
             ] == native["offsets"]
         check_recovery(c)
         save_and_verify(c, saved)
-    with gui(saved, load_exports=False) as c:
+    with live_session(saved, load_exports=False) as c:
         check_recovery(c, reopen=True)
         assert (
             c.call("cpp_evidence", addr=first["address"])["class_name"]
@@ -204,7 +204,7 @@ def test_watcom_rtti_disabled(tmp_path, monkeypatch):
             if line.startswith("primary ")
         )
     )
-    with gui(binary, load_exports=False) as c:
+    with live_session(binary, load_exports=False) as c:
         assert not c.call("cpp_evidence", addr=hex(addr))["recognized"]
 
 
@@ -249,7 +249,7 @@ def test_classic_win32(family, tmp_path, monkeypatch):
         if (r := line.split()) and r[0] != "types"
     }
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
-    with gui(binary, load_exports=False) as c:
+    with live_session(binary, load_exports=False) as c:
         for label, name in [
             ("primary", "Gadget"),
             ("secondary", "Gadget"),
@@ -300,7 +300,7 @@ def test_classic_win32(family, tmp_path, monkeypatch):
         saved = tmp_path / "restored.i64"
         check_recovery(c)
         save_and_verify(c, saved)
-    with gui(saved, load_exports=False) as c:
+    with live_session(saved, load_exports=False) as c:
         check_recovery(c, reopen=True)
         assert c.call("cpp_evidence", addr=hex(ea))["class_name"] == "sample::Diamond"
         pos = int(row["primary_table"], 16) - 12 if family == "bcc55" else ea - 4
@@ -465,7 +465,7 @@ def check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch):
         if (r := line.split())
     }
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
-    with gui(binary, load_exports=False) as c:
+    with live_session(binary, load_exports=False) as c:
         for label, name in [
             ("primary", "Gadget"),
             ("secondary", "Gadget"),
@@ -539,7 +539,7 @@ def check_gnu2_vtables(binary, oracle, layout, tmp_path, monkeypatch):
         ]["address"] == hex(ea)
         check_recovery(c)
         save_and_verify(c, tmp_path / "reopened.i64")
-    with gui(tmp_path / "reopened.i64", load_exports=False) as c:
+    with live_session(tmp_path / "reopened.i64", load_exports=False) as c:
         check_recovery(c, reopen=True)
         assert c.call("cpp_evidence", addr=hex(ea))["evidence"] == "gnu2_rtti"
         if layout != "thunk":
@@ -604,7 +604,7 @@ def test_turbo_cpp_101_vtables(model, data_width, code_width, tmp_path, monkeypa
     assert table == symbol_offset("Bird::")
     assert methods == [int(line.split()[1]) for line in out[3:5]]
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
-    with gui(binary, load_exports=False) as c:
+    with live_session(binary, load_exports=False) as c:
         addresses = ast.literal_eval(
             c.python(
                 f"import ida_loader\nprint([ida_loader.get_fileregion_ea({hdr}+x) for x in {[table, handlers, *methods]}])"
@@ -636,7 +636,7 @@ def test_turbo_cpp_101_vtables(model, data_width, code_width, tmp_path, monkeypa
         )
         check_recovery(c)
         save_and_verify(c, tmp_path / "turbo.i64")
-    with gui(tmp_path / "turbo.i64", load_exports=False) as c:
+    with live_session(tmp_path / "turbo.i64", load_exports=False) as c:
         check_recovery(c, reopen=True)
         assert (
             c.call("cpp_evidence", addr=ea, include_candidates=True)["slot_encoding"]
@@ -739,11 +739,11 @@ def test_cfront_method_records(width, tmp_path, monkeypatch):
                 "tables"
             ][0]["address"] == hex(addr)
 
-    with gui(tmp_path / "fixture", load_exports=False) as c:
+    with live_session(tmp_path / "fixture", load_exports=False) as c:
         verify(c)
         check_recovery(c)
         save_and_verify(c, saved)
-    with gui(saved, load_exports=False) as c:
+    with live_session(saved, load_exports=False) as c:
         verify(c)
         check_recovery(c, reopen=True)
         addr = native[0][0]

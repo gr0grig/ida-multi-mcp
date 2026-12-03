@@ -7,15 +7,18 @@ import re
 import pytest
 
 from test_cpp_artifacts_gui import compile_atfe, run
-from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+
+pytestmark = pytest.mark.skipif(
+    not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
+)
 
 
 @pytest.mark.parametrize("stripped", [False, True])
 @pytest.mark.parametrize("compiler", ["gcc", "clang", "atfe"])
 def test_arm_cpp_unwind(compiler, stripped, tmp_path, monkeypatch):
-    for key in ("IDA_GUI", "CPP_WSL_DISTRO"):
-        if not os.environ.get(key):
-            pytest.skip("set " + key)
+    if not os.environ.get("CPP_WSL_DISTRO"):
+        pytest.skip("set CPP_WSL_DISTRO")
     wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
     src = FIXTURES / "arm_exceptions.cpp"
     if compiler == "atfe":
@@ -194,10 +197,10 @@ def test_arm_cpp_unwind(compiler, stripped, tmp_path, monkeypatch):
         transition = c.call("cpp_evidence", start="symbols:0xffffffff", count=1)
         assert transition["next_start"] == "unwind:0x0"
 
-    with gui(binary, load_exports=False) as c:
+    with live_session(binary, load_exports=False) as c:
         verify(c)
         save_and_verify(c, saved)
-    with gui(saved, load_exports=False) as c:
+    with live_session(saved, load_exports=False) as c:
         verify(c)
         fn = hex(nm["catch_case"] & ~1)
         row = c.call("cpp_evidence", scope="unwind", addr=fn)
@@ -214,7 +217,6 @@ def test_arm_cpp_unwind(compiler, stripped, tmp_path, monkeypatch):
 @pytest.mark.parametrize("personality", [0, 1, 2])
 def test_arm_standard_descriptors(personality, tmp_path, monkeypatch):
     for key in (
-        "IDA_GUI",
         "CPP_WSL_DISTRO",
         "CPP_WSL_ARM32_GXX",
         "CPP_WSL_QEMU_ARM32",
@@ -316,10 +318,10 @@ def test_arm_standard_descriptors(personality, tmp_path, monkeypatch):
         assert spec["allowed_types"][0]["type_descriptor"] == typed["type_descriptor"]
         assert query("compact_barrier")["scopes"][0]["kind"] == "propagation_barrier"
 
-    with gui(tmp_path / "fixture", load_exports=False) as c:
+    with live_session(tmp_path / "fixture", load_exports=False) as c:
         verify(c)
         save_and_verify(c, saved)
-    with gui(saved, load_exports=False) as c:
+    with live_session(saved, load_exports=False) as c:
         verify(c)
         addr = hex(nm["compact_catch"])
         original = c.call("cpp_evidence", scope="unwind", addr=addr)

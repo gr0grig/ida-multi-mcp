@@ -7,11 +7,11 @@ import subprocess
 import pytest
 
 from cpp_recovery_checks import check_recovery
-from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
 
 
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("IDA_GUI"), reason="requires IDA_GUI"
+    not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
 )
 ARM32 = {
     "atfe-thumb-elf": ("CPP_WSL_ATFE", "-mthumb"),
@@ -529,7 +529,7 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
     windows = "elf" not in case
     msabi = windows and not case.startswith("mingw")
     code_mask = ~1 if case in ARM32 else -1
-    with gui(binary, load_exports=False) as c:
+    with live_session(binary, load_exports=False) as c:
         image = (
             int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
             if windows or "pie" in case
@@ -646,7 +646,7 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
         )
         check_recovery(c)
         save_and_verify(c, saved)
-    with gui(saved, load_exports=False) as c:
+    with live_session(saved, load_exports=False) as c:
         check_recovery(c, reopen=True)
         after = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
         assert after["recognized"] and int(after["slots"][0]["target"], 16) == image + (
@@ -717,11 +717,11 @@ def test_macho_cpp_evidence(target, tmp_path, monkeypatch):
         vt = client.call("cpp_evidence", addr=hex(image + vtt), scope="symbols")
         assert vt["kind"] == "vtt" and len(vt["entries"]) > 1, vt
 
-    with gui(binary, load_exports=False) as c:
+    with live_session(binary, load_exports=False) as c:
         verify(c)
         check_recovery(c)
         save_and_verify(c, saved)
-    with gui(saved, load_exports=False) as c:
+    with live_session(saved, load_exports=False) as c:
         check_recovery(c, reopen=True)
         verify(c)
 
@@ -756,7 +756,7 @@ def test_historical_vc80_runtime(arch, tmp_path, monkeypatch):
         16,
     )
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
-    with gui(binary, load_exports=False) as c:
+    with live_session(binary, load_exports=False) as c:
         base = int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
         row = c.call("cpp_evidence", addr=hex(base + rva))
         assert (
@@ -773,7 +773,7 @@ def test_historical_vc80_runtime(arch, tmp_path, monkeypatch):
 def test_cpp_symbol_pages_and_invalid_links(case, tmp_path, monkeypatch):
     binary, native = compile_fixture(case, tmp_path)
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
-    with gui(binary, load_exports=False) as c:
+    with live_session(binary, load_exports=False) as c:
         image = (
             int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
             if case.startswith("msvc")
@@ -860,7 +860,7 @@ def test_historical_gnu_runtime(tmp_path, monkeypatch):
         if len(fields) == 3:
             names[fields[2].split("@")[0]] = int(fields[0], 16)
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
-    with gui(binary, load_exports=False) as c:
+    with live_session(binary, load_exports=False) as c:
         base = int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
         row = c.call("cpp_evidence", addr=hex(base + names["_ZTVSt8bad_cast"] + 16))
         assert (

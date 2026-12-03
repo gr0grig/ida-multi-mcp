@@ -10,13 +10,16 @@ import pytest
 
 from cpp_recovery_checks import check_recovery
 from test_cpp_artifacts_gui import run
-from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+
+pytestmark = pytest.mark.skipif(
+    not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
+)
 
 
 @pytest.mark.parametrize("stripped", [False, True])
 def test_metrowerks_eabi(tmp_path, monkeypatch, stripped):
     for key in (
-        "IDA_GUI",
         "CPP_MWCCEPPC",
         "CPP_LLVM_BIN",
         "CPP_WSL_DISTRO",
@@ -151,7 +154,7 @@ def test_metrowerks_eabi(tmp_path, monkeypatch, stripped):
             ][0]["address"] == hex(table)
         assert not c.call("cpp_evidence", addr=hex(symbols["handlers"]))["recognized"]
 
-    with gui(tmp_path / "fixture", load_exports=False) as c:
+    with live_session(tmp_path / "fixture", load_exports=False) as c:
         verify(c)
         if not stripped:
             td = hex(symbols["__RTTI__Q26sample6Gadget"])
@@ -161,7 +164,7 @@ def test_metrowerks_eabi(tmp_path, monkeypatch, stripped):
             )
         check_recovery(c)
         save_and_verify(c, saved)
-    with gui(saved, load_exports=False) as c:
+    with live_session(saved, load_exports=False) as c:
         verify(c)
         check_recovery(c, reopen=True)
         c.python(f"import ida_bytes\nida_bytes.patch_dword({native[0]},0xdeadbeef)")

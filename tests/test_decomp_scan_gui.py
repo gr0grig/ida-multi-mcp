@@ -1,4 +1,4 @@
-"""Opt-in live MCP recovery regression. IDA_GUI and MSVC_X86_BIN enable it.
+"""Opt-in live MCP recovery regression. Select IDA_HEADLESS=1 or IDA_GUI and set MSVC_X86_BIN.
 
 Builds its own inputs and uses a private registry and fresh IDBs under tmp_path.
 The SDK operations which seed bad metadata apply exclusively to these fixtures.
@@ -15,13 +15,16 @@ import time
 import pytest
 import jsonschema
 
+from ida_multi_mcp.idalib_manager import IdalibManager
 from ida_multi_mcp.registry import InstanceRegistry
 from ida_multi_mcp.server import IdaMultiMcpServer
 
 FIXTURES = Path(__file__).parent / "fixtures"
+HEADLESS = os.environ.get("IDA_HEADLESS") == "1"
+LIVE_IDA = HEADLESS or bool(os.environ.get("IDA_GUI"))
 pytestmark = pytest.mark.skipif(
-    not os.environ.get("IDA_GUI") or not os.environ.get("MSVC_X86_BIN"),
-    reason="requires an IDA GUI with the plugin and the x86 MSVC tools",
+    not LIVE_IDA or not os.environ.get("MSVC_X86_BIN"),
+    reason="requires IDA_HEADLESS=1 or IDA_GUI and the x86 MSVC tools",
 )
 
 
@@ -136,7 +139,7 @@ class Client:
 
 
 @contextmanager
-def gui(input_file, *, load_exports=True):
+def _gui_instance(input_file):
     process = subprocess.Popen(
         [os.environ["IDA_GUI"], "-A", "-L" + str(input_file) + ".log", str(input_file)],
         cwd=input_file.parent,
@@ -159,16 +162,7 @@ def gui(input_file, *, load_exports=True):
             time.sleep(0.25)
         else:
             pytest.fail(f"IDA did not register; see {input_file}.log")
-        client = Client(instance)
-        assert client.call("analysis_wait", timeout_sec=60)["finished"]
-        if load_exports:
-            exports = ast.literal_eval(
-                client.python("import idautils\nprint(list(idautils.Entries()))")
-            )
-            client.exports = {
-                name.lstrip("_").split("@")[0]: hex(ea) for _, _, ea, name in exports
-            }
-        yield client
+        yield instance
     finally:
         if process.poll() is None:
             subprocess.run(
@@ -186,6 +180,33 @@ def gui(input_file, *, load_exports=True):
         except subprocess.TimeoutExpired:
             process.terminate()  # only this disposable test child
             process.wait(timeout=10)
+
+
+@contextmanager
+def _headless_instance(input_file):
+    manager = IdalibManager(InstanceRegistry())
+    session = manager.spawn_session(str(input_file), unsafe=True)
+    assert "instance_id" in session, session
+    try:
+        yield session["instance_id"]
+    finally:
+        assert manager.close_session(session["instance_id"]).get("ok")
+
+
+@contextmanager
+def live_session(input_file, *, load_exports=True):
+    backend = _headless_instance if HEADLESS else _gui_instance
+    with backend(input_file) as instance:
+        client = Client(instance)
+        assert client.call("analysis_wait", timeout_sec=60)["finished"]
+        if load_exports:
+            exports = ast.literal_eval(
+                client.python("import idautils\nprint(list(idautils.Entries()))")
+            )
+            client.exports = {
+                name.lstrip("_").split("@")[0]: hex(ea) for _, _, ea, name in exports
+            }
+        yield client
 
 
 @pytest.fixture
@@ -253,6 +274,27 @@ def build(tmp_path, monkeypatch):
     return compile_sample
 
 
+@pytest.mark.skipif(not HEADLESS, reason="exercises the idalib worker lifecycle")
+def test_headless_close_persists_edits(build):
+    binary = build("decomp_scan")
+    with live_session(binary) as client:
+        ea = next(iter(client.exports.values()))
+        client.python(
+            f"import ida_bytes\nassert ida_bytes.set_cmt({ea}, 'headless close', False)"
+        )
+        database = Path(
+            client.python(
+                "import ida_loader\nprint(ida_loader.get_path(ida_loader.PATH_TYPE_IDB))"
+            )
+        )
+    assert database.is_file()
+    with live_session(database, load_exports=False) as client:
+        assert (
+            client.python(f"import ida_bytes\nprint(ida_bytes.get_cmt({ea}, False))")
+            == "headless close"
+        )
+
+
 def save_and_verify(c, path):
     result = c.call("idb_save", path=str(path))
     assert result["ok"] and path.is_file(), result
@@ -265,7 +307,7 @@ def test_restore_inheritance_and_nested_arrays(
 ):
     src = build("decomp_inheritance.cpp", architecture, optimization)
     saved = tmp_path / "restored.i64"
-    with gui(src) as c:
+    with live_session(src) as c:
         c.verify_findings({"read_sensor": "raw_fields", "virtual_sample": "raw_fields"})
         if architecture == "x86":
             c.verify_findings({"virtual_sample": "virtual_slot"}, kinds="virtual_calls")
@@ -397,7 +439,7 @@ def test_restore_inheritance_and_nested_arrays(
 
         verify_restored(c)
         save_and_verify(c, saved)
-    with gui(saved) as c:
+    with live_session(saved) as c:
         verify_restored(c)
 
 
@@ -411,7 +453,7 @@ def test_restore_advanced_cpp(build, tmp_path, architecture, optimization):
         native_entry="check_fixture",
     )
     saved = tmp_path / "restored.i64"
-    with gui(src) as c:
+    with live_session(src) as c:
         c.verify_findings(
             {
                 "read_left": "raw_fields",
@@ -519,7 +561,7 @@ def test_restore_advanced_cpp(build, tmp_path, architecture, optimization):
 
         verify_advanced_cpp(c, architecture)
         save_and_verify(c, saved)
-    with gui(saved) as c:
+    with live_session(saved) as c:
         verify_advanced_cpp(c, architecture)
 
 
@@ -591,7 +633,7 @@ def test_packed_records_nested_unions_and_bitfields(
         "packet_code": "unsigned __cdecl f(const Packet *packet, unsigned index)",
         "packet_tail": "int __cdecl f(const Packet *packet)",
     }
-    with gui(src) as c:
+    with live_session(src) as c:
         c.declare(
             flags.replace("delta:", "field_3:").replace("count:", "field_9:"),
             "struct WideBits { unsigned __int64 low:9; signed __int64 balance:51; unsigned __int64 high:4; };",
@@ -673,7 +715,7 @@ def test_packed_records_nested_unions_and_bitfields(
         )
         verify_packed_records(c, signatures)
         save_and_verify(c, saved)
-    with gui(saved) as c:
+    with live_session(saved) as c:
         verify_packed_records(c, signatures)
 
 
@@ -755,7 +797,7 @@ def verify_packed_records(c, signatures):
 def test_restore_record_dispatch_and_names(build, tmp_path):
     src = build("decomp_scan")
     saved = tmp_path / "restored.i64"
-    with gui(src) as c:
+    with live_session(src) as c:
         before = c.verify_findings(RECOVERY_CASES["record"])
         names = c.scan(kinds="names", addrs=c.exports["read_global"])
         (global_row,) = [f for f in names["findings"] if f["rule"] == "global_name"]
@@ -913,7 +955,7 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
 
         verify_record(c)
         save_and_verify(c, saved)
-    with gui(saved) as c:
+    with live_session(saved) as c:
         verify_record(c)
 
 
@@ -921,7 +963,7 @@ def test_unnamed_database_globals(build, tmp_path):
     src = build("decomp_evidence")
     saved = tmp_path / "named-globals.i64"
     base = 0x30000000
-    with gui(src) as c:
+    with live_session(src) as c:
         assert not c.scan(kinds="names", addrs=c.exports["fetch"])["findings"]
         absolute = c.scan(kinds="absolute_memory", addrs=c.exports["fetch_limit"])
         assert [f["status"] for f in absolute["findings"]] == ["review"], absolute
@@ -1014,14 +1056,14 @@ assert ida_bytes.create_strlit(ea+16, 8, ida_nalt.STRTYPE_C)
 
         verify_names(c)
         save_and_verify(c, saved)
-    with gui(saved) as c:
+    with live_session(saved) as c:
         verify_names(c)
 
 
 def test_restore_abi_data_and_bounds(build, tmp_path):
     src = build("decomp_evidence")
     saved = tmp_path / "restored.i64"
-    with gui(src) as c:
+    with live_session(src) as c:
         c.python("""import ida_segment, ida_bytes, ida_name
 assert ida_segment.add_segm(0, 0x30000000, 0x30000100, "limits", "DATA")
 assert ida_bytes.create_dword(0x30000000, 4)
@@ -1132,14 +1174,14 @@ assert not (f.get_func({client.exports["do_x87"]}).flags & f.FUNC_NORET)
 
         verify_abi(c)
         save_and_verify(c, saved)
-    with gui(saved) as c:
+    with live_session(saved) as c:
         verify_abi(c)
 
 
 def test_restore_decompiler_failure_and_explain_codegen(build, tmp_path):
     src = build("decomp_codegen")
     saved = tmp_path / "restored.i64"
-    with gui(src) as c:
+    with live_session(src) as c:
         c.types(
             long_body="int __cdecl f(void)",
             from_words="double __cdecl f(unsigned low, unsigned high)",
@@ -1174,7 +1216,7 @@ g = ida_funcs.get_func({ea})
         c.verify_findings(RECOVERY_CASES["codegen"])
         assert c.scan()["findings"] == [] and "return 0" in c.code("long_body")
         save_and_verify(c, saved)
-    with gui(saved) as c:
+    with live_session(saved) as c:
         assert c.scan()["findings"] == [] and "COERCE_DOUBLE" in c.code("from_words")
         assert int(c.python(frame + "print(g.frsize)")) == original
         assert "return 0" in c.code("long_body")
@@ -1195,7 +1237,7 @@ g = ida_funcs.get_func({ea})
 def test_restore_record_above_4gb(build, tmp_path, optimization):
     src = build("decomp_record64", "x64", optimization)
     saved = tmp_path / "restored.i64"
-    with gui(src) as c:
+    with live_session(src) as c:
         assert int(c.exports["weight"], 16) > 0xFFFFFFFF
         c.verify_findings(
             {"weight": "raw_fields argument_name", "transform": "untyped_constant"}
@@ -1240,7 +1282,7 @@ def test_restore_record_above_4gb(build, tmp_path, optimization):
             "case Divide:" if optimization == "/O2" else "distance_from_case_7"
         ) in c.code("transform")
         save_and_verify(c, saved)
-    with gui(saved) as c:
+    with live_session(saved) as c:
         assert c.scan()["findings"] == [] and "histogram[index]" in c.code(
             "read_histogram"
         )
@@ -1279,7 +1321,7 @@ def test_restore_callback_prototypes(build, tmp_path, architecture, optimization
         assert all(r["status"] == "review" for r in rows)
         return {r["subject"] for r in rows}
 
-    with gui(src) as c:
+    with live_session(src) as c:
         entries = [c.exports[name] for name in signatures]
         c.verify_findings(RECOVERY_CASES["callbacks"], addrs=c.exports["via_argument"])
         for _ in range(2):
@@ -1427,7 +1469,7 @@ h.mark_cfunc_dirty({c.exports[name]})
         assert not subjects(c, "via_argument")
         set_hook_type("void *", "Callback")
         save_and_verify(c, saved)
-    with gui(saved) as c:
+    with live_session(saved) as c:
         verify_callbacks(c, entries, architecture)
 
 

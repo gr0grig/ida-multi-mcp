@@ -117,8 +117,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
     # Windows: the manager sends CTRL_BREAK_EVENT for graceful shutdown,
-    # which arrives as SIGBREAK. TerminateProcess (proc.terminate) cannot be
-    # caught, so CTRL_BREAK is the only way to close the IDB cleanly there.
+    # which arrives as SIGBREAK when the worker shares a Windows console.
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, _shutdown)
 
@@ -130,7 +129,13 @@ def main() -> None:
     set_download_base_url(f"http://{args.host}:{args.port}")
 
     logger.info("Serving on %s:%d", args.host, args.port)
-    MCP_SERVER.serve(host=args.host, port=args.port, background=False)
+    if sys.platform == "win32":
+        from .idalib_win_close import watch_for_close
+        watch_for_close(MCP_SERVER)
+    try:
+        MCP_SERVER.serve(host=args.host, port=args.port, background=False)
+    finally:
+        _close_db_once()
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from collections import deque
+from uuid import uuid4
 from typing import TYPE_CHECKING
 
 from .health import is_process_alive, ping_instance, query_binary_metadata, query_binary_identity
@@ -95,6 +96,7 @@ class IdalibManager:
         python_executable: str | None = None,
     ):
         self.registry = registry
+        self._close_namespace = uuid4().hex if sys.platform == "win32" else None
         self.python_executable = python_executable or sys.executable
         # instance_id -> subprocess.Popen
         self._processes: dict[str, subprocess.Popen] = {}
@@ -143,10 +145,12 @@ class IdalibManager:
             cmd.append("--unsafe")
         cmd.append(resolved_path)
 
+        worker_env = None
         creation_flags = 0
         if sys.platform == "win32":
-            # NEW_PROCESS_GROUP lets us send CTRL_BREAK_EVENT for graceful
-            # shutdown (TerminateProcess cannot be caught to close the IDB).
+            from .idalib_win_close import ENV_NAME
+            worker_env = {**os.environ, ENV_NAME: self._close_namespace}
+            # Keep CTRL_BREAK as a fallback for older worker interpreters.
             creation_flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
 
         try:
@@ -165,6 +169,7 @@ class IdalibManager:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 creationflags=creation_flags,
+                env=worker_env,
             )
         except FileNotFoundError:
             return {
@@ -213,7 +218,7 @@ class IdalibManager:
                 type="idalib",
             )
         except BaseException as exc:
-            self._terminate_gracefully(proc)
+            self._terminate_gracefully(proc, self._close_namespace)
             if stderr_thread.ident is not None:
                 stderr_thread.join(timeout=1)
             if not isinstance(exc, Exception):
@@ -243,7 +248,7 @@ class IdalibManager:
         # Terminate the subprocess, preferring a graceful shutdown so the
         # worker can close its IDB cleanly.
         try:
-            self._terminate_gracefully(proc)
+            self._terminate_gracefully(proc, self._close_namespace)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return {"error": f"Could not confirm idalib worker exit: {exc}"}
 
@@ -252,12 +257,12 @@ class IdalibManager:
         return {"ok": True}
 
     @staticmethod
-    def _terminate_gracefully(proc: subprocess.Popen) -> None:
+    def _terminate_gracefully(proc: subprocess.Popen, namespace: str | None = None) -> None:
         """Ask the worker to shut down cleanly, then force-kill if it lingers.
 
         On Windows, ``proc.terminate()`` maps to TerminateProcess, which the
-        worker cannot intercept to close its IDB. Send CTRL_BREAK_EVENT first
-        (handled as SIGBREAK by the worker) and fall back to terminate/kill.
+        worker cannot intercept to close its IDB. Signal its local event or
+        use CTRL_BREAK_EVENT if this worker has no event.
         On POSIX, SIGTERM already triggers the worker's clean-shutdown handler.
         """
         if proc.poll() is not None:
@@ -266,8 +271,10 @@ class IdalibManager:
         # Step 1: graceful request (CTRL_BREAK on Windows, SIGTERM on POSIX).
         try:
             if sys.platform == "win32":
-                import signal as _signal
-                proc.send_signal(_signal.CTRL_BREAK_EVENT)
+                from .idalib_win_close import request_close
+                if not namespace or not request_close(namespace, proc.pid):
+                    import signal as _signal
+                    proc.send_signal(_signal.CTRL_BREAK_EVENT)
             else:
                 proc.terminate()
             proc.wait(timeout=10)

@@ -6,11 +6,15 @@ from pathlib import Path
 import pytest
 
 from test_cpp_artifacts_gui import run
-from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
+
+pytestmark = pytest.mark.skipif(
+    not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
+)
 
 
 def compile_elf(compiler, stripped, tmp_path, source):
-    settings = ["IDA_GUI", "CPP_WSL_DISTRO"]
+    settings = ["CPP_WSL_DISTRO"]
     arm = compiler.endswith("-arm")
     if arm:
         driver = "CPP_WSL_ARM32_GXX" if compiler == "gcc-arm" else "CPP_WSL_ARM32_CLANG"
@@ -134,10 +138,10 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
             assert len(callbacks) == 1, indirect
         assert all("callback" not in e for e in callbacks)
 
-    with gui(tmp_path / "fixture", load_exports=False) as client:
+    with live_session(tmp_path / "fixture", load_exports=False) as client:
         verify(client)
         save_and_verify(client, saved)
-    with gui(saved, load_exports=False) as client:
+    with live_session(saved, load_exports=False) as client:
         verify(client)
 
 
@@ -188,8 +192,8 @@ def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
             dynamic
         ), dynamic
 
-    with gui(tmp_path / "fixture", load_exports=False) as client:
+    with live_session(tmp_path / "fixture", load_exports=False) as client:
         verify(client)
         save_and_verify(client, saved)
-    with gui(saved, load_exports=False) as client:
+    with live_session(saved, load_exports=False) as client:
         verify(client)
