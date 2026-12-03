@@ -67,6 +67,10 @@
         "include_callees": {
           "type": "boolean",
           "description": "Include callees (default: true)"
+        },
+        "warnings_only": {
+          "type": "boolean",
+          "description": "Return one summary with warning-bearing functions and decompilation failures"
         }
       },
       "required": [

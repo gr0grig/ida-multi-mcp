@@ -73,3 +73,7 @@ Send the standard `notifications/cancelled` notification with the original clien
 - Text results preserve Unicode directly. Cache offsets count characters in the serialized JSON.
 
 Pass the target `instance_id` with each call. Implementation and schemas are in [the IDA tools](../src/ida_multi_mcp/ida_mcp/) and [the bundled catalogue](../src/ida_multi_mcp/ida_tool_schemas.json).
+
+## Batch warning review
+
+Pass `warnings_only=true` to `analyze_batch` to freshly decompile each supplied function. The one-element result list contains the request count, successful count, warning-bearing functions and separate per-address failures. The response omits pseudocode.

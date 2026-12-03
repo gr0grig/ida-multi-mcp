@@ -22,7 +22,7 @@ import idc
 
 from . import compat
 from .rpc import tool
-from .sync import idasync, tool_timeout
+from .sync import CancelledError, idasync, tool_timeout
 from .utils import (
     parse_address,
     normalize_list_input,
@@ -1573,6 +1573,23 @@ def insn_query(
 # ============================================================================
 
 
+def _review_cfunc(addr):
+    ea = parse_address(addr)
+    func = idaapi.get_func(ea)
+    if func is None:
+        raise ValueError(f"No function at {addr}")
+    ida_hexrays.mark_cfunc_dirty(func.start_ea)
+    cf = ida_hexrays.decompile(func.start_ea)
+    if not cf:
+        raise ValueError("Decompilation failed")
+    cf.get_pseudocode()  # Final printing can add warnings.
+    return cf
+
+
+def _function_warnings(cf):
+    return [{"id": int(w.id), "addr": hex(w.ea), "text": w.text} for w in cf.get_warnings()]
+
+
 @tool
 @idasync
 @tool_timeout(180.0)
@@ -1583,11 +1600,28 @@ def analyze_batch(
     include_xrefs: Annotated[bool, "Include xrefs (default: true)"] = True,
     include_strings: Annotated[bool, "Include strings (default: true)"] = True,
     include_callees: Annotated[bool, "Include callees (default: true)"] = True,
+    warnings_only: Annotated[bool, "Return one summary with warning-bearing functions and decompilation failures"] = False,
 ) -> list[dict]:
     """Analyze multiple functions in one call. Selectively include decompilation,
     disassembly, xrefs, strings, and callees per function. More efficient than
     calling analyze_function N times — single IDA round-trip."""
     addrs = normalize_list_input(addrs)
+
+    if warnings_only:
+        issues = []
+        errors = []
+        for addr in addrs:
+            try:
+                cf = _review_cfunc(addr)
+                warnings = _function_warnings(cf)
+                if warnings:
+                    issues.append({"addr": hex(cf.entry_ea), "warnings": warnings})
+            except CancelledError:
+                raise
+            except Exception as exc:
+                errors.append({"addr": addr, "error": str(exc)})
+        return [{"requested": len(addrs), "checked": len(addrs) - len(errors),
+                 "functions_with_warnings": issues, "errors": errors}]
 
     from .api_composite import _analyze_function_internal
 
