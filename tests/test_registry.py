@@ -143,13 +143,15 @@ class TestExpiration:
     def test_expire_nonexistent_returns_false(self, tmp_registry):
         assert tmp_registry.expire_instance("nope", reason="x") is False
 
-    def test_cleanup_expired_removes_old(self, tmp_registry):
+    def test_cleanup_expired_removes_old(self, tmp_registry, monkeypatch):
         iid = tmp_registry.register(pid=1, port=100, idb_path="/a.i64",
                                     host="127.0.0.1")
         tmp_registry.expire_instance(iid, reason="old")
-        # With max_age=0, everything is old
-        removed = tmp_registry.cleanup_expired(max_age_seconds=0)
-        assert removed >= 1
+        expired_at = tmp_registry._parse_timestamp(tmp_registry.get_expired(iid)["expired_at"])
+        monkeypatch.setattr(time, "time", lambda: expired_at + 3599)
+        assert tmp_registry.cleanup_expired(max_age_seconds=3600) == 0
+        monkeypatch.setattr(time, "time", lambda: expired_at + 3601)
+        assert tmp_registry.cleanup_expired(max_age_seconds=3600) == 1
         assert tmp_registry.get_expired(iid) is None
 
 
