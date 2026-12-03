@@ -855,7 +855,7 @@
   },
   {
     "name": "declare_type",
-    "description": "Declare C types (structs, unions, enums, typedefs) into the IDB.\n\n    Takes ordinary C declaration text. Declare a type here first, then apply it\n    to an address with set_type.",
+    "description": "Declare C types (structs, unions, enums, typedefs) into the IDB.\n\n    Takes ordinary C declaration text, including IDA C++ base declarations.\n    Returns a result per input with the declaration and any parser error count.\n    Apply a declared type to an address with set_type.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -895,7 +895,7 @@
   },
   {
     "name": "decomp_scan",
-    "description": "Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage.",
+    "description": "Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. type_conflict includes casts between sibling record pointers. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage.",
     "inputSchema": {
       "type": "object",
       "properties": {

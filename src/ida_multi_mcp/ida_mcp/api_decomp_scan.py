@@ -304,7 +304,7 @@ def _record_prefix(tif):
     """Names of the record and recursively embedded objects at offset zero."""
     seen = set()
     while tif.is_struct():
-        name = tif.get_type_name()
+        name = tif.get_final_type_name()
         if not name or name in seen:
             break
         seen.add(name)
@@ -902,14 +902,22 @@ class Inspection:
                 )
             if source.op == hx.cot_var and _generic(source.type):
                 self.uses[source.v.idx].append((str(e.type), self.anchor(e)))
-            if source.type.is_ptr() and _target_type(source.type).is_struct():
-                actual = _record_prefix(_target_type(source.type))
-                wanted = _record_prefix(_target_type(e.type))
-                if actual and wanted and actual.isdisjoint(wanted):
+            actual = _target_type(source.type)
+            wanted = _target_type(e.type)
+            if source.type.is_ptr() and actual.is_struct() and wanted.is_struct():
+                actual_name = actual.get_final_type_name()
+                wanted_name = wanted.get_final_type_name()
+                if (
+                    actual_name
+                    and wanted_name
+                    and actual_name != wanted_name
+                    and actual_name not in _record_prefix(wanted)
+                    and wanted_name not in _record_prefix(actual)
+                ):
                     self.add(
                         "type_conflict",
                         self.anchor(e),
-                        f"Object typed {source.type} used as {e.type}; no shared zero-offset record prefix: {_text(e, self.cf)}",
+                        f"Object typed {source.type} used as {e.type}; neither record contains the other at offset zero: {_text(e, self.cf)}",
                     )
 
     def call(self, e):
@@ -1077,7 +1085,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. type_conflict includes casts between sibling record pointers. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0

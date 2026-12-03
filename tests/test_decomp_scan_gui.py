@@ -8,6 +8,7 @@ import ast
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -156,7 +157,7 @@ def build(tmp_path, monkeypatch):
                 pytest.skip(
                     "requires x64-targeting MSVC alongside the x86 tools or MSVC_X64_BIN"
                 )
-        src = FIXTURES / (name + ".c")
+        src = FIXTURES / (name if Path(name).suffix else name + ".c")
         subprocess.run(
             [
                 tools / "cl.exe",
@@ -171,7 +172,7 @@ def build(tmp_path, monkeypatch):
             cwd=tmp_path,
             check=True,
         )
-        dst = tmp_path / (name + ".dll")
+        dst = tmp_path / (src.stem + ".dll")
         subprocess.run(
             [
                 tools / "link.exe",
@@ -194,6 +195,149 @@ def build(tmp_path, monkeypatch):
 def save_and_verify(c, path):
     result = c.call("idb_save", path=str(path))
     assert result["ok"] and path.is_file(), result
+
+
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+@pytest.mark.parametrize("optimization", ["/O1", "/O2"])
+def test_restore_inheritance_and_nested_arrays(
+    build, tmp_path, architecture, optimization
+):
+    src = build("decomp_inheritance.cpp", architecture, optimization)
+    saved = tmp_path / "restored.i64"
+    with gui(src) as c:
+        c.verify_findings({"read_sensor": "raw_fields", "virtual_sample": "raw_fields"})
+        if architecture == "x86":
+            c.verify_findings({"virtual_sample": "virtual_slot"}, kinds="virtual_calls")
+        else:
+            # MS x64 already has this and value in RCX and EDX. A virtual call
+            # and a nullary callback can compile to the same instructions.
+            virtual_ea = c.exports["virtual_sample"]
+            free_ea = c.exports["free_sample"]
+            assert (
+                c.python(
+                    "import ida_bytes, ida_funcs\n"
+                    "def body(ea):\n"
+                    "    return ida_bytes.get_bytes(ea, ida_funcs.get_func(ea).end_ea - ea)\n"
+                    f"print(body({virtual_ea}) == body({free_ea}))"
+                )
+                == "True"
+            )
+        assert not c.scan(kinds="virtual_slot", addrs=c.exports["free_sample"])[
+            "findings"
+        ]
+        method_cc = "__thiscall" if architecture == "x86" else "__fastcall"
+        invalid = "struct Broken { int x ?; };"
+        rejected, accepted = c.call(
+            "declare_type", decls=[invalid, "struct Header { int field_0; };"]
+        )
+        assert rejected["decl"] == invalid and "error" in rejected
+        assert accepted["ok"]
+        c.declare(
+            "typedef Header SensorHeader;",
+            "struct __cppobj Counter : Header { int field_4; };",
+            "struct Channel { int field_0; };",
+            "struct Point { short x, field_2; };",
+            "struct Packet { Point points[3]; unsigned serial; };",
+            "struct Payload { Packet batches[2]; };",
+            "struct __cppobj Sensor : Counter, Channel { Payload payload; };",
+            "struct __cppobj Recorder : Counter { unsigned long flags; };",
+            "struct Scaler; struct ScalerMethods { "
+            f"int ({method_cc} *sample)(const Scaler *, int); }};",
+            "struct Scaler { const ScalerMethods *methods; };",
+            "struct __cppobj Meter : Scaler { int bias; };",
+            "struct CallbackTable { int (__cdecl *sample)(void); };",
+            "struct CallbackHost { const CallbackTable *methods; int bias; };",
+        )
+        c.types(
+            read_tag="int __cdecl f(const Header *header)",
+            read_gain="int __cdecl f(const Channel *channel)",
+            read_recorder="unsigned long __cdecl f(const Recorder *recorder)",
+            read_sensor="int __cdecl f(const Sensor *sensor)",
+            primary_base="int __cdecl f(const Sensor *sensor)",
+            secondary_base="int __cdecl f(const Sensor *sensor)",
+            forward_sensor="int __cdecl f(const Recorder *recorder)",
+            from_header="int __cdecl f(const SensorHeader *header)",
+            indexed_point="int __cdecl f(const Sensor *sensor, unsigned batch, unsigned point)",
+            virtual_sample="int __cdecl f(const Meter *meter, int value)",
+            free_sample="int __cdecl f(const CallbackHost *host)",
+        )
+        fields = c.verify_findings(
+            {"indexed_point": "field_type", "read_sensor": "field_type"},
+            kinds="field_type",
+        )
+
+        def field_names(function):
+            return {
+                f["evidence"].removeprefix("Access to placeholder member ")
+                for f in fields["findings"]
+                if f["function"] == c.exports[function]
+            }
+
+        assert field_names("indexed_point") == {"Point.field_2"}
+        assert field_names("read_sensor") == {
+            "Header.field_0",
+            "Counter.field_4",
+            "Channel.field_0",
+            "Point.field_2",
+        }
+        conflict = c.scan(kinds="type_conflict")["findings"]
+        assert {f["function"] for f in conflict} == {c.exports["forward_sensor"]}, (
+            conflict,
+            c.code("primary_base"),
+            c.code("secondary_base"),
+            c.code("forward_sensor"),
+        )
+        c.declare(
+            "struct Header { int tag; };",
+            "struct __cppobj Counter : Header { int count; };",
+            "struct Channel { int gain; };",
+            "struct Point { short x, y; };",
+        )
+        c.types(forward_sensor="int __cdecl f(const Sensor *sensor)")
+        adjusted = re.search(
+            r"^\s*(v\d+) = &sensor->Channel;", c.code("secondary_base"), re.M
+        )
+        if adjusted:
+            renamed = c.call(
+                "rename",
+                batch={
+                    "local": {
+                        "func_addr": c.exports["secondary_base"],
+                        "old": adjusted[1],
+                        "new": "channel",
+                    }
+                },
+            )
+            assert renamed["local"][0]["ok"], renamed
+
+        def verify_restored(client):
+            bases = client.python(
+                "import ida_typeinf as ti\n"
+                "record = ti.tinfo_t()\n"
+                "assert record.get_named_type(None, 'Sensor')\n"
+                "print([(str(m.type), m.offset // 8) for m in record.iter_udt() if m.is_baseclass()])"
+            )
+            assert ast.literal_eval(bases) == [("Counter", 0), ("Channel", 8)]
+            fixed = client.code("read_sensor")
+            indexed = client.code("indexed_point")
+            recorder = client.code("read_recorder")
+            assert "recorder->count" in recorder and "recorder->flags" in recorder
+            assert all(
+                name in fixed for name in ("tag", "count", "gain", "points[2].y")
+            ), fixed
+            assert "payload.batches[batch].points[point].y" in indexed, indexed
+            assert "&sensor->Channel" in client.code("secondary_base")
+            virtual = client.code("virtual_sample")
+            assert (
+                "methods->sample(meter, value)" in virtual and "meter->bias" in virtual
+            ), virtual
+            assert "methods->sample()" in client.code("free_sample")
+            assert client.scan()["findings"] == []
+
+        verify_restored(c)
+        save_and_verify(c, saved)
+    with gui(saved) as c:
+        verify_restored(c)
 
 
 def test_restore_record_dispatch_and_names(build, tmp_path):
@@ -563,8 +707,6 @@ def test_restore_record_above_4gb(build, tmp_path, optimization):
         body = c.code("transform")
         # /O1 lowers the switch into two chains of single-assignment differences.
         # Name each temporary from its verified RHS in this fixture.
-        import re
-
         names = {"value": "fallback_value"}
         offsets = {"operation": 0}
         edits = []

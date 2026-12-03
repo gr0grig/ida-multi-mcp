@@ -24,7 +24,6 @@ from .utils import (
     normalize_dict_list,
     parse_address,
     get_type_by_name,
-    parse_decls_ctypes,
     StructureMember,
     StructureDefinition,
     StructRead,
@@ -46,20 +45,18 @@ def declare_type(
 ) -> list[dict]:
     """Declare C types (structs, unions, enums, typedefs) into the IDB.
 
-    Takes ordinary C declaration text. Declare a type here first, then apply it
-    to an address with set_type."""
+    Takes ordinary C declaration text, including IDA C++ base declarations.
+    Returns a result per input with the declaration and any parser error count.
+    Apply a declared type to an address with set_type."""
     decls = normalize_list_input(decls)
     results = []
 
     for decl in decls:
         try:
-            flags = ida_typeinf.PT_SIL | ida_typeinf.PT_EMPTY | ida_typeinf.PT_TYP
-            errors, messages = parse_decls_ctypes(decl, flags)
-
-            pretty_messages = "\n".join(messages)
-            if errors > 0:
+            errors = ida_typeinf.parse_decls(None, decl, None, ida_typeinf.HTI_DCL)
+            if errors:
                 results.append(
-                    {"decl": decl, "error": f"Failed to parse:\n{pretty_messages}"}
+                    {"decl": decl, "error": f"Failed to parse (error count: {errors})"}
                 )
             else:
                 results.append({"decl": decl, "ok": True})

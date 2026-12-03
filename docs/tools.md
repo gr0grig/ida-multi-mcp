@@ -97,6 +97,12 @@ Each finding has a rule ID, the function entry, the evidence address, an explana
 | `uninitialized` | `uninitialized_local` | Undefined-variable warnings or a register local read without a visible definition |
 | `remnants` | `inline_assembly`, `partial_value`, `bit_coercion`, `packed_bits` | Assembly blocks and width-related code-generation idioms |
 
+`type_conflict` flags a direct pointer cast between sibling records even when they share a base. It follows typedefs and accepts casts between a record and its base or embedded record at offset zero. For multiple inheritance, inspect the pointer adjustment to a secondary base. `field_type` reports the declaring record of a placeholder reached through nested arrays.
+
+On MSVC x64, a virtual method call and an ordinary callback with no arguments can compile to identical instructions. If Hex-Rays recovers no receiver argument, `virtual_slot` has insufficient evidence to distinguish them. Recover the receiver and table types from other uses, then verify the call with `decompile`.
+
+The [C++ fixture](../tests/fixtures/decomp_inheritance.cpp) exercises both x86 and x64 with MSVC `/O1` and `/O2`. Run `python -m pytest tests/test_decomp_scan_gui.py -k inheritance` with the GUI test environment described below to repeat the scan, type repairs and saved-IDB checks.
+
 Omit `addrs` to page through the IDB function list. `offset` and `count` select the function page. `finding_offset` and `limit` page through its findings. Follow `next_finding_offset` on the same function page before advancing to `next_offset` with `finding_offset=0`. Counts cover the selected function page. Check `errors` for addresses the scanner could not inspect. Finish paging before editing the IDB because a new call reads current state.
 
 To find unnamed globals throughout the database, send `{"instance_id":"<id>","kinds":"globals","count":100}`. This walks defined data items, including unreferenced objects. It skips alignment, stack segments and ordinary string literals. Objects with a missing name or a generated data label such as `dword_401000` produce a `global_name` defect. Each finding carries the object's `global_ea`. In a function scan, `ea` identifies a use in the pseudocode. In the standalone globals scan, `ea` identifies the object and `function` is null. Exhaust `next_finding_offset`, then pass `next_global_start` as `global_start` and reset `finding_offset` to zero. A page with no findings can still have a continuation. Pass `global_ea` as `rename.batch.data.old` to name an object that has no symbol.

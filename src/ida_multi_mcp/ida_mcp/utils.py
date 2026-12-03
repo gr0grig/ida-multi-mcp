@@ -3,7 +3,6 @@ import json
 import os
 import re
 import struct
-import sys
 import tempfile
 from typing import (
     Annotated,
@@ -869,42 +868,6 @@ def refresh_decompiler_ctext(fn_addr: int):
     )
     if cfunc:
         cfunc.refresh_func_ctext()
-
-
-def parse_decls_ctypes(decls: str, hti_flags: int) -> tuple[int, list[str]]:
-    if sys.platform == "win32":
-        import ctypes
-
-        assert isinstance(decls, str), "decls must be a string"
-        assert isinstance(hti_flags, int), "hti_flags must be an int"
-        c_decls = decls.encode("utf-8")
-        c_til = None
-        ida_dll = ctypes.CDLL("ida")
-        ida_dll.parse_decls.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_char_p,
-            ctypes.c_void_p,
-            ctypes.c_int,
-        ]
-        ida_dll.parse_decls.restype = ctypes.c_int
-
-        messages: list[str] = []
-
-        @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p)
-        def magic_printer(fmt: bytes, arg1: bytes):
-            if fmt.count(b"%") == 1 and b"%s" in fmt:
-                formatted = fmt.replace(b"%s", arg1)
-                messages.append(formatted.decode("utf-8"))
-                return len(formatted) + 1
-            else:
-                messages.append(f"unsupported magic_printer fmt: {repr(fmt)}")
-                return 0
-
-        errors = ida_dll.parse_decls(c_til, c_decls, magic_printer, hti_flags)
-    else:
-        errors = ida_typeinf.parse_decls(None, decls, False, hti_flags)
-        messages = []
-    return errors, messages
 
 
 def get_stack_frame_variables_internal(
