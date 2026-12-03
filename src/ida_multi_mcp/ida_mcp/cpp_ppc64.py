@@ -1,5 +1,7 @@
 """PowerPC64 ELFv1 function descriptors as loaded in an IDB."""
 
+from itertools import islice
+
 import ida_bytes
 import ida_funcs
 import ida_ida
@@ -10,7 +12,7 @@ import idc
 import ida_loader
 import ida_segment
 
-from .cpp_rtti import read_bytes, read_pointer
+from .cpp_rtti import read_bytes, read_pointer, signed_word
 
 
 class FunctionDescriptors:
@@ -59,26 +61,29 @@ class FunctionDescriptors:
             or self.start <= entry < self.end
             or not ida_bytes.is_loaded(entry)
             or ida_bytes.is_tail(ida_bytes.get_flags(entry))
+            or ida_bytes.is_data(ida_bytes.get_flags(entry))
+            or not ida_ua.decode_insn(ida_ua.insn_t(), entry)
         ):
             return None
         return entry, toc
 
 
 def descriptor_call(ea):
-    """Match the CTR entry and TOC loads from the same descriptor in one block."""
+    """Verify an ELFv1 indirect call and recover its slot along a single incoming path."""
     if idc.print_insn_mnem(ea) not in ("bctr", "bctrl"):
-        return False
+        return None
     chunk = ida_funcs.get_fchunk(ea)
     if not chunk:
-        return False
+        return None
     instructions = []
     cursor = ea
     while cursor - 4 >= chunk.start_ea and len(instructions) < 20:
-        if next(idautils.CodeRefsTo(cursor, False), None) is not None:
+        predecessors = list(islice(idautils.CodeRefsTo(cursor, True), 2))
+        if len(predecessors) != 1 or not chunk.start_ea <= predecessors[0] < cursor:
             break
-        cursor -= 4
+        cursor = predecessors[0]
         ins = ida_ua.insn_t()
-        if ida_ua.decode_insn(ins, cursor) != 4 or ins.get_canon_mnem() == "b":
+        if ida_ua.decode_insn(ins, cursor) != 4 or ida_idp.is_call_insn(ins):
             break
         instructions.append(ins)
     regs = {}
@@ -88,6 +93,8 @@ def descriptor_call(ea):
         mnem = ins.get_canon_mnem()
         if mnem == "mtctr" and src.type == ida_ua.o_reg:
             ctr = regs.get(src.reg)
+        elif mnem == "mr" and dst.type == src.type == ida_ua.o_reg:
+            regs[dst.reg] = regs.get(src.reg, ("input", src.reg))
         elif mnem == "ld" and dst.type == ida_ua.o_reg and src.type == ida_ua.o_displ:
             origin = regs.get(src.reg, ("input", src.reg))
             regs[dst.reg] = ("load", origin, src.addr)
@@ -95,13 +102,66 @@ def descriptor_call(ea):
             features = ins.get_canon_feature()
             for op, changed in ((dst, ida_idp.CF_CHG1), (src, ida_idp.CF_CHG2)):
                 if features & changed and op.type == ida_ua.o_reg:
-                    regs[op.reg] = ("write", ins.ea)
+                    regs[op.reg] = ("write", op.reg, ins.ea)
                 elif (
                     features & changed
                     and op.type == ida_ua.o_displ
                     and mnem.endswith("u")
                 ):
                     regs[op.reg] = ("update", ins.ea)
-    return bool(
+    if not (
         ctr and ctr[0] == "load" and ctr[2] == 0 and regs.get(2) == ("load", ctr[1], 8)
-    )
+    ):
+        return None
+    result = {"evidence": "ppc64_descriptor_call"}
+    descriptor = ctr[1]
+    if descriptor[0] == "load":
+        table, offset = descriptor[1:]
+        if table == ("load", ("input", 3), 0) and offset < 1 << 63 and offset % 8 == 0:
+            result.update(slot_index=offset // 8, slot_offset=offset)
+    return result
+
+
+def saved_lr_frame(save, take):
+    """Recognize the ELFv1 linkage-area prologue in a Clang adjusting entry."""
+    reg, mem = ida_ua.o_reg, ida_ua.o_displ
+    if save.ops[0].reg != 0:
+        return None
+    allocate = take("stdu", reg, mem)
+    if not allocate or allocate.ops[0].reg != 1 or allocate.ops[1].reg != 1:
+        return None
+    size = -signed_word(allocate.ops[1].addr, 8)
+    if size <= 0 or size % 16:
+        return None
+    store = take("std", reg, mem)
+    if (
+        not store
+        or store.ops[0].reg != 0
+        or store.ops[1].reg != 1
+        or store.ops[1].addr != size + 16
+    ):
+        return None
+    return size
+
+
+def restores_lr(take, frame):
+    reg, mem = ida_ua.o_reg, ida_ua.o_displ
+    take("nop")  # Optional linker patch point following bl.
+    free = take("addi", reg, reg, ida_ua.o_imm)
+    if (
+        not free
+        or free.ops[0].reg != 1
+        or free.ops[1].reg != 1
+        or free.ops[2].value != frame
+    ):
+        return False
+    load = take("ld", reg, mem)
+    if (
+        not load
+        or load.ops[0].reg != 0
+        or load.ops[1].reg != 1
+        or load.ops[1].addr != 16
+    ):
+        return False
+    lr = take("mtlr", ida_ua.o_idpspec0, reg)
+    return bool(lr and lr.ops[1].reg == 0 and take("blr", ida_ua.o_idpspec0))

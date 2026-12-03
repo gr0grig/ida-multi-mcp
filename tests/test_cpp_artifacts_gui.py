@@ -22,6 +22,8 @@ ARM32 = {
 }
 
 CROSS_ELF = {
+    "gcc-ppc64v1-elf-O2": ("PPC64V1", "GXX"),
+    "clang19-ppc64v1-elf-O2": ("PPC64V1", "CLANG"),
     "gcc-ppc64v1-elf": ("PPC64V1", "GXX"),
     "gcc-ppc64v1-elf-pie-stripped": ("PPC64V1", "GXX"),
     "clang19-ppc64v1-elf": ("PPC64V1", "CLANG"),
@@ -53,6 +55,12 @@ CROSS_ELF = {
 CASES = (
     *ARM32,
     *CROSS_ELF,
+    "gcc34-ppc32-elf",
+    "gcc34-ppc32-elf-stripped",
+    "gcc41-ppc64v1-elf-O2",
+    "gcc34-ppc32-elf-O2",
+    "gcc41-ppc64v1-elf",
+    "gcc41-ppc64v1-elf-stripped",
     "msvc-x86",
     "msvc-x64",
     "vc2005-x86",
@@ -232,6 +240,38 @@ with tempfile.TemporaryDirectory() as work:
         run([*wsl, *linker, "-no-pie", "fixture.o", "-o", "fixture"], folder)
         runner = [os.environ["CPP_WSL_QEMU_I386"]] if small else []
         oracle = run([*wsl, *runner, "./fixture"], folder)
+        binary = folder / "fixture"
+    elif case.startswith(("gcc34-ppc32-", "gcc41-ppc64v1-")):
+        wide = "ppc64v1" in case
+        keys = [
+            "CPP_WSL_DISTRO",
+            "CPP_PPC64_GCC41_ROOT" if wide else "CPP_PPC32_GCC34_ROOT",
+            "CPP_WSL_QEMU_PPC32",
+            "CPP_WSL_QEMU_PPC64V1" if wide else "CPP_WSL_QEMU_PPC32",
+        ]
+        for key in keys:
+            if not os.environ.get(key):
+                pytest.skip("set " + key)
+        distro, root, qemu32, emulator = (os.environ[key] for key in keys)
+        wsl = ["wsl", "-d", distro, "--exec"]
+        script = run(
+            [*wsl, "wslpath", "-a", (FIXTURES / "build_debian_powerpc.py").as_posix()],
+            folder,
+        ).strip()
+        oracle = run(
+            [
+                *wsl,
+                "python3",
+                script,
+                root,
+                qemu32,
+                emulator,
+                "64" if wide else "32",
+                "stripped" if "stripped" in case else "named",
+                "-O2" if case.endswith("-O2") else "-O1",
+            ],
+            folder,
+        )
         binary = folder / "fixture"
     elif case in CROSS_ELF:
         arch, driver = CROSS_ELF[case]
@@ -594,13 +634,19 @@ with tempfile.TemporaryDirectory() as work:
     }
 
 
-def check_riscv_thunks(c, native, image):
+def check_adjusting_entries(c, native, image, case):
     for label in ("secondary", "shared"):
         table, displacement, target = native[label]
         slot = c.call("cpp_evidence", addr=hex(image + table), limit=1)["slots"][0]
         assert int(slot["target"], 16) == image + target
         assert int(slot["thunk_target"], 16) == image + native[label + "_body"][0]
-        assert slot["thunk_evidence"] == "riscv_instructions"
+        if "ppc64v1" in case:
+            assert slot["thunk_evidence"] == "ppc64_instructions"
+            assert slot["thunk_transfer"] == (
+                "call" if case.startswith("clang") else "tail_jump"
+            )
+        else:
+            assert slot["thunk_evidence"] == "riscv_instructions"
         if label == "shared":
             assert slot["this_adjustment"] == 0
             vcall = slot["vcall_offset"]
@@ -854,15 +900,15 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
         )
         if "m68k" in case:
             check_m68k_evidence(c, native, case)
-        if "riscv64" in case:
-            check_riscv_thunks(c, native, image)
+        if "riscv64" in case or "ppc64v1" in case:
+            check_adjusting_entries(c, native, image, case)
         check_recovery(c, decompiler="m68k" not in case)
         save_and_verify(c, saved)
     with live_session(saved, load_exports=False) as c:
         if "m68k" in case:
             check_m68k_evidence(c, native, case)
-        if "riscv64" in case:
-            check_riscv_thunks(c, native, image)
+        if "riscv64" in case or "ppc64v1" in case:
+            check_adjusting_entries(c, native, image, case)
         check_recovery(c, reopen=True, decompiler="m68k" not in case)
         after = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
         assert after["recognized"] and int(after["slots"][0]["target"], 16) == image + (
@@ -903,6 +949,58 @@ def test_ppc64v1_rejects_damaged_descriptor(tmp_path, monkeypatch):
             assert not detail()["recognized"]
             c.python(f"import ida_bytes; ida_bytes.patch_qword({field}, {valid})")
         assert detail()["slots"][0]["function_descriptor"] == hex(descriptor)
+
+
+def test_ppc64v1_call_requires_matching_toc(tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    binary, native = compile_fixture("gcc-ppc64v1-elf-O2", tmp_path)
+    descriptor = native["via_right"][0]
+    entry = native["via_right_code"][0]
+    with live_session(binary, load_exports=False) as c:
+
+        def slots():
+            row = c.call("cpp_evidence", addr=hex(descriptor), scope="function")
+            return [
+                r.get("slot_index")
+                for r in row["observations"]
+                if r["kind"] == "indirect_member_call"
+            ]
+
+        assert slots() == [1]
+        toc = int(
+            c.python(f"""import idautils, ida_bytes
+loads = [i for i in idautils.FuncItems({entry}) if ida_bytes.get_dword(i) & 0xFFE0FFFF == 0xE8400008]
+assert len(loads) == 1, loads
+print(loads[0])""")
+        )
+        word = int(c.python(f"import ida_bytes;print(ida_bytes.get_dword({toc}))"))
+        c.python(f"import ida_bytes;ida_bytes.patch_dword({toc}, {word ^ (1 << 16)})")
+        assert slots() == []
+        c.python(f"import ida_bytes;ida_bytes.patch_dword({toc}, {word})")
+        assert slots() == [1]
+
+
+def test_ppc64v1_thunk_requires_restored_stack(tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    binary, native = compile_fixture("clang19-ppc64v1-elf-stripped", tmp_path)
+    table, _, entry = native["shared"]
+    with live_session(binary, load_exports=False) as c:
+
+        def slot():
+            return c.call("cpp_evidence", addr=hex(table), limit=1)["slots"][0]
+
+        assert slot()["thunk_transfer"] == "call"
+        restore = int(
+            c.python(f"""import idautils, ida_bytes
+adds = [i for i in idautils.FuncItems({entry}) if ida_bytes.get_dword(i) >> 16 == 0x3821]
+assert len(adds) == 1, adds
+print(adds[0])""")
+        )
+        word = int(c.python(f"import ida_bytes;print(ida_bytes.get_dword({restore}))"))
+        c.python(f"import ida_bytes;ida_bytes.patch_dword({restore}, {word + 16})")
+        assert "thunk_evidence" not in slot()
+        c.python(f"import ida_bytes;ida_bytes.patch_dword({restore}, {word})")
+        assert slot()["thunk_evidence"] == "ppc64_instructions"
 
 
 def test_relative_table_requires_rtti_proxy(tmp_path, monkeypatch):

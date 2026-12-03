@@ -1178,7 +1178,7 @@ class Inspection:
             if self.opd and target.op == hx.cot_ptr:
                 from .cpp_ppc64 import descriptor_call
 
-                if descriptor_call(e.ea):
+                if descriptor_call(e.ea) is not None:
                     callee = _bare(target.x)
             func = (
                 ida_funcs.get_func(callee.obj_ea) if callee.op == hx.cot_obj else None

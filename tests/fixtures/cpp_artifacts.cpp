@@ -72,6 +72,12 @@ extern "C" NOINLINE int separate_bases(sample::Left *p, sample::Left *q) {
     return reinterpret_cast<Method>(origin + offsets[0])(p);
 }
 #endif
+#if defined(_CALL_ELF) && _CALL_ELF == 1
+// Separate assembler references keep the old GNU frontend from redeclaring the overrides.
+extern "C" const Word *const witness_bodies[2];
+asm(".pushsection .data\n.balign 8\nwitness_bodies:\n"
+    ".quad _ZN6sample6Gadget5rightEv,_ZN6sample7Diamond6sharedEv\n.popsection");
+#endif
 static NOINLINE int via_left(sample::Left *p) { return p->left(); }
 static NOINLINE int via_right(sample::Right *p) { return p->common(); }
 static NOINLINE int via_shared(sample::Shared *p) { return p->shared(); }
@@ -101,11 +107,16 @@ static int (*volatile handlers[])() = {one, two};
 int main(int argc, char **) {
     if (!corpus_check()) return 83;
     using namespace sample;
+#if defined(__riscv) || (defined(_CALL_ELF) && _CALL_ELF == 1)
 #ifdef __riscv
     extern void right_body() asm("_ZN6sample6Gadget5rightEv");
     extern void shared_body() asm("_ZN6sample7Diamond6sharedEv");
-    printf("secondary_body " U64 "\n", (unsigned long long)address((Word)&right_body));
-    printf("shared_body " U64 "\n", (unsigned long long)address((Word)&shared_body));
+    const Word right_code = (Word)&right_body, shared_code = (Word)&shared_body;
+#else
+    const Word right_code = witness_bodies[0][0], shared_code = witness_bodies[1][0];
+#endif
+    printf("secondary_body " U64 "\n", (unsigned long long)address(right_code));
+    printf("shared_body " U64 "\n", (unsigned long long)address(shared_code));
 #endif
     Concrete concrete;
     if (concrete.pure() != 74) return 3;
