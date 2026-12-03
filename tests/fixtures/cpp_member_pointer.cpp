@@ -44,7 +44,7 @@ PlainField plain_fields[] = {&Plain::first, 0};
 
 __attribute__((noinline)) static int call(Both &o, Method m) { return (o.*m)(); }
 __attribute__((noinline)) static int call_base(Right &o, BaseMethod m) { return (o.*m)(); }
-#if defined(__IBMCPP__) || defined(__ibmxl__)
+#if defined(__IBMCPP__) || defined(__ibmxl__) || defined(__OPENCC__)
 extern "C" void _ZN5Right6directEv();
 extern "C" void _ZN4Both3ownEv();
 static const Word direct_words[] = {(Word)&_ZN5Right6directEv, (Word)&_ZN4Both3ownEv};

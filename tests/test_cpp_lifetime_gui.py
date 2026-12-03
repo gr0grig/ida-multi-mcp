@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from test_cpp_artifacts_gui import run
+from test_cpp_artifacts_gui import compile_open64_object, run
 from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
 
 pytestmark = pytest.mark.skipif(
@@ -19,6 +19,11 @@ def compile_elf(compiler, stripped, tmp_path, source):
     if arm:
         driver = "CPP_WSL_ARM32_GXX" if compiler == "gcc-arm" else "CPP_WSL_ARM32_CLANG"
         settings += [driver, "CPP_WSL_QEMU_ARM32", "CPP_WSL_ARM32_SYSROOT"]
+    open64 = {"open64": "CPP_WSL_OPEN64", "open64-424": "CPP_WSL_OPEN64_424"}.get(
+        compiler
+    )
+    if open64:
+        settings.append(open64)
     if compiler == "clang35":
         settings.append("CPP_WSL_CLANG35")
     if stripped:
@@ -31,7 +36,10 @@ def compile_elf(compiler, stripped, tmp_path, source):
         [*wsl, "wslpath", "-a", (FIXTURES / source).as_posix()],
         tmp_path,
     ).strip()
-    if compiler == "clang35":
+    if open64:
+        compile_open64_object(wsl, open64, FIXTURES / source, "-m64", tmp_path)
+        run([*wsl, "g++", "-no-pie", "fixture.o", "-o", "fixture"], tmp_path)
+    elif compiler == "clang35":
         # Jessie supplies the frontend and C++ headers. Use the same host linker as the layout tests.
         run(
             [
@@ -93,7 +101,9 @@ def compile_elf(compiler, stripped, tmp_path, source):
 
 
 @pytest.mark.parametrize("stripped", [False, True])
-@pytest.mark.parametrize("compiler", ["gcc", "clang35", "gcc-arm", "clang-arm"])
+@pytest.mark.parametrize(
+    "compiler", ["gcc", "clang35", "open64", "open64-424", "gcc-arm", "clang-arm"]
+)
 def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatch):
     arm = compiler.endswith("-arm")
     symbols, output = compile_elf(
@@ -120,12 +130,27 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
             ), registration
             # For this class the complete and base destructors share a body. Clang
             # ARM emits only D2. Require it to agree with D1 whenever both exist.
-            destructor = symbols["_ZN7TrackedD2Ev"] & mask
-            assert symbols.get("_ZN7TrackedD1Ev", destructor) & mask == destructor
-            assert registration["callback"] == hex(destructor)
-            assert registration["object_address"] == hex(
-                symbols[f"_ZZ{len(func)}{func}E8instance"]
+            destructor = (
+                symbols.get("_ZN7TrackedD2Ev", symbols.get("_ZN7TrackedD1Ev")) & mask
             )
+            assert symbols.get("_ZN7TrackedD1Ev", destructor) & mask == destructor
+            local = f"_ZZ{len(func)}{func}E8instance"
+            instances = [
+                addr
+                for name, addr in symbols.items()
+                if name == local
+                or (name.startswith(local + "_") and name[len(local) + 1 :].isdigit())
+            ]
+            (instance,) = map(hex, instances)
+            if compiler.startswith("open64"):
+                wrapper = "__tcf_0" if func == "first_static" else "__tcf_1"
+                assert registration["callback"] == hex(symbols[wrapper])
+                assert registration["object_address"] is None
+                assert registration["callback_callee"] == hex(destructor)
+                assert registration["callback_object"] == instance
+            else:
+                assert registration["callback"] == hex(destructor)
+                assert registration["object_address"] == instance
             assert registration["dso_handle"] == hex(symbols["__dso_handle"])
             assert {"guard_acquire", "guard_release"} <= {e["kind"] for e in events}
             callers.add(function)
@@ -158,17 +183,33 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
         if not stripped:
             assert len(callbacks) == 1, indirect
         assert all("callback" not in e for e in callbacks)
+        return registration
 
     with live_session(tmp_path / "fixture", load_exports=False) as client:
         verify(client)
         save_and_verify(client, saved)
     with live_session(saved, load_exports=False) as client:
-        verify(client)
+        registration = verify(client)
+        if compiler.startswith("open64") and stripped:
+            callsite = int(registration["callback_callsite"], 16)
+            client.python(f"""import ida_bytes
+load = ida_bytes.prev_head({callsite}, {int(registration["callback"], 16)})
+assert ida_bytes.get_bytes(load, 3) == bytes.fromhex("48 c7 c7")
+ida_bytes.patch_byte(load + 2, 0xc6)  # Write RSI instead of the first argument in RDI.""")
+            result = client.call(
+                "cpp_evidence", scope="function", addr=hex(symbols["second_static"])
+            )
+            (updated,) = [
+                e for e in result["observations"] if e["kind"] == "atexit_registration"
+            ]
+            assert updated["callback"] == registration["callback"]
+            assert "callback_callee" not in updated and "callback_object" not in updated
 
 
 @pytest.mark.parametrize("stripped", [False, True])
 @pytest.mark.parametrize(
-    "compiler", ["gcc", "clang", "clang35", "gcc-arm", "clang-arm"]
+    "compiler",
+    ["gcc", "clang", "clang35", "open64", "open64-424", "gcc-arm", "clang-arm"],
 )
 def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
     symbols, output = compile_elf(compiler, stripped, tmp_path, "itanium_throw.cpp")

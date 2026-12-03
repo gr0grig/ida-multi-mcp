@@ -78,6 +78,8 @@ CASES = (
     "vc2010-x64",
     "wdk71-x86",
     "wdk71-x64",
+    "open64-424-i386-elf",
+    "open64-424-x64-elf",
     "open64-i386-elf",
     "open64-x64-elf",
     "gcc9-elf",
@@ -201,6 +203,33 @@ def compile_atfe(src, folder):
     return folder / "fixture.elf", oracle
 
 
+def compile_open64_object(wsl, compiler_key, src, mode, folder):
+    src_path = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
+    # The 2011 frontend uses 32-bit stat and cannot open Windows-mounted source files.
+    stage = """import pathlib, shutil, subprocess, sys, tempfile
+source, compiler, mode, headers = sys.argv[1:]
+source = pathlib.Path(source)
+with tempfile.TemporaryDirectory() as work:
+    for name in (source.name, 'corpus.h'):
+        shutil.copyfile(source.parent / name, pathlib.Path(work) / name)
+    subprocess.run([compiler, mode, '-O1', '-fno-inline', '-Doverride=', *(['-isystem', headers] if headers else []), '-c', source.name, '-o', 'fixture.o'], cwd=work, check=True)
+    shutil.copyfile(pathlib.Path(work) / 'fixture.o', 'fixture.o')
+"""
+    run(
+        [
+            *wsl,
+            "python3",
+            "-c",
+            stage,
+            src_path,
+            os.environ[compiler_key],
+            mode,
+            os.environ.get("CPP_WSL_OPEN64_C_HEADERS", ""),
+        ],
+        folder,
+    )
+
+
 def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=()):
     src = src or FIXTURES / "cpp_artifacts.cpp"
     no_rtti = "no-rtti" in case
@@ -223,35 +252,17 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
     if case == "atfe-thumb-elf":
         binary, oracle = compile_atfe(src, folder)
     elif case.startswith("open64-"):
-        small = case == "open64-i386-elf"
-        keys = ["CPP_WSL_DISTRO", "CPP_WSL_OPEN64"]
+        small = "-i386-" in case
+        compiler_key = "CPP_WSL_OPEN64_424" if "-424-" in case else "CPP_WSL_OPEN64"
+        keys = ["CPP_WSL_DISTRO", compiler_key]
         if small:
             keys += ["CPP_WSL_MUSL32_CXX", "CPP_WSL_QEMU_I386"]
         for key in keys:
             if not os.environ.get(key):
                 pytest.skip("set " + key)
         wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
-        src_path = run([*wsl, "wslpath", "-a", src.parent.as_posix()], folder).strip()
-        # The 2011 frontend uses 32-bit stat and cannot open Windows-mounted source files.
-        stage = """import pathlib, shutil, subprocess, sys, tempfile
-source, compiler, mode = sys.argv[1:]
-with tempfile.TemporaryDirectory() as work:
-    for name in ('cpp_artifacts.cpp', 'corpus.h'):
-        shutil.copyfile(pathlib.Path(source) / name, pathlib.Path(work) / name)
-    subprocess.run([compiler, mode, '-O1', '-fno-inline', '-Doverride=', '-c', 'cpp_artifacts.cpp', '-o', 'fixture.o'], cwd=work, check=True)
-    shutil.copyfile(pathlib.Path(work) / 'fixture.o', 'fixture.o')
-"""
-        run(
-            [
-                *wsl,
-                "python3",
-                "-c",
-                stage,
-                src_path,
-                os.environ["CPP_WSL_OPEN64"],
-                "-m32" if small else "-m64",
-            ],
-            folder,
+        compile_open64_object(
+            wsl, compiler_key, src, "-m32" if small else "-m64", folder
         )
         linker = [os.environ["CPP_WSL_MUSL32_CXX"], "-static"] if small else ["g++"]
         run([*wsl, *linker, "-no-pie", "fixture.o", "-o", "fixture"], folder)

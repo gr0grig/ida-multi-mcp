@@ -31,6 +31,18 @@ FACTORY(FV, Interface, VirtualResult, virtual_output)
 FACTORY(VF, virtual Interface, FixedResult, fixed_output)
 FACTORY(VV, virtual Interface, VirtualResult, virtual_output)
 
+#ifdef __OPENCC__
+// Open64 5.0 drops file-scope assembly. These operands refer to the real ELF
+// entries without redeclaring them in the frontend that generates the thunks.
+static __attribute__((noinline)) Word method_address(unsigned index) {
+    Word methods[4];
+    asm("mov $_ZN2FF3getEi, %0" : "=r"(methods[0]));
+    asm("mov $_ZN2FV3getEi, %0" : "=r"(methods[1]));
+    asm("mov $_ZN2VF3getEi, %0" : "=r"(methods[2]));
+    asm("mov $_ZN2VV3getEi, %0" : "=r"(methods[3]));
+    return methods[index];
+}
+#else
 extern "C" const Word implementation_words[];
 #if __SIZEOF_POINTER__ == 8 || defined(__LP64__)
 #define PTR ".quad "
@@ -39,6 +51,7 @@ extern "C" const Word implementation_words[];
 #endif
 asm(".pushsection .data\n.balign 8\nimplementation_words:\n"
     PTR "_ZN2FF3getEi, _ZN2FV3getEi, _ZN2VF3getEi, _ZN2VV3getEi\n.popsection");
+#endif
 
 __attribute__((noinline)) Result *dispatch(Interface *obj, int n) { return obj->get(n); }
 
@@ -63,7 +76,11 @@ static int check(const char *label, unsigned index, Factory &object, Output &out
 #endif
     Word table = *reinterpret_cast<const Word *>(receiver);
     Word output_table = *reinterpret_cast<const Word *>(&output);
+#ifdef __OPENCC__
+    Word method = method_address(index);
+#else
     Word method = implementation_words[index];
+#endif
 #if defined(_CALL_ELF) && _CALL_ELF == 1
     method = *reinterpret_cast<const Word *>(method);
 #endif

@@ -1,6 +1,13 @@
 #include <stdio.h>
 #include <cxxabi.h>
 #include <typeinfo>
+#ifdef __OPENCC__
+// The old GNU runtime headers shipped with Open64 omit the C++ ABI throw declarations.
+namespace __cxxabiv1 {
+extern "C" void *__cxa_allocate_exception(__SIZE_TYPE__) throw();
+extern "C" void __cxa_throw(void *, std::type_info *, void (*)(void *)) __attribute__((noreturn));
+}
+#endif
 struct Error {
   int value;
   explicit Error(int n) : value(n) {}
@@ -15,8 +22,9 @@ extern "C" __attribute__((noinline)) void raise_number() { throw 43; }
 struct A { int value; };
 struct B { int value; };
 extern "C" __attribute__((noinline)) void raise_choice(bool first) {
-  if (first) throw A{11};
-  throw B{17};
+  if (first) { A value = {11}; throw value; }
+  B value = {17};
+  throw value;
 }
 
 extern "C" __attribute__((noinline)) void raise_dynamic(int n, std::type_info *type,

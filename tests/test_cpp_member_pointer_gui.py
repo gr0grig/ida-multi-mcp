@@ -115,6 +115,10 @@ def check_values(c, case, native, width, obj):
     "case",
     (
         "gcc-elf",
+        "open64-i386-elf",
+        "open64-x64-elf",
+        "open64-424-i386-elf",
+        "open64-424-x64-elf",
         "gcc-elf-stripped",
         "clang35-elf",
         "clang35-elf-stripped",
