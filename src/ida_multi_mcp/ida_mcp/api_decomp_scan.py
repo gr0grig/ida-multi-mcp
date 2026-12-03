@@ -1,0 +1,605 @@
+"""Read-only, evidence-based inspection of final Hex-Rays ctrees."""
+
+from collections import Counter, defaultdict
+from typing import Annotated
+import re
+
+import ida_bytes
+import ida_funcs
+import ida_hexrays as hx
+import ida_idaapi
+import ida_lines
+import ida_name
+import ida_problems
+import ida_segment
+import ida_typeinf
+import idautils
+
+from .rpc import tool
+from .sync import CancelledError, IDASyncError, idasync
+from .utils import parse_address
+
+BAD = ida_idaapi.BADADDR
+GROUPS = {
+    "names": ("function_name", "argument_name", "local_name"),
+    "layout": ("raw_fields", "object_type", "field_type", "table_element"),
+    "data": ("global_name", "absolute_memory", "untyped_constant"),
+    "prototypes": ("return_cast", "call_signature", "argument_type"),
+    "virtual_calls": ("method_table", "virtual_slot"),
+    "width": ("partial_value", "bit_coercion", "packed_bits"),
+    "control_flow": ("jumpout", "ida_problem", "decompile_failed", "warning"),
+    "uninitialized": ("uninitialized_local",),
+    "remnants": ("inline_assembly",),
+}
+BITS = re.compile(r"S?(?:HI|LO)(?:BYTE|WORD|DWORD)|S?(?:BYTE|WORD|DWORD)\d+")
+AUTO_DATA = re.compile(
+    r"(?:unk|off|dword|word|qword|byte|oword|xmmword|flt|dbl|stru|asc|jpt)_[0-9A-Fa-f]+"
+)
+AUTO_FN = re.compile(r"(?:sub_[0-9A-Fa-f]+|get_(?:dword|byte|word)_\w+)")
+PLACEHOLDER = re.compile(r"(?:field|gap|pad|unk)_[0-9a-fA-F]+")
+STUB = re.compile(r"(?:_+purecall|nullsub_\d+|ret[01]_?\w*)")
+RULES = {rule for rules in GROUPS.values() for rule in rules}
+
+
+def _select(kinds):
+    if isinstance(kinds, str):
+        kinds = [s.strip() for s in kinds.split(",")]
+    selected = set()
+    for kind in kinds:
+        if kind == "all":
+            selected.update(RULES)
+        elif kind in GROUPS:
+            selected.update(GROUPS[kind])
+        elif kind in RULES:
+            selected.add(kind)
+        else:
+            raise ValueError(f"Unknown kind {kind!r}. Choose from {GROUPS} or 'all'.")
+    if not selected:
+        raise ValueError("Choose at least one kind.")
+    return selected
+
+
+def _bare(e):
+    while e.op == hx.cot_cast:
+        e = e.x
+    return e
+
+
+def _root(e):
+    if e.op == hx.cot_var:
+        return ("local", e.v.idx)
+    if e.op == hx.cot_obj:
+        return ("global", e.obj_ea)
+    return None
+
+
+def _scale(t):
+    if t.is_ptr_or_array():
+        size = t.get_ptrarr_object().get_size()
+        if 0 < size < 0x10000000:
+            return size
+    return 1
+
+
+def _number(e):
+    e = _bare(e)
+    if e.op != hx.cot_num:
+        return None
+    n = e.numval()
+    bits = min(64, max(1, e.type.get_size()) * 8)
+    if e.type.is_signed() and n & (1 << (bits - 1)):
+        return (n & ((1 << bits) - 1)) - (1 << bits)
+    return n
+
+
+def _address(e):
+    """Normalize scalar, casted byte arithmetic and scaled pointer arithmetic."""
+    e = _bare(e)
+    if e.op == hx.cot_ref:
+        return _address(e.x)
+    if e.op in (hx.cot_add, hx.cot_sub, hx.cot_idx):
+        base, index = e.x, e.y
+        n = _number(index)
+        if n is None and e.op == hx.cot_add:
+            base, n = index, _number(base)
+        if n is None:
+            return None  # varying index or multiple roots
+        part = _address(base)
+        if part:
+            root, off = part
+            delta = n * _scale(base.type)
+            return root, off - delta if e.op == hx.cot_sub else off + delta
+        return None
+    root = _root(e)
+    return (root, 0) if root else None
+
+
+def _target_type(t):
+    return t.get_ptrarr_object() if t.is_ptr_or_array() else t
+
+
+def _generic(t):
+    base = _target_type(t)
+    return base.is_void() or base.is_integral() or base.empty()
+
+
+def _text(expr, cf):
+    return ida_lines.tag_remove(expr.print1(cf))[:200]
+
+
+def _children(e):
+    for used, child in ((hx.op_uses_x, "x"), (hx.op_uses_y, "y"), (hx.op_uses_z, "z")):
+        if used(e.op):
+            yield getattr(e, child)
+    if e.op == hx.cot_call:
+        yield from e.a
+
+
+def _table_slots(ea):
+    """Require consecutive entries resolving to actual function starts in one segment."""
+    seg = ida_segment.getseg(ea)
+    if not seg:
+        return []
+    size = 8 if seg.bitness == 2 else 4 if seg.bitness == 1 else 2
+    read = {2: ida_bytes.get_word, 4: ida_bytes.get_dword, 8: ida_bytes.get_qword}[size]
+    slots = []
+    for pos in range(ea, min(seg.end_ea, ea + size * 32) - size + 1, size):
+        if pos != ea and ida_bytes.has_user_name(ida_bytes.get_flags(pos)):
+            break
+        target = read(pos)
+        fn = ida_funcs.get_func(target)
+        if not fn or fn.start_ea != target:
+            break
+        slots.append((pos, target, ida_funcs.get_func_name(target)))
+    return slots
+
+
+class Inspection:
+    def __init__(self, func, selected, include_remnants):
+        self.func = func
+        self.ea = func.start_ea
+        self.selected = selected
+        self.include_remnants = include_remnants
+        self.rows = {}
+        self.access = defaultdict(list)
+        self.writes = set()
+        self.reads = defaultdict(list)
+        self.tables = {}
+        self.sources = {}
+        self.uses = defaultdict(list)
+        self.comparisons = defaultdict(set)
+        self.parents = {}
+
+    def add(self, rule, ea, evidence, *, status="review", subject=""):
+        if rule not in self.selected or (
+            status == "remnant" and not self.include_remnants
+        ):
+            return
+        ea = self.ea if ea == BAD else ea
+        key = (rule, ea, subject or evidence)
+        self.rows[key] = dict(
+            rule=rule,
+            status=status,
+            function=hex(self.ea),
+            ea=hex(ea),
+            evidence=evidence,
+        )
+        if subject:
+            self.rows[key]["subject"] = subject
+
+    def anchor(self, e):
+        while e.ea == BAD and e.index in self.parents:
+            e = self.parents[e.index]
+        return e.ea
+
+    def describe_root(self, root):
+        if root[0] == "local":
+            v = self.locals[root[1]]
+            return v.name, v.type()
+        name = ida_name.get_ea_name(root[1])
+        tif = ida_typeinf.tinfo_t()
+        import ida_nalt
+
+        ida_nalt.get_tinfo(tif, root[1])
+        return name or hex(root[1]), tif
+
+    def problem_list(self):
+        for start, end in idautils.Chunks(self.ea):
+            for kind in range(ida_problems.PR_END):
+                pos = ida_problems.get_problem(kind, start)
+                while pos != BAD and pos < end:
+                    label = ida_problems.get_problem_name(kind)
+                    self.add(
+                        "ida_problem",
+                        pos,
+                        f"{label}: {ida_problems.get_problem_desc(kind, pos) or label}",
+                    )
+                    pos = ida_problems.get_problem(kind, pos + 1)
+
+    def inspect(self):
+        if "ida_problem" in self.selected:
+            self.problem_list()
+        name = ida_funcs.get_func_name(self.ea)
+        if AUTO_FN.fullmatch(name):
+            self.add(
+                "function_name",
+                self.ea,
+                f"Generated function name {name}",
+                status="defect",
+            )
+        try:
+            self.cf = hx.decompile(
+                self.ea, flags=hx.DECOMP_NO_CACHE | hx.DECOMP_GXREFS_NOUPD
+            )
+        except hx.DecompilationFailure as exc:
+            self.add("decompile_failed", self.ea, str(exc), status="defect")
+            return str(exc)
+        if not self.cf:
+            self.add("decompile_failed", self.ea, "No cfunc returned", status="defect")
+            return "No cfunc returned"
+        self.cf.get_pseudocode()  # materializes item indexes and late warnings
+        self.locals = self.cf.get_lvars()
+        for w in self.cf.get_warnings():
+            rule = "jumpout" if w.id == hx.WARN_JUMPOUT else "warning"
+            self.add(rule, w.ea, w.text or f"Hex-Rays warning {w.id}")
+
+        exprs = []
+        for item in self.cf.treeitems:
+            if item.is_expr():
+                e = item.cexpr
+                exprs.append(e)
+                for child in _children(e):
+                    self.parents[child.index] = e
+            elif item.op == hx.cit_asm:
+                self.add(
+                    "inline_assembly",
+                    item.ea,
+                    "Inline assembly block in the final ctree",
+                    status="remnant",
+                )
+        for e in exprs:
+            self.expression(e)
+        self.finish()
+        return None
+
+    def expression(self, e):
+        op = e.op
+        if op == hx.cot_var:
+            self.reads[e.v.idx].append(e)
+        elif op == hx.cot_obj:
+            name = ida_name.get_ea_name(e.obj_ea)
+            if AUTO_DATA.fullmatch(name or ""):
+                self.add(
+                    "global_name",
+                    self.anchor(e),
+                    f"Referenced data at {hex(e.obj_ea)} uses {name}",
+                    status="defect",
+                    subject=name,
+                )
+            elif not name and not ida_funcs.get_func(e.obj_ea):
+                mapped = ida_segment.getseg(e.obj_ea) is not None
+                self.add(
+                    "absolute_memory",
+                    self.anchor(e),
+                    f"Absolute object at {hex(e.obj_ea)}, mapped={mapped}",
+                    status="review" if mapped else "remnant",
+                )
+        elif op in (hx.cot_ptr, hx.cot_idx):
+            p = _address(e.x if op == hx.cot_ptr else e)
+            if p:
+                root, off = p
+                self.access[root].append((off, e.type.get_size(), e))
+            elif op == hx.cot_ptr and _number(e.x) is not None:
+                addr = _number(e.x)
+                self.add(
+                    "absolute_memory",
+                    self.anchor(e),
+                    f"Dereference of numeric address {hex(addr)}",
+                    status="review" if ida_segment.getseg(addr) else "remnant",
+                )
+            if op == hx.cot_ptr:
+                self.table_element(e)
+        elif op in (hx.cot_memref, hx.cot_memptr):
+            tif = _target_type(e.x.type)
+            if tif.is_udt():
+                _, member = tif.get_udm_by_offset(e.m * 8)
+                if member and PLACEHOLDER.fullmatch(member.name):
+                    self.add(
+                        "field_type",
+                        self.anchor(e),
+                        f"Access to placeholder member {tif}.{member.name}",
+                    )
+        elif op == hx.cot_asg:
+            left, right = _bare(e.x), _bare(e.y)
+            if left.op == hx.cot_var:
+                self.writes.add(left.v.idx)
+                if right.op in (hx.cot_call, hx.cot_ref):
+                    self.sources[left.v.idx] = (right, e)
+            if left.op in (hx.cot_ptr, hx.cot_memptr, hx.cot_idx):
+                self.table_store(left, right, e)
+        elif op == hx.cot_ref:
+            base = _bare(e.x)
+            if base.op == hx.cot_var:
+                self.writes.add(base.v.idx)  # may be initialized indirectly
+        elif op == hx.cot_call:
+            self.call(e)
+        elif op == hx.cot_cast:
+            self.cast(e)
+        elif hx.is_relational(op):
+            for left, right in ((e.x, e.y), (e.y, e.x)):
+                root, n = _root(_bare(left)), _number(right)
+                if (
+                    root
+                    and n is not None
+                    and 255 < n < 0x80000000
+                    and not left.type.is_enum()
+                ):
+                    self.comparisons[root].add(n)
+        elif op == hx.cot_bor:
+            for a, b in ((e.x, e.y), (e.y, e.x)):
+                a, b = _bare(a), _bare(b)
+                if a.op == hx.cot_band and b.op == hx.cot_shl:
+                    mask, shift = _number(a.y), _number(b.y)
+                    if (
+                        mask is not None
+                        and shift
+                        and 0 < shift < 64
+                        and not (mask & (1 << shift))
+                    ):
+                        self.add(
+                            "packed_bits",
+                            self.anchor(e),
+                            _text(e, self.cf),
+                            status="remnant",
+                        )
+
+    def table_element(self, e):
+        addr = _bare(e.x)
+        if addr.op not in (hx.cot_add, hx.cot_idx):
+            return
+        for base, index in ((addr.x, addr.y), (addr.y, addr.x)):
+            base = _bare(base)
+            if base.op == hx.cot_ref:
+                base = _bare(base.x)
+            if base.op != hx.cot_obj or _number(index) is not None:
+                continue
+            tif = base.type
+            size = e.type.get_size()
+            if tif.is_ptr_or_array() and 1 <= _scale(tif) < size <= 16:
+                self.add(
+                    "table_element",
+                    self.anchor(e),
+                    f"{tif} indexed with a {size}-byte load: {_text(e, self.cf)}",
+                )
+
+    def table_store(self, left, right, e):
+        if right.op == hx.cot_ref:
+            right = _bare(right.x)
+        if right.op != hx.cot_obj:
+            return
+        if left.op == hx.cot_memptr:
+            addr = _address(left.x)
+            if left.m:
+                return
+        else:
+            addr = _address(left.x if left.op == hx.cot_ptr else left)
+        if not addr or addr[1]:
+            return
+        slots = _table_slots(right.obj_ea)
+        if not slots or (
+            len(slots) < 2 and "vft" not in ida_name.get_ea_name(right.obj_ea).lower()
+        ):
+            return
+        root = addr[0]
+        self.tables[root] = right.obj_ea
+        name = ida_name.get_ea_name(right.obj_ea)
+        unnamed = [
+            hex(ea)
+            for _, ea, n in slots
+            if AUTO_FN.fullmatch(n) and not STUB.fullmatch(n)
+        ]
+        if not name or AUTO_DATA.fullmatch(name) or unnamed:
+            self.add(
+                "method_table",
+                self.anchor(e),
+                f"Table {hex(right.obj_ea)} stored at object offset 0; {len(slots)} consecutive function pointers; unnamed targets {unnamed[:4]}",
+            )
+
+    def cast(self, e):
+        source = _bare(e.x)
+        if e.type.is_ptr() and _target_type(e.type).is_udt():
+            if source.op == hx.cot_call and _generic(source.type):
+                self.add(
+                    "return_cast",
+                    self.anchor(source),
+                    f"Call returns {source.type}; caller uses {e.type}: {_text(e, self.cf)}",
+                )
+            if source.op == hx.cot_var and _generic(source.type):
+                self.uses[source.v.idx].append((str(e.type), self.anchor(e)))
+
+    def call(self, e):
+        target = _bare(e.x)
+        if target.op == hx.cot_helper:
+            name = target.helper
+            if name == "JUMPOUT":
+                self.add("jumpout", self.anchor(e), _text(e, self.cf))
+            elif BITS.fullmatch(name):
+                self.add(
+                    "partial_value", self.anchor(e), _text(e, self.cf), status="remnant"
+                )
+            elif name.startswith(("__PAIR", "__SPAIR", "COERCE_")):
+                self.add(
+                    "bit_coercion", self.anchor(e), _text(e, self.cf), status="remnant"
+                )
+            if e.a.size() and (
+                BITS.fullmatch(name) or name in ("va_copy", "va_start", "__va_copy")
+            ):
+                arg = _bare(e.a[0])
+                parent = self.parents.get(e.index)
+                if arg.op == hx.cot_var and (
+                    not BITS.fullmatch(name)
+                    or (
+                        parent is not None
+                        and parent.op == hx.cot_asg
+                        and parent.x.index == e.index
+                    )
+                ):
+                    self.writes.add(arg.v.idx)
+            return
+        if target.op == hx.cot_ptr:
+            addr = _bare(target.x)
+            base = _bare(addr.x) if addr.op in (hx.cot_add, hx.cot_idx) else addr
+            if base.op == hx.cot_ptr and e.a.size():
+                obj = _root(_bare(base.x))
+                if obj and obj == _root(_bare(e.a[0])):
+                    self.add(
+                        "virtual_slot",
+                        self.anchor(e),
+                        f"Raw table dispatch on receiver passed as argument 1: {_text(e, self.cf)}",
+                    )
+        tif = _target_type(target.type)
+        details = ida_typeinf.func_type_data_t()
+        if tif.is_func() and tif.get_func_details(details):
+            if not tif.is_vararg_cc() and len(details) != len(e.a):
+                self.add(
+                    "call_signature",
+                    self.anchor(e),
+                    f"Declared {len(details)} arguments, ctree passes {len(e.a)}",
+                )
+        elif target.op != hx.cot_obj:
+            self.add(
+                "call_signature",
+                self.anchor(e),
+                f"Indirect target lacks a function prototype: {_text(e, self.cf)}",
+            )
+
+    def finish(self):
+        for idx, v in enumerate(self.locals):
+            used = self.reads.get(idx, [])
+            if v.is_arg_var or used:
+                if not v.name or re.fullmatch(r"[av]\d+", v.name):
+                    rule = "argument_name" if v.is_arg_var else "local_name"
+                    self.add(
+                        rule,
+                        v.defea,
+                        f"{v.name or '(unnamed)'}: {v.type()}",
+                        status="defect",
+                        subject=f"lvar {idx}",
+                    )
+            if used and idx not in self.writes and not v.is_arg_var and v.is_reg_var():
+                read = used[0]
+                parent = self.parents.get(read.index)
+                reason = "register local read with no ctree definition"
+                if parent is not None and parent.op == hx.cot_call:
+                    reason += f" in call to {_text(parent.x, self.cf)}"
+                self.add(
+                    "uninitialized_local", self.anchor(read), f"{v.name}: {reason}"
+                )
+            types = self.uses.get(idx, [])
+            if types and len({t for t, _ in types}) == 1 and v.is_arg_var:
+                self.add(
+                    "argument_type",
+                    types[0][1],
+                    f"{v.name}: declared {v.type()}, used as {types[0][0]}",
+                )
+        for root, accesses in self.access.items():
+            name, tif = self.describe_root(root)
+            if not _generic(tif):
+                continue
+            offsets = sorted({off for off, _, _ in accesses})
+            widths = sorted({size for _, size, _ in accesses})
+            if len(offsets) >= 3 or (len(offsets) > 1 and len(widths) > 1):
+                self.add(
+                    "raw_fields",
+                    self.anchor(accesses[0][2]),
+                    f"{name}: {tif}, constant byte offsets {offsets[:16]}, access widths {widths}",
+                    subject=name,
+                )
+            if root in self.tables and root[0] == "local":
+                source = self.sources.get(root[1])
+                evidence = f"{name}: {tif}, function table {hex(self.tables[root])} stored at object offset 0"
+                if source:
+                    evidence += f", source {_text(source[0], self.cf)}"
+                self.add("object_type", self.anchor(accesses[0][2]), evidence)
+        for root, values in self.comparisons.items():
+            if len(values) >= 2:
+                name, tif = self.describe_root(root)
+                if not tif.is_enum():
+                    self.add(
+                        "untyped_constant",
+                        self.ea,
+                        f"{name} compared against unnamed discriminants {sorted(values)[:12]}",
+                    )
+
+
+@tool
+@idasync
+def decomp_scan(
+    kinds: Annotated[
+        list[str] | str,
+        "Rule IDs or groups: names, layout, data, prototypes, virtual_calls, width, control_flow, uninitialized, remnants, all",
+    ] = "all",
+    addrs: Annotated[
+        list[str] | str,
+        "Functions to inspect; omit to page through the IDB function list",
+    ] = "",
+    offset: Annotated[int, "Zero-based function index in the selected input"] = 0,
+    count: Annotated[int, "Functions per page (1..100)"] = 10,
+    finding_offset: Annotated[int, "Finding offset within this function page"] = 0,
+    limit: Annotated[int, "Maximum returned findings (1..500)"] = 50,
+    include_remnants: Annotated[
+        bool,
+        "Include explained code-generation idioms alongside defects and review candidates",
+    ] = False,
+) -> dict:
+    """Find machine traces using fresh Hex-Rays ctrees, lvar and function types, table contents and IDA Problems. Findings include evidence, address and confidence class (defect/review/remnant). For a complete scan exhaust next_finding_offset before advancing next_offset; reset finding_offset on each new function page. Failures are reported separately."""
+    selected = _select(kinds)
+    if (
+        offset < 0
+        or finding_offset < 0
+        or not 1 <= count <= 100
+        or not 1 <= limit <= 500
+    ):
+        raise ValueError("Require nonnegative offsets, count 1..100 and limit 1..500")
+    items = ([addrs] if isinstance(addrs, str) and addrs else addrs) or []
+    total = len(items) if items else ida_funcs.get_func_qty()
+    end = min(total, offset + count)
+    findings, errors = [], []
+    counts = Counter()
+    seen = 0
+    for i in range(offset, end):
+        addr = items[i] if items else None
+        try:
+            func = (
+                ida_funcs.get_func(parse_address(addr))
+                if items
+                else ida_funcs.getn_func(i)
+            )
+            if not func:
+                raise ValueError("No function at this address")
+            addr = hex(func.start_ea)
+            scan = Inspection(func, selected, include_remnants)
+            failure = scan.inspect()
+            if failure:
+                errors.append({"addr": addr, "error": failure})
+            for row in scan.rows.values():
+                counts[row["rule"]] += 1
+                if finding_offset <= seen < finding_offset + limit:
+                    findings.append(row)
+                seen += 1
+        except (CancelledError, IDASyncError):
+            raise
+        except Exception as exc:
+            errors.append({"addr": addr, "error": str(exc)})
+    return {
+        "functions_total": total,
+        "functions_scanned": max(0, end - offset),
+        "errors": errors,
+        "counts": dict(counts),
+        "findings": findings,
+        "findings_total": seen,
+        "next_finding_offset": finding_offset + limit
+        if finding_offset + limit < seen
+        else None,
+        "next_offset": end if end < total else None,
+    }

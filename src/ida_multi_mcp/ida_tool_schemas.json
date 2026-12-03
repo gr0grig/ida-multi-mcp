@@ -894,6 +894,67 @@
     }
   },
   {
+    "name": "decomp_scan",
+    "description": "Find machine traces using fresh Hex-Rays ctrees, lvar and function types, table contents and IDA Problems. Findings include evidence, address and confidence class (defect/review/remnant). For a complete scan exhaust next_finding_offset before advancing next_offset; reset finding_offset on each new function page. Failures are reported separately.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kinds": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Rule IDs or groups: names, layout, data, prototypes, virtual_calls, width, control_flow, uninitialized, remnants, all"
+        },
+        "addrs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Functions to inspect; omit to page through the IDB function list"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Zero-based function index in the selected input"
+        },
+        "count": {
+          "type": "integer",
+          "description": "Functions per page (1..100)"
+        },
+        "finding_offset": {
+          "type": "integer",
+          "description": "Finding offset within this function page"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Maximum returned findings (1..500)"
+        },
+        "include_remnants": {
+          "type": "boolean",
+          "description": "Include explained code-generation idioms alongside defects and review candidates"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "decompile",
     "description": "Decompile one function to Hex-Rays pseudocode.\n\n    Use match or at_ea for a pseudocode window and matching-line count. Requires the\n    Hex-Rays decompiler. For many functions at once use decompile_to_file —\n    decompiling in a loop blocks the instance for every other caller.",
     "inputSchema": {
