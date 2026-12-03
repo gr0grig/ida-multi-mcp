@@ -91,3 +91,7 @@ Each context holds one baseline. A successful capture replaces it. Failed captur
 ## Structure fields
 
 Read `ida://struct/{name}` for exact `bit_offset` and `bit_size` alongside byte offset and size. For `set_type`, send an edit such as `{"kind":"field","struct":"Channel","field":"state","expected_type":"void *","ty":"State *","preview":true}`. Changes list the old and new bit offset, bit width and type. Omit preview to apply. Layout changes require `allow_resize=true`; IDA can reject overlaps. The plugin checks the current member type before applying and rereads the complete layout afterward.
+
+## Selecting a union member
+
+Call `union_selection(addr)` with an instruction address. Each visible union access has an expression ID, pseudocode line, selected member index and candidate members. To apply, send the same address, the current `expression_id` and a `member_index` from that expression. Reinspect after an edit. Hex-Rays stores selections per instruction; if it cannot reproduce the requested member without changing unrelated accesses at that address, the plugin restores the previous selection. A successful edit returns the verified pseudocode line.

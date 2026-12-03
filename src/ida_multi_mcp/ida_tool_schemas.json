@@ -3916,6 +3916,33 @@
     }
   },
   {
+    "name": "union_selection",
+    "description": "Inspect union accesses at an instruction or select a member for one expression.\n    Returns the verified pseudocode line. Conflicting address-wide choices are rolled back.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string",
+          "description": "Exact instruction address of a union member expression"
+        },
+        "expression_id": {
+          "type": "string",
+          "description": "Current expression ID from inspection; required to apply"
+        },
+        "member_index": {
+          "type": "integer",
+          "description": "Member index from inspection; omit to list expressions"
+        }
+      },
+      "required": [
+        "addr"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "xref_query",
     "description": "Query cross-references with direction and type filters.\n    direction='to' finds refs TO addr, 'from' finds refs FROM addr, 'both' finds all.\n    type_filter='code' shows only code xrefs, 'data' only data, 'all' shows both.\n    Supports dedup and pagination.",
     "inputSchema": {

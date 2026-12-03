@@ -1,5 +1,8 @@
 from typing import Annotated
 import struct
+import hashlib
+import ida_lines
+import ida_pro
 
 import ida_typeinf
 import ida_hexrays
@@ -334,6 +337,113 @@ def _set_local_type(ea, edit):
         raise ValueError("Local setting was saved, but decompilation did not confirm the requested type")
     return {"edit": edit, "ok": True, "error": None, "type": str(current[0].type()),
             "local_id": _local_id(ea, current[0])}
+
+
+def _union_accesses(cf, ea):
+    lines = cf.get_pseudocode()
+    accesses = []
+    for item in cf.treeitems:
+        if item.ea != ea or item.op not in (ida_hexrays.cot_memptr, ida_hexrays.cot_memref):
+            continue
+        expr = item.cexpr
+        node = expr
+        indices = []
+        ancestors = []
+        union = None
+        while node.op in (ida_hexrays.cot_memptr, ida_hexrays.cot_memref):
+            base = node.x.type
+            if node.op == ida_hexrays.cot_memptr:
+                base = base.get_pointed_object()
+            if base.is_union():
+                indices.append(node.m)
+                if union is None:
+                    if node.index != item.index:
+                        break
+                    union = base
+            ancestors.append(node.index)
+            node = node.x
+        if union is None:
+            continue
+        coords = cf.find_item_coords(item)
+        if not coords or not 0 <= coords[1] < len(lines):
+            continue
+        row = coords[1]
+        members = list(union.iter_udt())
+        if not 0 <= expr.m < len(members):
+            continue
+        line = ida_lines.tag_remove(lines[row].line)
+        key = (str(union), expr.x.dstr(), tuple(reversed(indices[1:])))
+        signature = repr((cf.entry_ea, ea, item.index, key, expr.m, line,
+                          [(m.name, str(m.type)) for m in members]))
+        token = hashlib.sha256(signature.encode("utf-8")).hexdigest()[:24]
+        public = {"expression_id": token, "expression": expr.dstr(), "line": line,
+                  "line_number": row + 1, "union": str(union), "selected": expr.m,
+                  "members": [{"index": j, "name": m.name, "type": str(m.type)}
+                              for j, m in enumerate(members)]}
+        accesses.append((public, key, indices[::-1], ancestors))
+    return accesses
+
+
+@tool
+@idasync
+def union_selection(
+    addr: Annotated[str, "Exact instruction address of a union member expression"],
+    expression_id: Annotated[str, "Current expression ID from inspection; required to apply"] = "",
+    member_index: Annotated[int, "Member index from inspection; omit to list expressions"] = -1,
+) -> dict:
+    """Inspect union accesses at an instruction or select a member for one expression.
+    Returns the verified pseudocode line. Conflicting address-wide choices are rolled back."""
+    ea = parse_address(addr)
+    cf = ida_hexrays.decompile(ea)
+    entry = cf.entry_ea
+    accesses = _union_accesses(cf, ea)
+    if member_index == -1 and not expression_id:
+        return {"addr": hex(ea), "expressions": [a[0] for a in accesses]}
+    selected = [a for a in accesses if a[0]["expression_id"] == expression_id]
+    if len(selected) != 1:
+        return {"error": "Select a current expression_id from this instruction"}
+    info, key, path, ancestors = selected[0]
+    if not 0 <= member_index < len(info["members"]):
+        return {"error": "Invalid member_index"}
+    if info["selected"] == member_index:
+        return {"changed": False, "line": info["line"]}
+    neighbors = [(k, row["selected"]) for row, k, _, chain in accesses
+                 if ancestors[0] not in chain and chain[0] not in ancestors]
+    occurrence = [a[0]["expression_id"] for a in accesses if a[1] == key].index(expression_id)
+    previous = ida_pro.intvec_t()
+    had_selection = cf.get_user_union_selection(ea, previous)
+    choice = ida_pro.intvec_t()
+    for index in path[:-1] + [member_index]:
+        choice.push_back(index)
+    verified = False
+    try:
+        cf.set_user_union_selection(ea, choice)
+        cf.save_user_unions()
+        ida_hexrays.mark_cfunc_dirty(entry)
+        fresh = ida_hexrays.decompile(entry)
+        current = _union_accesses(fresh, ea)
+        matching = [a for a in current if a[1] == key]
+        if occurrence < len(matching):
+            actual, _, _, chain = matching[occurrence]
+            remaining = [(k, row["selected"]) for row, k, _, other in current
+                         if chain[0] not in other and other[0] not in chain]
+            if actual["selected"] == member_index and remaining == neighbors:
+                verified = True
+                return {"changed": True, "line": actual["line"], "line_number": actual["line_number"],
+                        "member": actual["members"][member_index]}
+    finally:
+        if not verified:
+            if had_selection:
+                cf.set_user_union_selection(ea, previous)
+            else:
+                unions = cf.user_unions
+                it = ida_hexrays.user_unions_find(unions, ea)
+                end = ida_hexrays.user_unions_end(unions)
+                if it != end:
+                    ida_hexrays.user_unions_erase(unions, it)
+            cf.save_user_unions()
+            ida_hexrays.mark_cfunc_dirty(entry)
+    return {"error": "Hex-Rays could not isolate the requested selection"}
 
 
 def _member_layout(tif):
