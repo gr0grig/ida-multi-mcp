@@ -1,6 +1,7 @@
 # CLI Reference
 
-[← back to README](../README.md)
+Last updated: 2026-12-03
+[Documentation index](README.md)
 
 ## CLI Commands
 

@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-03
 
-[← back to README](../README.md)
+[Documentation index](README.md)
 
 ## Management Tools
 
@@ -40,11 +40,17 @@ Local, cross-instance binary code similarity — no cloud, no external service. 
 - **`similar_functions(instance_id, func, top_k=20, scope="binary"|"instances"|"all")`** — rank the most similar functions within the binary or across instances; returns a per-signal breakdown and confidence label.
 - **`compare_functions(a, b)`** — direct pairwise similarity between two functions (optionally across instances).
 
+## Reading strings by address
+
+Use `get_string` with an address from the disassembly or decompiler. For example, `get_string(instance_id="…", addrs="0x401000", encoding="utf-8", max_length=256)` reads up to 256 bytes looking for the terminator. Omit `encoding` to use IDA’s string information. With an explicit encoding, inspect the per-address error if decoding fails or the terminator falls outside the byte limit. See [the implementation](../src/ida_multi_mcp/ida_mcp/api_memory.py).
+
 ## Python Execution
 
 ### py_eval(instance_id, code, context_id="")
 
 Runs code on the selected IDA instance's main thread and returns `result`, `stdout`, and `stderr`. Omit `context_id` for a fresh namespace. Supply a context ID to retain user variables, function globals, mutable objects, and IDA imports. A final expression produces the result. Both modes use the same restricted builtins and IDA import policy.
+
+Invalid C declarations passed to `ida_typeinf.tinfo_t` during `py_eval` return a Python error in `stderr` without opening a dialog.
 
 ### py_context(instance_id, action, context_id="", name="")
 

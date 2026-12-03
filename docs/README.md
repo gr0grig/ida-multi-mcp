@@ -1,9 +1,18 @@
 # Documentation Hub
 
-Last updated: 2026-02-17
+Last updated: 2026-12-03
 Status: Active
 
 This document is the entry point for the `ida-multi-mcp` documentation.
+
+## User guides
+
+- [Installation and MCP client setup](installation.md)
+- [Command-line reference](cli.md)
+- [Tools, Python contexts and cancellation](tools.md)
+- [Troubleshooting](troubleshooting.md)
+- [Architecture](architecture.md)
+- [Function similarity](function-similarity-usage.md) and [performance](performance.md)
 
 ## Governance First
 - Governance entry: this file (`docs/README.md`)
