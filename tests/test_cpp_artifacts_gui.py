@@ -109,12 +109,23 @@ CASES = (
     "msvc-x64-no-rtti",
     "gcc-elf",
     "clang-elf",
+    "clang22-x64-elf",
+    "clang22-x64-elf-pie-stripped",
+    "clang22-x64-elf-no-rtti",
+    "clang22-x64-elf-relative-backward",
+    "clang22-x64-elf-relative-pie-stripped",
     "clang19-x64-elf",
     "clang19-x64-elf-relative-backward",
     "clang19-x64-elf-relative-pie-stripped",
     "clang-x64-elf-relative",
     "clang-x64-elf-relative-pie-stripped",
     "gcc14-elf",
+    "gcc15-x64-elf",
+    "gcc15-x64-elf-pie-stripped",
+    "gcc15-x64-elf-no-rtti",
+    "gcc16-x64-elf",
+    "gcc16-x64-elf-pie-stripped",
+    "gcc16-x64-elf-no-rtti",
     "clang35-elf",
     "clang35-elf-stripped",
     "icc-elf",
@@ -250,7 +261,9 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
     lld = []
     arm64 = case.startswith("arm64-elf")
     if relative_flags and not arm64:
-        setting = "CPP_WSL_LLD19" if case.startswith("clang19") else "CPP_WSL_LLD"
+        setting = {"clang19": "CPP_WSL_LLD19", "clang22": "CPP_WSL_LLD22"}.get(
+            case.split("-", 1)[0], "CPP_WSL_LLD"
+        )
         if not os.environ.get(setting):
             pytest.skip("set " + setting + " to the LLVM linker path")
         lld = ["--ld-path=" + os.environ[setting]]
@@ -398,14 +411,12 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
         wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
         src_path = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
         compiler = "clang++" if case.startswith("clang") else "g++"
-        if case.startswith("clang35"):
-            compiler = os.environ.get("CPP_WSL_CLANG35")
+        family = case.split("-", 1)[0]
+        if family in ("clang35", "clang19", "clang22", "gcc15", "gcc16"):
+            setting = "CPP_WSL_" + family.upper()
+            compiler = os.environ.get(setting)
             if not compiler:
-                pytest.skip("set CPP_WSL_CLANG35")
-        if case.startswith("clang19"):
-            if not os.environ.get("CPP_WSL_CLANG19"):
-                pytest.skip("set CPP_WSL_CLANG19")
-            compiler = os.environ["CPP_WSL_CLANG19"]
+                pytest.skip("set " + setting)
         cross = arm64 or case in ARM32 or case in ("musl32-elf", "ibm-xl-elf")
         if cross or case.startswith(("gcc9", "gcc48", "icc-", "icx-")):
             setting = (
@@ -449,7 +460,11 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
             ],
             folder,
         )
-        linker = compiler if cross or relative_flags else "g++"
+        linker = (
+            compiler
+            if cross or relative_flags or family in ("gcc15", "gcc16", "clang22")
+            else "g++"
+        )
         intel_lib = (
             os.environ.get("CPP_WSL_INTEL_LIBIRC") if case == "icc-elf" else None
         )

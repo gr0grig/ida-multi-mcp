@@ -24,8 +24,8 @@ def compile_elf(compiler, stripped, tmp_path, source):
     )
     if open64:
         settings.append(open64)
-    if compiler == "clang35":
-        settings.append("CPP_WSL_CLANG35")
+    if compiler in ("clang35", "clang22", "gcc15", "gcc16"):
+        settings.append("CPP_WSL_" + compiler.upper())
     if stripped:
         settings.append("CPP_LLVM_BIN")
     for key in settings:
@@ -57,9 +57,11 @@ def compile_elf(compiler, stripped, tmp_path, source):
         )
         run([*wsl, "g++", "-no-pie", "fixture.o", "-o", "fixture"], tmp_path)
     else:
-        driver_path = (
-            os.environ[driver] if arm else ("clang++" if compiler == "clang" else "g++")
-        )
+        driver_path = "clang++" if compiler == "clang" else "g++"
+        if arm:
+            driver_path = os.environ[driver]
+        elif compiler in ("clang22", "gcc15", "gcc16"):
+            driver_path = os.environ["CPP_WSL_" + compiler.upper()]
         run(
             [
                 *wsl,
@@ -102,7 +104,18 @@ def compile_elf(compiler, stripped, tmp_path, source):
 
 @pytest.mark.parametrize("stripped", [False, True])
 @pytest.mark.parametrize(
-    "compiler", ["gcc", "clang35", "open64", "open64-424", "gcc-arm", "clang-arm"]
+    "compiler",
+    [
+        "gcc",
+        "gcc15",
+        "gcc16",
+        "clang22",
+        "clang35",
+        "open64",
+        "open64-424",
+        "gcc-arm",
+        "clang-arm",
+    ],
 )
 def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatch):
     arm = compiler.endswith("-arm")
@@ -209,7 +222,18 @@ ida_bytes.patch_byte(load + 2, 0xc6)  # Write RSI instead of the first argument 
 @pytest.mark.parametrize("stripped", [False, True])
 @pytest.mark.parametrize(
     "compiler",
-    ["gcc", "clang", "clang35", "open64", "open64-424", "gcc-arm", "clang-arm"],
+    [
+        "gcc",
+        "gcc15",
+        "gcc16",
+        "clang",
+        "clang22",
+        "clang35",
+        "open64",
+        "open64-424",
+        "gcc-arm",
+        "clang-arm",
+    ],
 )
 def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
     symbols, output = compile_elf(compiler, stripped, tmp_path, "itanium_throw.cpp")
