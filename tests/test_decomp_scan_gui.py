@@ -336,6 +336,7 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
         c.types(
             consume="int __cdecl f(Pair *value)",
             forwarded="int __cdecl f(void *opaque)",
+            single_field="int __cdecl f(int opaque)",
             get_pair="void *__cdecl f(void)",
             pop_two="int __stdcall f(int first)",
             plus_reg="int __cdecl f(void)",
@@ -355,6 +356,7 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
                 "consume": "field_type",
                 "fetch": "absolute_memory",
                 "field_array": "pointer_stride",
+                "single_field": "raw_fields",
                 "forwarded": "argument_type",
                 "returned": "return_cast",
                 "read_word": "table_element",
@@ -385,14 +387,14 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
             f"import ida_funcs as f, ida_problems as p\nassert f.set_func_end({ea},{ea + 9})\nassert f.add_func({ea + 9},{ea + 12})\np.remember_problem(p.PR_ILLADDR,{ea},'test operand')"
         )
         c.verify_findings({"branch": "jumpout ida_problem"}, addrs=c.exports["branch"])
-        for name in ("get_word_12_sample", "get_byte_count", "do_x87"):
+        for name in ("get_word_12_sample", "Handler_02", "get_byte_count", "do_x87"):
             result = c.call(
                 "rename", batch={"func": {"addr": c.exports["do_x87"], "name": name}}
             )
             assert result["func"][0]["ok"]
             assert bool(
                 c.scan(addrs=c.exports["do_x87"], kinds="function_name")["findings"]
-            ) == name.startswith("get_word_")
+            ) == (name == "Handler_02" or name.startswith("get_word_"))
         c.python(
             f"import ida_funcs as f, ida_problems as p, ida_auto\nf.del_func({ea + 9})\nf.del_func({ea})\nassert f.add_func({ea},{ea + 12})\np.forget_problem(p.PR_ILLADDR,{ea})\nida_auto.plan_and_wait({ea},{ea + 12})"
         )
@@ -401,6 +403,7 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
             consume="int __cdecl f(const Pair *value)",
             returned="int __cdecl f(void)",
             forwarded="int __cdecl f(const Pair *value)",
+            single_field="int __cdecl f(const Pair *value)",
             get_pair="Pair *__cdecl f(void)",
             pop_two="int __stdcall f(int first, int second)",
             plus_reg="int __fastcall f(int first, int second)",

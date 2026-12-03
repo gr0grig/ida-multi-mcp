@@ -44,6 +44,7 @@ API unsigned __int64 halves(unsigned low, unsigned high) {
     return ((unsigned __int64) high << 32) | low;
 }
 API int field_array(int *values, int i) { return values[i + 8]; }
+API int single_field(Pair *value) { return value->denominator; }
 API __declspec(naked) unsigned char narrow_result(unsigned char value) {
     __asm { mov al, [esp+4] }
     __asm { ret }

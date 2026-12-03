@@ -64,6 +64,7 @@ AUTO_FN = re.compile(
 )
 PLACEHOLDER = re.compile(r"(?:field|gap|pad|unk)_[0-9a-fA-F]+")
 STUB = re.compile(r"(?:_+purecall|nullsub_\d+|ret[01]_?\w*)")
+NUMBERED_ROLE = re.compile(r"(?:handler|callback|hook|group|func)_?(\d+)", re.I)
 RULES = {rule for rules in GROUPS.values() for rule in rules}
 KIND_HELP = "Select all, a group, or individual rules. " + ". ".join(
     f"{group}: {', '.join(rules)}" for group, rules in GROUPS.items()
@@ -274,6 +275,21 @@ def _table_slots(ea):
     return slots
 
 
+def _named_by_table_index(ea, index):
+    """A numbered handler may have a real, recoverable slot number in the IDB."""
+    for ref in idautils.DataRefsTo(ea):
+        seg = ida_segment.getseg(ref)
+        if not seg or ida_bytes.is_code(ida_bytes.get_flags(ref)):
+            continue
+        size = 2 << seg.bitness
+        head = ida_bytes.get_item_head(ref)
+        if ref - head == size * index and ida_bytes.get_item_size(head) >= size * (
+            index + 1
+        ):
+            return True
+    return False
+
+
 class Inspection:
     def __init__(self, func, selected, visible_remnants):
         self.func = func
@@ -349,6 +365,14 @@ class Inspection:
                 f"Generated function name {name}",
                 status="defect",
             )
+        elif "function_name" in self.selected:
+            role = NUMBERED_ROLE.fullmatch(name)
+            if role and not _named_by_table_index(self.ea, int(role[1])):
+                self.add(
+                    "function_name",
+                    self.ea,
+                    f"Numbered role {name} has no corroborating slot in a defined pointer array; verify the number or identify its behavior",
+                )
         failure = hx.hexrays_failure_t()
         try:
             self.cf = hx.decompile(
@@ -906,6 +930,12 @@ class Inspection:
                 len(offsets) >= 3
                 or (len(offsets) > 1 and len(widths) > 1)
                 or (generic_receiver and any(offsets))
+                or (tif.is_integral() and any(offsets))
+                or (
+                    tif.is_ptr()
+                    and str(tif.get_pointed_object()) in {"_DWORD", "_QWORD", "_WORD"}
+                    and len(offsets) >= 2
+                )
             ):
                 self.add(
                     "raw_fields",

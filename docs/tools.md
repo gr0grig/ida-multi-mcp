@@ -86,7 +86,7 @@ Each finding has a rule ID, the function entry, the evidence address, an explana
 
 | Group | Rule IDs | Evidence |
 | --- | --- | --- |
-| `names` | `function_name`, `argument_name`, `local_name` | Function and callee names, arguments and locals that occur in the final tree |
+| `names` | `function_name`, `argument_name`, `local_name` | Generated function and callee names, numbered handler names without a matching defined table slot, arguments and locals in the final tree |
 | `layout` | `raw_fields`, `pointer_stride`, `field_type`, `type_conflict`, `object_type`, `table_element` | Byte offsets and access widths grouped by object, scalar address arithmetic with variable indices, placeholder members, casts between records, method-table stores and indexed loads wider than the declared element |
 | `data` | `global_name`, `absolute_memory`, `untyped_constant` | Referenced data symbols, raw addresses and unnamed discriminants in switch tables, comparisons and lowered subtraction chains |
 | `prototypes` | `return_cast`, `argument_type`, `call_signature`, `register_argument`, `return_width` | Caller/callee type evidence, Hex-Rays diagnostics and ABI checks. On x86-32 the scanner also checks stack cleanup at RET, incoming registers overwritten before use, and partial EAX definitions in straight-line leaf returns |
