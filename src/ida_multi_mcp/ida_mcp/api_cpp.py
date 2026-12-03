@@ -78,6 +78,23 @@ def _internal_null(pos, width):
 
 
 def _identify(parser, ea, candidates):
+    if ea % parser.width == 0 and not ida_ida.inf_is_be():
+        symbol = ida_name.get_ea_name(ea)
+        if symbol.startswith("__vtbl__"):
+            from .cpp_cfront import table
+
+            try:
+                info, slots = table(ea, parser.width, symbol, _code_target)
+                return (dict(info, cfront_slots=slots), []), None
+            except InvalidLayout as exc:
+                return None, str(exc)
+    if parser.metrowerks:
+        if ea % 4 or not _code_target(ea + 8, 4):
+            return None, "No aligned Metrowerks header followed by a method"
+        try:
+            return parser.metrowerks.table(ea), None
+        except InvalidLayout as exc:
+            return None, str(exc)
     if parser.gnu2 and ea % 4 == 0:
         getter = read_pointer(ea + 4, 4)
         if (
@@ -187,8 +204,26 @@ def _details(ea, parser, info, bases, offset, limit, obj):
     rows = []
     more_slots = False
     slot_base = int(info["first_slot"], 16) if "first_slot" in info else ea
+    cfront = info.pop("cfront_slots", None)
+    if cfront:
+        if obj is not None:
+            raise ValueError(
+                "The Cfront table symbol carries no complete-object displacement"
+            )
+        for i, (pos, target, delta, method_index) in enumerate(
+            cfront[offset:end], offset
+        ):
+            rows.append(
+                dict(
+                    _slot_row(i, pos, target),
+                    this_adjustment=delta,
+                    method_index=method_index,
+                    pointer_ea=hex(pos + parser.width),
+                )
+            )
+        more_slots = len(cfront) > end
     seg_end = ida_segment.getseg(ea).end_ea
-    for i in range(end + 1):
+    for i in range(0 if cfront else end + 1):
         pos = slot_base + i * parser.width
         if pos + parser.width > seg_end or (i and _table_symbol(pos)):
             break
@@ -271,7 +306,7 @@ def _details(ea, parser, info, bases, offset, limit, obj):
             if b["index"] < offset:
                 continue
             b = base_page[b["index"] - offset]
-            if info["evidence"] == "digital_mars_rtti":
+            if info["evidence"] in ("digital_mars_rtti", "metrowerks_rtti"):
                 b["object_offset"] = b["offset"]
                 continue
             if info["evidence"] == "watcom_rtti":
@@ -382,6 +417,17 @@ def _symbol(name):
     # MSVC embeds @@ in the mangled identifier. Import aliases retain the decorated name.
     if name.startswith("__imp_?"):
         raw = name[6:]
+    if raw.startswith("__vtbl__"):
+        return "cfront", "vtable_group"
+    if raw.startswith("__ptbl_vec__"):
+        return "cfront", "table_vector"
+    if ida_ida.inf_is_be() and ida_ida.inf_get_procname().lower() == "ppc":
+        for prefix, kind in (
+            ("__vt__", "vtable_group"),
+            ("__RTTI__", "type_descriptor"),
+        ):
+            if raw.startswith(prefix):
+                return "metrowerks", kind
     for prefix, kind in (
         ("__vt_", "vtable_group"),
         ("__tf", "type_getter"),
@@ -449,7 +495,17 @@ def _symbol_detail(ea, parser, ident, offset, limit):
     info = _symbol_row(ea, name, ident)
     kind = ident[1]
     w = parser.width
-    if ident[0] == "gnu2":
+    if ident[0] == "metrowerks":
+        if kind == "type_descriptor":
+            rows = parser.metrowerks.hierarchy(ea)
+            info.update(
+                class_name=rows[0]["name"],
+                bases=rows[offset : offset + limit],
+                base_count=len(rows),
+                next_offset=offset + limit if len(rows) > offset + limit else None,
+            )
+        return info
+    if ident[0] in ("gnu2", "cfront"):
         return info
     if kind == "type_info":
         name, raw, type_kind = parser.itanium.type_header(ea)
@@ -583,6 +639,16 @@ def _function_evidence(ea, parser, offset, limit):
         return dict(
             recognized=False, address=hex(ea), reason="No function at this address"
         )
+    requested = func.start_ea
+    if func.flags & ida_funcs.FUNC_THUNK:
+        dest = ida_funcs.calc_thunk_func_target(func)
+        if isinstance(dest, tuple):
+            dest = dest[0]
+        body = (
+            ida_funcs.get_func(dest) if dest not in (None, ida_idaapi.BADADDR) else None
+        )
+        if body and body.start_ea == dest:
+            func = body
     try:
         cf = hx.decompile(
             func.start_ea, None, hx.DECOMP_NO_CACHE | hx.DECOMP_GXREFS_NOUPD
@@ -748,7 +814,12 @@ def _function_evidence(ea, parser, offset, limit):
             )
     ident = _symbol(ida_funcs.get_func_name(func.start_ea))
     return dict(
-        address=hex(func.start_ea),
+        address=hex(requested),
+        **(
+            {"analyzed_address": hex(func.start_ea)}
+            if func.start_ea != requested
+            else {}
+        ),
         recognized=True,
         role=ident[1] if ident else None,
         observations=observations[offset : offset + limit],
@@ -761,16 +832,15 @@ def _function_evidence(ea, parser, offset, limit):
 @idasync
 def cpp_evidence(
     addr: Annotated[
-        str, "Vftable address point (first method pointer). Omit to discover tables"
+        str,
+        "Table address point, ABI symbol, or function entry for the selected scope. Cfront, GNU 2 and Metrowerks use the table header. Omit for discovery.",
     ] = "",
     start: Annotated[str, "Inclusive discovery cursor from next_start"] = "",
     count: Annotated[
-        int, "Maximum aligned data words to inspect per discovery page (1..16384)"
+        int, "Discovery budget per page (1..16384 words, names, or DOS store targets)"
     ] = 4096,
-    limit: Annotated[int, "Maximum tables or entries per result list (1..100)"] = 20,
-    offset: Annotated[
-        int, "First slot, base and code reference for an exact table"
-    ] = 0,
+    limit: Annotated[int, "Maximum rows per result list (1..100)"] = 20,
+    offset: Annotated[int, "First row in each detail list for an exact address"] = 0,
     include_candidates: Annotated[
         bool,
         "Include code-referenced function arrays with at least two slots when RTTI and vftable symbols are missing",
@@ -784,21 +854,83 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Find C++ vtables, RTTI, base displacements and thunk targets in MSVC and Itanium ABI x86/x64 binaries. Call analysis_wait first. Follow next_start even on empty discovery pages. For a table address, follow next_offset and inspect evidence before assigning class or lifetime roles."""
+    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records. DOS small-model near tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
-    if (
-        ida_ida.inf_is_be()
-        or (
-            ida_ida.inf_get_procname() != "metapc"
-            and not (
-                ida_ida.inf_get_procname().lower() == "arm" and ida_ida.inf_is_64bit()
+    if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
+        from .cpp_dos import near_tables, table_detail
+
+        if (
+            scope not in ("auto", "tables", "symbols", "function")
+            or (addr and start)
+            or ((offset or object_addr) and not addr)
+        ):
+            raise ValueError("Invalid 16-bit query scope, address or cursor")
+        if scope == "function" or object_addr:
+            raise ValueError(
+                "16-bit small-model queries support near-table candidates and named symbols"
             )
+        if scope == "symbols" or start.startswith("symbols:"):
+            if scope == "tables":
+                raise ValueError("Symbol cursor used for a table scan")
+            if addr:
+                ea = parse_address(addr)
+                sym = ida_name.get_ea_name(ea)
+                ident = _symbol(sym)
+                return (
+                    dict(recognized=True, **_symbol_row(ea, sym, ident))
+                    if ident
+                    else dict(recognized=False, address=hex(ea))
+                )
+            return _symbol_page(
+                parse_address(start.removeprefix("symbols:")) if start else 0,
+                count,
+                limit,
+            )
+        stores, code = near_tables() if include_candidates else ({}, None)
+        if addr:
+            ea = parse_address(addr)
+            entry = table_detail(ea, stores, code, offset, limit)
+            return (
+                dict(recognized=True, **entry)
+                if entry
+                else dict(
+                    recognized=False,
+                    address=hex(ea),
+                    reason="No supported near table candidate. Use include_candidates for RTTI-free tables.",
+                )
+            )
+        cursor = parse_address(start) if start else 0
+        tables = []
+        scanned = 0
+        for ea in sorted(stores):
+            if ea < cursor:
+                continue
+            if len(tables) == limit or scanned == count:
+                return dict(tables=tables, scanned=scanned, next_start=hex(ea))
+            scanned += 1
+            if table_detail(ea, stores, code, 0, 2):
+                tables.append(
+                    dict(address=hex(ea), evidence="near_function_table_candidate")
+                )
+        return dict(
+            tables=tables,
+            scanned=scanned,
+            next_start="symbols:0x0" if scope == "auto" else None,
         )
-        or not (ida_ida.inf_is_32bit_exactly() or ida_ida.inf_is_64bit())
-    ):
+    proc = ida_ida.inf_get_procname().lower()
+    if ida_ida.inf_is_be():
+        supported = proc == "ppc" and ida_ida.inf_is_32bit_exactly()
+    else:
+        supported = (
+            proc == "metapc"
+            and (ida_ida.inf_is_32bit_exactly() or ida_ida.inf_is_64bit())
+            or proc in ("arm", "ppcl")
+            and ida_ida.inf_is_64bit()
+        )
+    if not supported:
         return {
-            "error": "Supported databases are little-endian x86, x86-64 and AArch64"
+            "error": "Supported databases are x86, x86-64, little-endian AArch64 and PowerPC64 ELFv2, and big-endian PowerPC32 Metrowerks EABI"
         }
     width = 8 if ida_ida.inf_is_64bit() else 4
     parser = TableParser(width)
@@ -858,6 +990,7 @@ def cpp_evidence(
         if seg.end_ea <= cursor or seg.type not in (
             ida_segment.SEG_DATA,
             ida_segment.SEG_BSS,
+            ida_segment.SEG_CODE,
         ):
             continue
         first = (max(cursor, seg.start_ea) + width - 1) // width * width
@@ -872,6 +1005,10 @@ def cpp_evidence(
             if scanned == count or len(tables) == limit:
                 return dict(tables=tables, scanned=scanned, next_start=hex(ea))
             scanned += 1
+            if seg.type == ida_segment.SEG_CODE and ida_bytes.is_code(
+                ida_bytes.get_flags(ea)
+            ):
+                continue
             identified, _ = _identify(parser, ea, include_candidates)
             if identified:
                 info, bases = identified

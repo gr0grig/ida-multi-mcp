@@ -1,3 +1,4 @@
+#include "corpus.h"
 /* Native oracle. Print RVAs on Windows and linked addresses in non-PIE ELF files. */
 extern "C" int printf(const char *, ...);
 #ifdef _MSC_VER
@@ -74,6 +75,7 @@ static NOINLINE int one() { return 1; }
 static NOINLINE int two() { return 2; }
 static int (*volatile handlers[])() = {one, two};
 int main(int argc, char **) {
+    if (!corpus_check()) return 83;
     using namespace sample;
     Concrete concrete;
     if (concrete.pure() != 74) return 3;

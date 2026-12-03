@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from cpp_recovery_checks import check_recovery
 from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
 
 
@@ -27,6 +28,9 @@ CASES = (
     "gcc-elf",
     "clang-elf",
     "gcc14-elf",
+    "icc-elf",
+    "icx-elf",
+    "ibm-xl-elf",
     "gcc-elf-stripped",
     "gcc-elf-no-rtti",
     "gcc-elf-pie",
@@ -52,13 +56,16 @@ def compile_fixture(case, folder):
         wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
         src_path = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
         compiler = "clang++" if case.startswith("clang") else "g++"
-        cross = case in ("musl32-elf", "arm64-elf")
-        if cross or case.startswith(("gcc9", "gcc48")):
+        cross = case in ("musl32-elf", "arm64-elf", "ibm-xl-elf")
+        if cross or case.startswith(("gcc9", "gcc48", "icc-", "icx-")):
             setting = {
                 "musl32-elf": "CPP_WSL_MUSL32_CXX",
                 "arm64-elf": "CPP_WSL_ARM64_CXX",
                 "gcc9-elf": "CPP_WSL_LEGACY_CXX",
                 "gcc48-elf": "CPP_WSL_GCC48",
+                "ibm-xl-elf": "CPP_WSL_XLC",
+                "icc-elf": "CPP_WSL_ICPC",
+                "icx-elf": "CPP_WSL_ICPX",
             }[case]
             compiler = os.environ.get(setting)
             if not compiler:
@@ -83,6 +90,11 @@ def compile_fixture(case, folder):
             folder,
         )
         linker = compiler if cross else "g++"
+        intel_lib = (
+            os.environ.get("CPP_WSL_INTEL_LIBIRC") if case == "icc-elf" else None
+        )
+        if case == "icc-elf" and not intel_lib:
+            pytest.skip("set CPP_WSL_INTEL_LIBIRC to the ICC static support library")
         run(
             [
                 *wsl,
@@ -90,13 +102,20 @@ def compile_fixture(case, folder):
                 "-pie" if "pie" in case else "-no-pie",
                 *(["-static"] if case == "musl32-elf" else []),
                 "fixture.o",
+                *([intel_lib] if intel_lib else []),
                 "-o",
                 "fixture",
             ],
             folder,
         )
         runner = []
-        if case == "arm64-elf":
+        if case == "ibm-xl-elf":
+            runner = [
+                os.environ["CPP_WSL_QEMU_PPC64"],
+                "-L",
+                os.environ["CPP_WSL_PPC64_SYSROOT"],
+            ]
+        elif case == "arm64-elf":
             runner = [
                 os.environ["CPP_WSL_QEMU_ARM64"],
                 "-L",
@@ -359,8 +378,10 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
         assert (
             page["tables"][0]["address"] == hex(ea) and int(page["next_start"], 16) > ea
         )
+        check_recovery(c)
         save_and_verify(c, saved)
     with gui(saved, load_exports=False) as c:
+        check_recovery(c, reopen=True)
         after = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
         assert (
             after["recognized"]
@@ -433,8 +454,10 @@ def test_macho_cpp_evidence(target, tmp_path, monkeypatch):
 
     with gui(binary, load_exports=False) as c:
         verify(c)
+        check_recovery(c)
         save_and_verify(c, saved)
     with gui(saved, load_exports=False) as c:
+        check_recovery(c, reopen=True)
         verify(c)
 
 

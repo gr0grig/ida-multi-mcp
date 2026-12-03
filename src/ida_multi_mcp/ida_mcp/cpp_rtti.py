@@ -1,5 +1,6 @@
-"""Decode little-endian C++ ABI metadata in the current IDB."""
+"""Decode compiler-specific C++ ABI metadata in the current IDB."""
 
+import re
 from struct import unpack
 
 import ida_bytes
@@ -25,14 +26,18 @@ def read_bytes(ea, size):
 
 def read_pointer(ea, width):
     data = read_bytes(ea, width)
-    return int.from_bytes(data, "little") if data else None
+    return (
+        int.from_bytes(data, "big" if ida_ida.inf_is_be() else "little")
+        if data
+        else None
+    )
 
 
 def read_record(ea, fmt, size):
     data = read_bytes(ea, size)
     if not data:
         raise InvalidLayout(f"Unavailable {size}-byte record at {ea:#x}")
-    return unpack("<" + fmt, data)
+    return unpack((">" if ida_ida.inf_is_be() else "<") + fmt, data)
 
 
 def _type_name(ea, width):
@@ -250,11 +255,28 @@ class ItaniumRtti:
             meta = read_pointer(vptr - w, w)
             encoded = self.encoded_name(meta) if meta else ""
             kind = _ITANIUM_KINDS.get(encoded)
+            if encoded.startswith("$__cxxabiv1@"):
+                # Clang-enhanced BCC32 retains Borland names in Itanium type_info.
+                impl = encoded.split("@", 1)[1]
+                kind = _ITANIUM_KINDS.get(f"N10__cxxabiv1{len(impl)}{impl}E")
         if not kind:
             raise InvalidLayout("Unresolved Itanium class_type_info implementation")
         raw = self.encoded_name(td).removeprefix("*")
         if not raw or len(raw) > 1000:
             raise InvalidLayout("Invalid Itanium type name")
+        if (
+            raw.startswith("$")
+            and all(ch.isprintable() for ch in raw)
+            and "\ufffd" not in raw
+        ):
+            mask = (ida_name.MNG_LONG_FORM & ~ida_name.M_COMPILER) | ida_name.MT_BORLAN
+            pretty = ida_name.demangle_name("@" + raw[1:] + "@probe$qqrv", mask) or ""
+            name = (
+                pretty.partition("::probe(")[0].removeprefix("__fastcall ")
+                if "::probe(" in pretty
+                else raw[1:].replace("@", "::")
+            )
+            return name, raw, kind
         pretty = ida_name.demangle_name("_ZTS" + raw, ida_name.MNG_SHORT_FORM)
         if not pretty:
             raise InvalidLayout("Invalid Itanium type encoding")
@@ -276,7 +298,9 @@ class ItaniumRtti:
             links.append((read_pointer(td + 2 * w, w), 0, False, True))
         elif kind == "vmi":
             flags, count = read_record(td + 2 * w, "2I", 8)
-            if flags & ~3 or not 1 <= count <= 1024:
+            # IBM XL sets bit 3 on ELFv2 PowerPC class hierarchies. Preserve it in the result.
+            allowed = 11 if ida_ida.inf_get_procname().lower() == "ppcl" else 3
+            if flags & ~allowed or not 1 <= count <= 1024:
                 raise InvalidLayout("Invalid Itanium multiple inheritance header")
             for i in range(count):
                 pos = td + 2 * w + 8 + i * 2 * w
@@ -675,6 +699,71 @@ class Gnu2Rtti:
         ), bases
 
 
+class MetrowerksRtti:
+    """PowerPC EABI RTTIVTableHeader and type_info_base_list (MWRTTI)."""
+
+    def type_name(self, td):
+        if not td or td % 4:
+            raise InvalidLayout("Invalid Metrowerks type descriptor")
+        name = read_cstring(read_pointer(td, 4))
+        if not name or not re.fullmatch(r"[a-zA-Z_$][\w:$<>,*& ()\[\].+-]*", name):
+            raise InvalidLayout("Invalid Metrowerks class name")
+        return name
+
+    def hierarchy(self, td):
+        rows = [
+            dict(index=0, type_descriptor=hex(td), name=self.type_name(td), offset=0)
+        ]
+        pos = read_pointer(td + 4, 4)
+        if pos is None or pos % 4:
+            raise InvalidLayout("Invalid Metrowerks base list")
+        if not pos:
+            return rows
+        group_left = 0
+        while len(rows) < 512:
+            child = read_pointer(pos, 4)
+            if child == 0 and not group_left:
+                return rows
+            disp = read_pointer(pos + 4, 4)
+            if not child or disp is None:
+                raise InvalidLayout("Truncated Metrowerks base list")
+            row = dict(
+                index=len(rows),
+                name=self.type_name(child),
+                type_descriptor=hex(child),
+                offset=disp & 0x7FFFFFFF,
+            )
+            if disp & 0x80000000:
+                count = read_pointer(pos + 8, 4)
+                if group_left or count is None or count > 510 - len(rows):
+                    raise InvalidLayout("Invalid Metrowerks ambiguous base group")
+                group_left = count
+                group = len(rows)
+                row.update(ambiguous_or_inaccessible=True, public_base_count=count)
+                pos += 4
+            elif group_left:
+                row["access_group"] = group
+                group_left -= 1
+            if row["offset"] > 0xFFFFFF:
+                raise InvalidLayout("Implausible Metrowerks base displacement")
+            rows.append(row)
+            pos += 8
+        raise InvalidLayout("Unterminated Metrowerks base list")
+
+    def table(self, address):
+        td, top = read_record(address, "Ii", 8)
+        if top > 0 or top < -0xFFFFFF:
+            raise InvalidLayout("Invalid Metrowerks complete-object displacement")
+        rows = self.hierarchy(td)
+        return dict(
+            evidence="metrowerks_rtti",
+            class_name=rows[0]["name"],
+            type_descriptor=hex(td),
+            vfptr_offset=-top,
+            first_slot=hex(address + 8),
+        ), rows
+
+
 class TableParser:
     def __init__(self, width):
         self.width = width
@@ -683,6 +772,13 @@ class TableParser:
         self.gnu2 = (
             Gnu2Rtti()
             if width == 4 and ida_ida.inf_get_procname() == "metapc"
+            else None
+        )
+        self.metrowerks = (
+            MetrowerksRtti()
+            if width == 4
+            and ida_ida.inf_is_be()
+            and ida_ida.inf_get_procname().lower() == "ppc"
             else None
         )
         self.decoders = [("msvc", self.msvc), ("itanium", self.itanium)]

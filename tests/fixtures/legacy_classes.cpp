@@ -1,3 +1,4 @@
+#include "corpus.h"
 #ifdef LEGACY_GNU
 extern "C" int printf(const char *, ...);
 extern "C" void *memcpy(void *, const void *, unsigned);
@@ -34,10 +35,11 @@ static void report(const char *label, void *top, void *part) {
 #else
     Word method = slots[0];
 #endif
-    printf("%s %lu %ld %lu\n", label, (Word)slots, (char *)part - (char *)top, method);
+    printf("%s %lu %ld %lu\n", label, (Word)slots, (long)((char *)part - (char *)top), method);
 }
 
 int main(int argc, char **) {
+    if (!corpus_check()) return 83;
     using namespace sample;
     Gadget gadget;
     Diamond diamond;
@@ -61,8 +63,8 @@ int main(int argc, char **) {
     report("shared", &diamond, shared);
     report("template", &box, static_cast<Left *>(&box));
     printf("handlers %lu\n", (Word)&handlers);
-    printf("offsets %ld %ld %ld\n", (char *)(Arm *)&diamond - (char *)&diamond,
-           (char *)(Other *)&diamond - (char *)&diamond, (char *)shared - (char *)&diamond);
+    printf("offsets %ld %ld %ld\n", (long)((char *)(Arm *)&diamond - (char *)&diamond),
+           (long)((char *)(Other *)&diamond - (char *)&diamond), (long)((char *)shared - (char *)&diamond));
     printf("top %lu\n", (Word)&diamond);
     printf("object");
     for (unsigned i = 0; i < sizeof(diamond); i += sizeof(Word)) {

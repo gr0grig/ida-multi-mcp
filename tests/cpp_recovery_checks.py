@@ -1,0 +1,198 @@
+"""Live record, union, bitfield and prototype checks shared by every synthetic ABI fixture."""
+
+import ast
+
+
+def check_recovery(c, *, reopen=False):
+    ((match,),) = [
+        r["matches"] for r in c.call("find_bytes", patterns='"MCP-layout-v1!"', limit=2)
+    ]
+    index = int(match, 16)
+    values = ast.literal_eval(
+        c.python(f"""import ida_bytes, ida_segment, idautils, ida_ida
+layout=list(ida_bytes.get_bytes({index + 16},16))
+width=layout[0]
+order='big' if ida_ida.inf_is_be() else 'little'
+pointers=[int.from_bytes(ida_bytes.get_bytes({index + 32}+i*width,width),order) for i in range(7)]
+layout[5:9]=[v-pointers[0] for v in pointers[3:]]
+pointers=pointers[:3]
+if width==2:
+    dat=ida_segment.get_segm_base(ida_segment.getseg({index}))
+    cs=[ida_segment.get_segm_base(ida_segment.getseg(i)) for i in idautils.Segments() if ida_segment.getseg(i).type==ida_segment.SEG_CODE]
+    assert len(cs)==1
+    pointers=[pointers[0]+dat,pointers[1]+cs[0],pointers[2]+cs[0]]
+print([layout,pointers,order])""")
+    )
+    layout, (packet, reader, target), order = values
+    width, fn_width, bits_size, inner_size, packet_size, bits, inner, cb, tail = layout[
+        :9
+    ]
+    assert width == fn_width and bits_size in (2, 4) and inner_size == 4, layout
+    # Preserve the compiler's independently recorded padding, including the tail padding.
+    fields = []
+    prev = 0
+    for start, size, decl in [
+        (0, 1, "unsigned char version"),
+        (bits, bits_size, "McpBits flags"),
+        (inner, 4, "McpInner inner"),
+        (cb, width, "McpCallback callback"),
+        (tail, 2, "short tail"),
+    ]:
+        assert start >= prev, (decl, layout)
+        if start > prev:
+            fields.append(f"unsigned char pad{prev}[{start - prev}]")
+        fields.append(decl)
+        prev = start + size
+    if packet_size > prev:
+        fields.append(f"unsigned char pad{prev}[{packet_size - prev}]")
+    if not reopen:
+        bit_unit = "short" if bits_size == 2 else "int"
+        c.declare(
+            f"struct McpBits {{ unsigned {bit_unit} kind:3; signed {bit_unit} delta:5; unsigned {bit_unit} count:8; }};",
+            "union McpCell { unsigned short word; unsigned char bytes[2]; };",
+            "struct McpInner { McpCell lane[2]; };",
+            "typedef int (__cdecl "
+            + ("__near " if width == 2 else "")
+            + "*McpCallback)(const McpInner *record, unsigned which);",
+            "struct __attribute__((packed)) McpPacket { " + "; ".join(fields) + "; };",
+        )
+        # Small-model near calls can be invisible to autoanalysis. The native witness
+        # records both real function entries independently, including in stripped builds.
+        c.python(f"""import ida_funcs, ida_nalt
+for ea in sorted({[reader, target]}):
+    owner=ida_funcs.get_func(ea)
+    if owner and owner.start_ea < ea:
+        assert ida_funcs.set_func_end(owner.start_ea,ea),hex(ea)
+    if not ida_funcs.get_func(ea):
+        assert ida_funcs.add_func(ea),hex(ea)
+    ida_nalt.del_tinfo(ea)""")
+        entries = [hex(reader), hex(target)]
+        scan = c.call(
+            "decomp_scan", addrs=entries, kinds="function_prototype", count=2, limit=8
+        )
+        assert not scan["errors"] and {
+            row["function"] for row in scan["findings"]
+        } == set(entries), scan
+        c.edit(
+            "set_type",
+            edits=[
+                dict(kind="global", addr=hex(packet), ty="McpPacket"),
+                dict(
+                    kind="function",
+                    addr=hex(reader),
+                    signature="int __cdecl corpus_read(const McpPacket *packet, unsigned which)",
+                ),
+                dict(
+                    kind="function",
+                    addr=hex(target),
+                    signature="int __cdecl corpus_target(const McpInner *record, unsigned which)",
+                ),
+            ],
+        )
+        if width > 2:
+
+            def change_callback(ty):
+                previous = c.python("""import ida_typeinf as t
+owner=t.tinfo_t()
+assert owner.get_named_type(None,'McpPacket')
+idx,member=owner.get_udm('callback')
+assert idx>=0
+print(member.type)""")
+                c.edit(
+                    "set_type",
+                    edits=[
+                        dict(
+                            kind="field",
+                            struct="McpPacket",
+                            field="callback",
+                            ty=ty,
+                            expected_type=previous,
+                            preview=False,
+                        )
+                    ],
+                )
+
+            change_callback("void *")
+            broken = c.call(
+                "decomp_scan",
+                addrs=hex(reader),
+                kinds="callback_prototype",
+                count=1,
+                limit=20,
+            )
+            assert not broken["errors"] and any(
+                f.get("subject") == "field McpPacket.callback"
+                for f in broken["findings"]
+            ), broken
+            change_callback("McpCallback")
+    types = c.call("search_structs", filter="McpPacket")
+    assert any(t["name"] == "McpPacket" and t["size"] == packet_size for t in types), (
+        types
+    )
+    exported = c.call(
+        "export_funcs", addrs=[hex(reader), hex(target)], format="c_header"
+    )["content"]
+    assert "McpPacket" in exported and "McpInner" in exported, exported
+    rows = c.call(
+        "read_struct",
+        queries=[
+            {"addr": hex(packet)},
+            {"addr": hex(packet + bits), "struct": "McpBits"},
+            {"addr": hex(packet + inner), "struct": "McpCell"},
+            {"addr": hex(packet + inner + 2), "struct": "McpCell"},
+        ],
+    )
+    assert all(r.get("members") for r in rows), rows
+    header, flags, cell0, cell1 = [{m["name"]: m for m in r["members"]} for r in rows]
+    assert header["tail"]["value"].endswith(" (-151)") and header["version"][
+        "value"
+    ].endswith(" (9)"), (header, layout, hex(packet))
+    assert {
+        name: int(header[name]["offset"], 16)
+        for name in ("flags", "inner", "callback", "tail")
+    } == dict(flags=bits, inner=inner, callback=cb, tail=tail)
+    assert [
+        (flags[n]["bit_offset"], flags[n]["bit_size"], flags[n]["value"].split()[-1])
+        for n in ("kind", "delta", "count")
+    ] == [(0, 3, "(5)"), (3, 5, "(-3)"), (8, 8, "(159)")]
+    assert cell0["word"]["value"].endswith(" (4660)") and cell1["word"][
+        "value"
+    ].endswith(" (22136)")
+    assert cell1["bytes"]["value"] == ("[56 78]" if order == "big" else "[78 56]")
+    c.python(f"""import ida_typeinf as t, ida_nalt as n
+def at(addr):
+    ty=t.tinfo_t()
+    assert n.get_tinfo(ty,addr),hex(addr)
+    return ty
+packet=at({packet})
+assert packet.get_size()=={packet_size}
+member=t.udm_t()
+member.name='callback'
+assert packet.find_udm(member,t.STRMEM_NAME)>=0
+assert member.type.is_funcptr() and member.type.get_size()=={width}
+for fn in [member.type.get_pointed_object(),at({reader}),at({target})]:
+    args=t.func_type_data_t()
+    assert fn.get_func_details(args) and len(args)==2
+    assert args[0].type.is_ptr() and args[1].type.is_unsigned()
+    assert args.rettype.is_signed()
+""")
+    if width > 2:
+        # Run every scanner rule against the repaired functions on this actual ISA.
+        scan = c.call(
+            "decomp_scan",
+            addrs=[hex(reader), hex(target)],
+            count=2,
+            limit=100,
+            include_remnants=True,
+        )
+        assert not scan["errors"], scan["errors"]
+        assert not any(
+            f["rule"] in ("callback_prototype", "function_prototype")
+            for f in scan["findings"]
+        ), scan
+        variables = c.call("list_locals", addr=hex(reader))["locals"]
+        assert any(
+            "McpPacket" in var["type"] and var["local_id"] for var in variables
+        ), variables
+        code = c.call("decompile", addr=hex(reader))["code"]
+        assert "callback" in code and "McpPacket" in code, code

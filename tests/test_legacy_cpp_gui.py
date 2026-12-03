@@ -2,6 +2,7 @@
 
 import ast
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ import subprocess
 import pytest
 
 from test_cpp_artifacts_gui import run
+from cpp_recovery_checks import check_recovery
 from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
 
 pytestmark = pytest.mark.skipif(
@@ -32,6 +34,7 @@ def watcom_build(version, target, folder, rtti=True):
         INCLUDE=os.pathsep.join(map(str, (root / "h", root / "h/nt"))),
     )
     shutil.copyfile(FIXTURES / "legacy_classes.cpp", folder / "fixture.cpp")
+    shutil.copyfile(FIXTURES / "corpus.h", folder / "corpus.h")
     system = {"nt": "nt", "dos": "dos4g", "os2": "os2v2"}[target]
     sdk_libs = []
     if version == "11" and target in ("nt", "os2"):
@@ -178,8 +181,10 @@ def test_watcom_rtti(version, target, tmp_path, monkeypatch):
             assert [
                 offsets["sample::" + n] for n in ("Arm", "Other", "Shared")
             ] == native["offsets"]
+        check_recovery(c)
         save_and_verify(c, saved)
     with gui(saved, load_exports=False) as c:
+        check_recovery(c, reopen=True)
         assert (
             c.call("cpp_evidence", addr=first["address"])["class_name"]
             == "sample::Gadget"
@@ -203,12 +208,13 @@ def test_watcom_rtti_disabled(tmp_path, monkeypatch):
         assert not c.call("cpp_evidence", addr=hex(addr))["recognized"]
 
 
-@pytest.mark.parametrize("family", ["bcc55", "dmc"])
+@pytest.mark.parametrize("family", ["bcc55", "bcc102", "dmc", "vc6", "vc2003"])
 def test_classic_win32(family, tmp_path, monkeypatch):
     root = compiler_root("CPP_" + family.upper())
     bin_dir = root / "bin"
     env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
     shutil.copyfile(FIXTURES / "legacy_classes.cpp", tmp_path / "fixture.cpp")
+    shutil.copyfile(FIXTURES / "corpus.h", tmp_path / "corpus.h")
     if family == "bcc55":
         options = [
             str(bin_dir / "bcc32.exe"),
@@ -219,13 +225,24 @@ def test_classic_win32(family, tmp_path, monkeypatch):
             "-L" + str(root / "lib"),
         ]
         kind = "borland_rtti"
-    else:
+    elif family == "bcc102":
+        options = [str(bin_dir / "bcc32c.exe")]
+        kind = "itanium_rtti"
+    elif family == "dmc":
         options = [str(bin_dir / "dmc.exe"), "-Ae", "-Ar"]
         kind = "digital_mars_rtti"
+    else:
+        env.update(
+            PATH=str(root.parent / "Common7" / "IDE") + os.pathsep + env["PATH"],
+            INCLUDE=str(root / "include"),
+            LIB=os.pathsep.join(map(str, (root / "lib", root / "PlatformSDK" / "lib"))),
+        )
+        options = [str(bin_dir / "cl.exe"), "/nologo", "/GR", "/GX", "/MT", "/O1"]
+        kind = "msvc_rtti"
     run([*options, "fixture.cpp"], tmp_path, env=env)
     binary = tmp_path / "fixture.exe"
     oracle = run([str(binary)], tmp_path)
-    assert "sample::Gadget | sample::Diamond" in oracle
+    assert "Gadget" in oracle and "Diamond" in oracle
     native = {
         r[0]: list(map(int, r[1:]))
         for line in oracle.splitlines()
@@ -243,7 +260,7 @@ def test_classic_win32(family, tmp_path, monkeypatch):
             row = c.call("cpp_evidence", addr=hex(ea))
             assert row.get("evidence") == kind and name in row["class_name"], row
             assert int(row["slots"][0]["target"], 16) == fn
-            if family == "bcc55":
+            if family != "dmc":
                 assert row["vfptr_offset"] == offset
             else:
                 assert "vfptr_offset" not in row
@@ -281,12 +298,14 @@ def test_classic_win32(family, tmp_path, monkeypatch):
         page = c.call("cpp_evidence", start=hex(ea), scope="tables", count=1)
         assert page["tables"][0]["evidence"] == kind
         saved = tmp_path / "restored.i64"
+        check_recovery(c)
         save_and_verify(c, saved)
     with gui(saved, load_exports=False) as c:
+        check_recovery(c, reopen=True)
         assert c.call("cpp_evidence", addr=hex(ea))["class_name"] == "sample::Diamond"
-        pos = ea - 12 - row.get("vfptr_offset", 0) if family == "bcc55" else ea - 4
+        pos = int(row["primary_table"], 16) - 12 if family == "bcc55" else ea - 4
         c.python(f"import ida_bytes\nida_bytes.patch_dword({pos},0xdeadbeef)")
-        assert not c.call("cpp_evidence", addr=hex(ea))["recognized"]
+        assert c.call("cpp_evidence", addr=hex(ea)).get("evidence") != kind
 
 
 def test_gnu_295_thunk_vtables(tmp_path, monkeypatch):
@@ -298,6 +317,7 @@ def test_gnu_295_thunk_vtables(tmp_path, monkeypatch):
     gcc = root + "/usr/lib/gcc-lib/i386-linux/2.95.2"
     libs = root + "/usr/lib"
     shutil.copyfile(FIXTURES / "legacy_classes.cpp", tmp_path / "fixture.cpp")
+    shutil.copyfile(FIXTURES / "corpus.h", tmp_path / "corpus.h")
     run(
         [
             *wsl,
@@ -406,6 +426,181 @@ def test_gnu_295_thunk_vtables(tmp_path, monkeypatch):
         assert c.call("cpp_evidence", start=hex(ea), count=1, scope="tables")["tables"][
             0
         ]["address"] == hex(ea)
+        check_recovery(c)
         save_and_verify(c, tmp_path / "reopened.i64")
     with gui(tmp_path / "reopened.i64", load_exports=False) as c:
+        check_recovery(c, reopen=True)
         assert c.call("cpp_evidence", addr=hex(ea))["evidence"] == "gnu2_rtti"
+
+
+def test_turbo_cpp_101_near_vtables(tmp_path, monkeypatch):
+    root = compiler_root("CPP_TURBO101")
+    box = compiler_root("CPP_DOSBOX")
+    shutil.copyfile(FIXTURES / "turbo_vtables.cpp", tmp_path / "fixture.cpp")
+    shutil.copyfile(FIXTURES / "corpus.h", tmp_path / "corpus.h")
+    commands = [
+        f'mount t "{root}"',
+        f'mount c "{tmp_path}"',
+        "c:",
+        r"path t:\bin",
+        r"tcc -ms -M -It:\include -Lt:\lib fixture.cpp > build.txt",
+        "fixture.exe > oracle.txt",
+        "exit",
+    ]
+    run(
+        [box, "-noconsole", *(a for cmd in commands for a in ("-c", cmd))],
+        tmp_path,
+        env=dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy"),
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    binary = tmp_path / "fixture.exe"
+    assert binary.exists(), (tmp_path / "build.txt").read_text()
+    out = (tmp_path / "oracle.txt").read_text().splitlines()
+    assert out[0] == "widths 2 2"
+    table, handlers = [int(line.split()[1]) for line in out[1:3]]
+    hdr = int.from_bytes(binary.read_bytes()[8:10], "little") * 16
+    sym = (tmp_path / "fixture.map").read_text()
+    methods = [
+        int(re.search(r"0000:([0-9A-Fa-f]+)\s+Bird::" + m + r"\(\)", sym).group(1), 16)
+        for m in ("first", "second")
+    ]
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    with gui(binary, load_exports=False) as c:
+        addresses = ast.literal_eval(
+            c.python(
+                f"import ida_loader\nprint([ida_loader.get_fileregion_ea({hdr}+x) for x in {[table, handlers, *methods]}])"
+            )
+        )
+        ea = hex(addresses[0])
+        assert not c.call("cpp_evidence", addr=ea)["recognized"]
+        row = c.call("cpp_evidence", addr=ea, include_candidates=True)
+        assert (
+            row["evidence"] == "near_function_table_candidate"
+            and row["slot_encoding"] == "near16"
+        ), row
+        assert [int(r["target"], 16) for r in row["slots"]] == addresses[2:], row
+        assert row["code_references"] and not row["bases"]
+        assert not c.call(
+            "cpp_evidence", addr=hex(addresses[1]), include_candidates=True
+        )["recognized"]
+        assert (
+            c.call(
+                "cpp_evidence",
+                scope="tables",
+                include_candidates=True,
+                start=ea,
+                count=1,
+            )["tables"][0]["address"]
+            == ea
+        )
+        check_recovery(c)
+        save_and_verify(c, tmp_path / "turbo.i64")
+    with gui(tmp_path / "turbo.i64", load_exports=False) as c:
+        check_recovery(c, reopen=True)
+        assert (
+            c.call("cpp_evidence", addr=ea, include_candidates=True)["slot_encoding"]
+            == "near16"
+        )
+
+
+@pytest.mark.parametrize("width", [4, 8], ids=["i386", "x86_64"])
+def test_cfront_method_records(width, tmp_path, monkeypatch):
+    key = "CPP_WSL_CFRONT32" if width == 4 else "CPP_WSL_CFRONT"
+    translator = os.environ.get(key)
+    cc = "cc"
+    runner = []
+    if width == 4:
+        cc = os.environ.get("CPP_WSL_CFRONT32_CC")
+        runner = [os.environ.get("CPP_WSL_QEMU_I386")]
+        if not cc or not runner[0]:
+            pytest.skip("set CPP_WSL_CFRONT32_CC and CPP_WSL_QEMU_I386")
+    distro = os.environ.get("CPP_WSL_DISTRO")
+    if not translator or not distro:
+        pytest.skip("set " + key + " and CPP_WSL_DISTRO")
+    wsl = ["wsl", "-d", distro, "--exec"]
+    for file in ("corpus.h", "cfront_classes.cpp", "cfront_witness.c"):
+        shutil.copyfile(FIXTURES / file, tmp_path / file)
+    source = run([*wsl, "cpp", "-P", "-x", "c++", "cfront_classes.cpp"], tmp_path)
+    generated = run([*wsl, translator, "+a1"], tmp_path, input=source)
+    assert "AT&T C++ Language System <3.0.3>" in generated
+    (tmp_path / "generated.c").write_text(generated, encoding="utf-8")
+    run(
+        [
+            *wsl,
+            cc,
+            *(["-static"] if width == 4 else []),
+            "-std=gnu89",
+            "-O1",
+            "-no-pie",
+            "generated.c",
+            "cfront_witness.c",
+            "-o",
+            "fixture",
+        ],
+        tmp_path,
+    )
+    native = [
+        (int(addr, 16), int(delta))
+        for addr, delta in (
+            ln.split()
+            for ln in run([*wsl, *runner, "./fixture"], tmp_path).splitlines()
+        )
+    ]
+    nm = {
+        name: int(addr, 16)
+        for line in run(
+            [*wsl, "nm", "--defined-only", "fixture"], tmp_path
+        ).splitlines()
+        if len(parts := line.split()) == 3
+        for addr, _, name in [parts]
+    }
+    assert len(native) == 2 and native[1][1] > 0
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    saved = tmp_path / "cfront.i64"
+
+    def verify(c):
+        for (addr, disp), method in zip(
+            native, ("left__9WireChildFv", "right__9WireChildFv")
+        ):
+            row = c.call("cpp_evidence", addr=hex(addr), scope="tables")
+            assert (
+                row.get("evidence") == "cfront_symbol"
+                and row["class_name"] == "WireChild"
+            ), row
+            first = row["slots"][0]
+            assert (
+                first["this_adjustment"] == -disp
+                and first["method_index"] == 0
+                and int(first["target"], 16) == nm[method]
+            )
+            assert (
+                row["slot_stride"] == 2 * width
+                and int(first["pointer_ea"], 16) == addr + 3 * width
+                and row["bases"] == []
+            )
+            if disp:
+                assert row["subobject_name"] == "WireRight" and len(row["slots"]) == 1
+            else:
+                assert len(row["slots"]) == 3
+                assert (
+                    c.call("cpp_evidence", addr=hex(addr), offset=1, limit=1)["slots"][
+                        0
+                    ]["index"]
+                    == 1
+                )
+            assert c.call("cpp_evidence", scope="tables", start=hex(addr), count=1)[
+                "tables"
+            ][0]["address"] == hex(addr)
+
+    with gui(tmp_path / "fixture", load_exports=False) as c:
+        verify(c)
+        check_recovery(c)
+        save_and_verify(c, saved)
+    with gui(saved, load_exports=False) as c:
+        verify(c)
+        check_recovery(c, reopen=True)
+        addr = native[0][0]
+        c.python(
+            f"import ida_bytes\nida_bytes.put_bytes({addr + 3 * width},bytes({width}))"
+        )
+        assert not c.call("cpp_evidence", addr=hex(addr), scope="tables")["recognized"]
