@@ -1000,14 +1000,14 @@ def cpp_evidence(
     ] = False,
     scope: Annotated[
         str,
-        "auto (tables, symbols, then unwind records), tables, symbols, function (requires addr), unwind (AArch32 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)",
+        "auto (tables, symbols, then unwind records), tables, symbols, function (requires addr), unwind (AArch32 or TI C6000 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)",
     ] = "auto",
     object_addr: Annotated[
         str,
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Linked TI C6000 ELF tables expose Itanium RTTI and method slots. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
@@ -1095,6 +1095,8 @@ def cpp_evidence(
     unwind = None
     if _arm32() and ida_ida.inf_get_filetype() == ida_ida.f_ELF:
         from . import cpp_arm_eh as unwind
+    elif proc == "tms320c6":
+        from . import cpp_ti_eh as unwind
     elif proc == "metapc" and width == 8 and ida_ida.inf_get_filetype() == ida_ida.f_PE:
         from . import cpp_win_eh as unwind
     elif proc == "metapc" and width == 4 and ida_ida.inf_get_filetype() == ida_ida.f_PE:
@@ -1123,7 +1125,7 @@ def cpp_evidence(
     if scope == "unwind" or start.startswith("unwind:"):
         if unwind is None or scope not in ("auto", "unwind"):
             raise ValueError(
-                "Unwind queries require AArch32 ELF or x86/x64 PE and a compatible scope"
+                "Unwind queries require AArch32 ELF, TI C6000 ELF or x86/x64 PE and a compatible scope"
             )
         if (
             (addr and start)

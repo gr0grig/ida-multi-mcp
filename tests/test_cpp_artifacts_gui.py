@@ -883,9 +883,7 @@ def test_historical_gnu_runtime(tmp_path, monkeypatch):
         assert int(pointer["pointee"], 16) == base + names["_ZTIi"]
 
 
-@pytest.mark.parametrize("endian", ["little", "big"])
-def test_ti_c6000_elf(endian, tmp_path, monkeypatch):
-    """Compare TI's linked method pointers and secondary thunk with ELF symbols."""
+def compile_ti_fixture(endian, tmp_path, *, exceptions=False):
     root = os.environ.get("CPP_WSL_TI_C6000")
     if not root or not os.environ.get("CPP_WSL_DISTRO"):
         pytest.skip("set CPP_WSL_TI_C6000 and CPP_WSL_DISTRO")
@@ -893,17 +891,22 @@ def test_ti_c6000_elf(endian, tmp_path, monkeypatch):
     cl = wsl + [root + "/bin/cl6x", "--silicon_version=6600", "--abi=eabi"]
     cl.append("--endian=" + endian)
     runtime = "rts6600e_elf.lib" if endian == "big" else "rts6600_elf.lib"
-    for name in ("ti_c6000.cpp", "corpus.h"):
+    source = "arm_exceptions.cpp" if exceptions else "ti_c6000.cpp"
+    options = ["--rtti", "--include_path=" + root + "/include"]
+    if exceptions:
+        options.extend(["--exceptions", "--extern_c_can_throw", "--keep_asm"])
+        runtime = runtime.replace(".lib", "_eh.lib")
+    for name in (source, "corpus.h"):
         (tmp_path / name).write_bytes((FIXTURES / name).read_bytes())
     (tmp_path / "layout.cmd").write_text(
         "MEMORY { RAM: o=0x10000 l=0x200000 }\nSECTIONS { .text > RAM }\n"
     )
-    run(cl + ["--rtti", "--compile_only", "ti_c6000.cpp"], tmp_path)
+    run(cl + options + ["--compile_only", source], tmp_path)
     run(
         cl
         + [
             "--run_linker",
-            "ti_c6000.obj",
+            Path(source).stem + ".obj",
             "layout.cmd",
             "--ram_model",
             "--entry_point=main",
@@ -914,13 +917,20 @@ def test_ti_c6000_elf(endian, tmp_path, monkeypatch):
         ],
         tmp_path,
     )
-    symbols = {}
+    rows = []
     for line in run(
         wsl + ["readelf", "--wide", "--syms", "fixture.out"], tmp_path
     ).splitlines():
         fields = line.split()
         if len(fields) == 8 and fields[0].removesuffix(":").isdigit():
-            symbols[fields[-1]] = int(fields[1], 16)
+            rows.append((fields[-1], int(fields[1], 16), int(fields[2], 0)))
+    return rows
+
+
+@pytest.mark.parametrize("endian", ["little", "big"])
+def test_ti_c6000_elf(endian, tmp_path, monkeypatch):
+    """Compare TI's linked method pointers and secondary thunk with ELF symbols."""
+    symbols = {name: ea for name, ea, _ in compile_ti_fixture(endian, tmp_path)}
     group = symbols["_ZTV4Both"]
     td = symbols["_ZTI4Both"]
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
@@ -995,3 +1005,144 @@ def test_ti_c6000_elf(endian, tmp_path, monkeypatch):
         c.python(f"import ida_bytes\nida_bytes.put_dword({td + 16}, {td})")
         bad = c.call("cpp_evidence", addr=hex(group + 8), scope="tables")
         assert bad.get("evidence") != "itanium_rtti" and not bad.get("bases"), bad
+
+
+@pytest.mark.parametrize("endian", ["little", "big"])
+def test_ti_c6000_exceptions(endian, tmp_path, monkeypatch):
+    """Match unwind ranges, RTTI and landing pads with unmodified TI assembler output."""
+    import re
+    from collections import defaultdict
+
+    rows = compile_ti_fixture(endian, tmp_path, exceptions=True)
+    symbols = {name: address for name, address, _ in rows}
+    local = defaultdict(list)
+    for name, address, _ in rows:
+        local[name].append(address)
+    asm = (tmp_path / "arm_exceptions.asm").read_text()
+    wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
+    dump = run(wsl + ["readelf", "-x", ".c6xabi.exidx", "fixture.out"], tmp_path)
+    index_words = {}
+    for line in dump.splitlines():
+        fields = line.split()
+        if not fields or not fields[0].startswith("0x"):
+            continue
+        words = [
+            int.from_bytes(bytes.fromhex(w), endian)
+            for w in fields[1:5]
+            if re.fullmatch(r"[0-9a-fA-F]{8}", w)
+        ]
+        for i in range(0, len(words), 2):
+            entry = int(fields[0], 16) + 4 * i
+            index_words[entry] = (words[i], words[i + 1])
+    assert index_words
+    expected = {}
+    for fn in ("cleanup_case", "catch_case"):
+        body = asm.split("__c6xabi_extab$" + fn + ":", 1)[1].split(".symdepend", 1)[0]
+        labels = re.findall(r"\$EXTAB_LP\((\$C\$L\d+)\)", body)
+        assert len(labels) == (3 if fn == "catch_case" else 1)
+        size = next(size for name, _, size in rows if name == fn and size)
+
+        def resolve(label):
+            (address,) = {
+                ea for ea in local[label] if symbols[fn] <= ea < symbols[fn] + size
+            }
+            return address
+
+        expected[fn] = [resolve(label) for label in labels]
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+
+    def verify(c):
+        cursor = ""
+        entries = {}
+        while True:
+            page = c.call(
+                "cpp_evidence", scope="unwind", start=cursor, count=12, limit=12
+            )
+            for record in page["unwind"]:
+                ea = int(record["address"], 16)
+                assert ea not in entries
+                entries[ea] = record
+            cursor = page["next_start"]
+            if not cursor:
+                break
+        assert entries.keys() == index_words.keys()
+        for ea, (start_word, data) in index_words.items():
+            item = entries[ea]
+            assert item["range_start"] == hex((ea + 2 * start_word) & 0xFFFFFFFF)
+            if data == 1:
+                assert item["model"] == "cantunwind"
+            elif data >> 31:
+                assert item["inline"] and item["personality_index"] == (
+                    (data >> 24) & 15
+                )
+            else:
+                assert item["extab"] == hex((ea + 4 + 2 * data) & 0xFFFFFFFF)
+        helper = next(
+            ea
+            for name, ea, _ in rows
+            if name.startswith("_Z") and "derived_to_base_conversion_r" in name
+        )
+        pr4 = c.call("cpp_evidence", addr=hex(helper), scope="unwind")
+        assert pr4["inline"] and pr4["personality_index"] == 4
+        assert pr4["frame"] == dict(
+            restore_sp_from_fp=False,
+            stack_increment=40,
+            saved_register_mask="0x12ff",
+            return_register="B3",
+        )
+        for fn, pads in expected.items():
+            row = c.call("cpp_evidence", addr=hex(symbols[fn] + 2), scope="unwind")
+            assert row["recognized"] and row["evidence"] == "ti_c6000_eh", row
+            assert row["range_start"] == hex(symbols[fn])
+            assert row["extab"] == hex(symbols["__c6xabi_extab$" + fn])
+            assert (
+                row["personality_index"] == 3
+                and row["frame"]["return_register"] == "B3"
+            )
+            assert [int(s["landing_pad"], 16) for s in row["scopes"]] == pads
+            if fn == "cleanup_case":
+                assert [s["kind"] for s in row["scopes"]] == ["cleanup"]
+                continue
+            assert [s["kind"] for s in row["scopes"]] == ["catch", "catch", "catch_all"]
+            for scope, name in zip(row["scopes"], ("FirstError", "SecondError")):
+                assert scope["type_name"] == name
+                assert scope["type_descriptor"] == hex(
+                    symbols[f"_ZTI{len(name)}{name}"]
+                )
+                assert scope["start"] == hex(symbols[fn] + 2)
+                assert int(scope["end"], 16) == catch_end
+            first = c.call("cpp_evidence", addr=row["address"], limit=1)
+            assert first["next_offset"] == 1 and first["scopes"] == row["scopes"][:1]
+            last = c.call("cpp_evidence", addr=row["address"], limit=1, offset=2)
+            assert last["next_offset"] is None and last["scopes"] == row["scopes"][2:]
+            page = c.call("cpp_evidence", scope="unwind", start=row["address"], count=1)
+            assert page["unwind"][0]["address"] == row["address"] and page[
+                "next_start"
+            ].startswith("unwind:")
+        assert c.call("cpp_evidence", addr=hex(symbols["raise_case"]), scope="unwind")[
+            "inline"
+        ]
+
+    catch_asm = asm.split("__c6xabi_extab$catch_case:", 1)[1]
+    end_label = re.search(r"\$EXTAB_SCOPE\((\$C\$L\d+)\)", catch_asm).group(1)
+    catch_size = next(size for name, _, size in rows if name == "catch_case" and size)
+    (end_addr,) = {
+        e
+        for e in local[end_label]
+        if symbols["catch_case"] < e < symbols["catch_case"] + catch_size
+    }
+    catch_end = end_addr + 2
+    saved = tmp_path / "ti-exceptions.i64"
+    with live_session(tmp_path / "fixture.out", load_exports=False) as c:
+        verify(c)
+        save_and_verify(c, saved)
+    with live_session(saved, load_exports=False) as c:
+        verify(c)
+        table = symbols["__c6xabi_extab$catch_case"]
+        c.python(
+            f"import ida_bytes\nida_bytes.put_word({table + 4}, 3)\nida_bytes.put_word({table + 6}, 3)"
+        )
+        damaged = c.call(
+            "cpp_evidence", addr=hex(symbols["catch_case"]), scope="unwind"
+        )
+        assert "Reserved" in damaged["scope_error"] and "scopes" not in damaged

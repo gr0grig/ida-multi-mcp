@@ -7,6 +7,7 @@ import ida_name
 import ida_segment
 import idautils
 
+from .cpp_eh_index import Reader, compact_scopes, indexed_evidence
 from .cpp_rtti import InvalidLayout, read_bytes, read_pointer
 
 
@@ -116,30 +117,6 @@ def _record_end(location, ranges):
     return end
 
 
-class _Reader:
-    def __init__(self, pos, end):
-        self.pos = pos
-        self.end = end
-
-    def integer(self, size):
-        if self.pos + size > self.end:
-            raise InvalidLayout("Truncated ARM exception data")
-        value = read_pointer(self.pos, size)
-        if value is None:
-            raise InvalidLayout("Missing ARM exception data")
-        self.pos += size
-        return value
-
-    def leb(self, signed=False):
-        result = 0
-        for shift in range(0, 35, 7):
-            byte = self.integer(1)
-            result |= (byte & 0x7F) << shift
-            if not byte & 0x80:
-                return result - (1 << (shift + 7)) if signed and byte & 0x40 else result
-        raise InvalidLayout("Overlong ARM exception offset")
-
-
 def _handler_type(slot, parser):
     word = _word(slot)
     if not word:
@@ -179,7 +156,7 @@ def _actions(site_end, offset, types_end, record_end, parser):
         if not site_end <= pos < stop:
             raise InvalidLayout("ARM exception action outside its table")
         seen.add(pos)
-        r = _Reader(pos, stop)
+        r = Reader(pos, stop)
         selector = r.leb(signed=True)
         displacement_ea = r.pos
         delta = r.leb(signed=True)
@@ -199,7 +176,7 @@ def _actions(site_end, offset, types_end, record_end, parser):
 
 
 def _sites(lsda, end, base, code_end, offset, limit, parser):
-    r = _Reader(lsda, end)
+    r = Reader(lsda, end)
     if r.integer(1) != 0xFF:
         raise InvalidLayout("Unsupported explicit landing-pad base")
     typ = r.integer(1)
@@ -262,88 +239,6 @@ def _landing(place, word, base, code_end):
     return hex(target & ~1)
 
 
-def _compact_scopes(r, personality, base, code_end, offset, limit, parser):
-    # The low bits of length and relative start encode the descriptor kind.
-    width = 4 if personality == 2 else 2
-    scopes = []
-    count = 0
-    while r.pos + 4 <= r.end:
-        if _word(r.pos) == 0:
-            return dict(
-                scopes=scopes,
-                scope_count=count,
-                next_offset=offset + limit if count > offset + limit else None,
-            )
-        length, relative = r.integer(width), r.integer(width)
-        kind = (length & 1) | ((relative & 1) << 1)
-        start = base + (relative & ~1)
-        end = start + (length & ~1)
-        if end <= start or end > code_end:
-            raise InvalidLayout("Invalid compact ARM scope range")
-        site = dict(index=count, start=hex(start), end=hex(end))
-        emit = offset <= count < offset + limit
-        if kind in (0, 1):
-            place = r.pos
-            pad = r.integer(4)
-            if kind == 0:
-                if pad & 0x80000000:
-                    raise InvalidLayout("Invalid compact cleanup reference")
-                site.update(
-                    kind="cleanup", landing_pad=_landing(place, pad, base, code_end)
-                )
-            else:
-                type_slot = r.pos
-                word = r.integer(4)
-                if word == 0xFFFFFFFE:
-                    if pad:
-                        raise InvalidLayout("Invalid compact propagation barrier")
-                    site.update(kind="propagation_barrier")
-                else:
-                    if word == 0:
-                        raise InvalidLayout("Null compact catch descriptor")
-                    site.update(
-                        landing_pad=_landing(place, pad, base, code_end),
-                        by_reference=bool(pad & 0x80000000),
-                    )
-                    if emit:
-                        site.update(
-                            dict(kind="catch_all")
-                            if word == 0xFFFFFFFF
-                            else _handler_type(type_slot, parser)
-                        )
-        elif kind == 2:
-            word = r.integer(4)
-            n = word & 0x7FFFFFFF
-            if n > (r.end - r.pos) // 4:
-                raise InvalidLayout("Truncated compact exception specification")
-            site.update(
-                kind="exception_specification", type_count=n, type_list=hex(r.pos)
-            )
-            if emit:
-                site["allowed_types"] = [
-                    _handler_type(r.pos + 4 * i, parser) for i in range(min(n, limit))
-                ]
-                if n > limit:
-                    site["types_truncated"] = True
-            r.pos += 4 * n
-            if word & 0x80000000:
-                place = r.pos
-                pad = r.integer(4)
-                if pad & 0x80000000:
-                    raise InvalidLayout(
-                        "Invalid compact exception specification landing pad"
-                    )
-                site["landing_pad"] = _landing(place, pad, base, code_end)
-        else:
-            raise InvalidLayout("Reserved compact ARM scope kind")
-        if emit:
-            scopes.append(site)
-        count += 1
-        if count > 4096:
-            raise InvalidLayout("ARM compact scope limit exceeded")
-    raise InvalidLayout("Unterminated ARM compact descriptor list")
-
-
 def _detail(entry, hi, ranges, parser, offset, limit):
     row, location = _row(entry, hi)
     row["next_offset"] = None
@@ -357,7 +252,7 @@ def _detail(entry, hi, ranges, parser, offset, limit):
         return row
     inline = row.get("inline", False)
     end = location + 4 if inline else _record_end(location, ranges)
-    r = _Reader(location + (4 if generic else 0), end)
+    r = Reader(location + (4 if generic else 0), end)
     header = r.integer(4)
     short = not generic and row["personality_index"] == 0
     prefix = header.to_bytes(4, "big")
@@ -381,8 +276,16 @@ def _detail(entry, hi, ranges, parser, offset, limit):
             row.update(_sites(r.pos, end, base, code_end, offset, limit, parser))
         else:
             row.update(
-                _compact_scopes(
-                    r, row["personality_index"], base, code_end, offset, limit, parser
+                compact_scopes(
+                    r,
+                    row["personality_index"],
+                    base,
+                    code_end,
+                    offset,
+                    limit,
+                    parser,
+                    landing=_landing,
+                    handler_type=_handler_type,
                 )
             )
     except InvalidLayout as exc:
@@ -391,54 +294,15 @@ def _detail(entry, hi, ranges, parser, offset, limit):
 
 
 def evidence(parser, addr, start, count, limit, offset):
-    ranges = _index_ranges()
-    if addr is None:
-        rows = []
-        scanned = 0
-        for lo, hi in ranges:
-            first = lo + max(0, (start - lo + 7) // 8) * 8
-            for entry in range(first, hi, 8):
-                if scanned == count or len(rows) == limit:
-                    return dict(
-                        unwind=rows, scanned=scanned, next_start="unwind:" + hex(entry)
-                    )
-                scanned += 1
-                try:
-                    row, _ = _row(entry, hi)
-                except InvalidLayout as exc:
-                    row = dict(address=hex(entry), recognized=False, reason=str(exc))
-                rows.append(row)
-        return dict(unwind=rows, scanned=scanned, next_start=None)
-    try:
-        # Exact index addresses take precedence over a lookup by covered instruction.
-        for lo, hi in ranges:
-            if lo <= addr < hi:
-                if (addr - lo) % 8:
-                    raise InvalidLayout("Address is inside an ARM index record")
-                return dict(
-                    recognized=True, **_detail(addr, hi, ranges, parser, offset, limit)
-                )
-        code = addr & ~1
-        seg = ida_segment.getseg(code)
-        if seg and seg.perm & ida_segment.SEGPERM_EXEC:
-            for lo, hi in ranges:
-                left, right = 0, (hi - lo) // 8
-                while left < right:
-                    mid = (left + right) // 2
-                    if _start(lo + 8 * mid) <= code:
-                        left = mid + 1
-                    else:
-                        right = mid
-                if left:
-                    entry = lo + 8 * (left - 1)
-                    if (
-                        ida_segment.getseg(_start(entry))
-                        and seg.start_ea <= _start(entry) < seg.end_ea
-                    ):
-                        return dict(
-                            recognized=True,
-                            **_detail(entry, hi, ranges, parser, offset, limit),
-                        )
-        raise InvalidLayout("No ARM EHABI range for this address")
-    except InvalidLayout as exc:
-        return dict(address=hex(addr), recognized=False, reason=str(exc))
+    return indexed_evidence(
+        parser,
+        addr,
+        start,
+        count,
+        limit,
+        offset,
+        ranges=_index_ranges(),
+        row_for=_row,
+        detail=_detail,
+        start_for=_start,
+    )
