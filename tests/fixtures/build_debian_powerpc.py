@@ -36,6 +36,19 @@ def main():
         def tool(*args):
             subprocess.run([*host, *args], cwd=work, check=True)
 
+        includes = []
+        headers = root / "usr/include/c++" / cc.parent.name.rsplit(".", 1)[0]
+        if (headers / "typeinfo").is_file():
+            (config,) = headers.glob(
+                "*/64/bits/c++config.h" if wide else "*/bits/c++config.h"
+            )
+            for path in (
+                headers,
+                config.parent.parent,
+                cc.parent / "include",
+                root / "usr/include",
+            ):
+                includes.extend(("-isystem", path))
         tool(
             cc,
             "-quiet",
@@ -45,6 +58,7 @@ def main():
             optimization,
             "-fno-inline",
             "-Doverride=",
+            *includes,
             *(["-D_CALL_ELF=1"] if wide else []),
             source_name,
             "-o",

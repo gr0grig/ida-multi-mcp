@@ -39,9 +39,11 @@ def test_cpp_evidence_is_available_offline():
     schema = tools["cpp_evidence"]
     properties = schema["inputSchema"]["properties"]
     assert set(properties) == {
-        "addr", "scope", "object_addr", "start", "count", "offset", "limit", "include_candidates"
+        "addr", "scope", "object_addr", "member_value", "start", "count", "offset", "limit", "include_candidates"
     }
     assert properties["include_candidates"]["type"] == "boolean"
+    assert properties["member_value"]["type"] == "string"
+    assert "member_pointers" in properties["scope"]["description"]
     assert "unwind" in properties["scope"]["description"] and "AArch32" in schema["description"]
     assert "x64 PE" in properties["scope"]["description"] and "throw" in properties["scope"]["description"]
     assert all(term in schema["description"] for term in ("FuncInfo", "FH4", "ThrowInfo", "__cxa_throw", "per-method this", "GCC 2.7", "DJGPP COFF"))

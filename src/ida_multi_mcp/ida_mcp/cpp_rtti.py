@@ -255,6 +255,19 @@ class ItaniumRtti:
             and ida_ida.inf_get_procname().lower() == "arm"
         )
 
+    def copy_name(self, ea):
+        if (
+            self.width != 4
+            or not ida_ida.inf_is_be()
+            or ida_ida.inf_get_filetype() != ida_ida.f_ELF
+        ):
+            return ""
+        if self.copy_names is None:
+            from .cpp_elf_copy import copy_rtti_names
+
+            self.copy_names = copy_rtti_names()
+        return self.copy_names.get(ea, "")
+
     def encoded_name(self, td):
         pointer = read_pointer(td + self.width, self.width)
         if self.tagged_names and pointer:
@@ -268,12 +281,10 @@ class ItaniumRtti:
             raise InvalidLayout("Missing Itanium type_info vptr")
         sym = ida_name.get_ea_name(vptr - 2 * self.component).lstrip("_").split("@")[0]
         kind = _ITANIUM_KINDS.get(sym[3:]) if sym.startswith("ZTV") else None
-        if not kind and self.m68k:
-            if self.copy_names is None:
-                from .cpp_m68k import copy_vtables
-
-                self.copy_names = copy_vtables()
-            kind = _ITANIUM_KINDS.get(self.copy_names.get(vptr - 2 * w))
+        if not kind:
+            alias = self.copy_name(vptr - 2 * w)
+            if alias.startswith("_ZTV"):
+                kind = _ITANIUM_KINDS.get(alias[4:])
         if not kind:
             # Statically linked and stripped: identify the runtime type by its own RTTI.
             meta, _ = self.descriptor_at(vptr)
@@ -302,12 +313,31 @@ class ItaniumRtti:
             )
             return name, raw, kind
         pretty = ida_name.demangle_name("_ZTS" + raw, ida_name.MNG_SHORT_FORM)
+        qualifiers = ""
+        if not pretty and kind == "pointer_to_member":
+            # IDA 9.2 rejects _ZTSM4BothKi but demangles its unqualified scalar form.
+            owner = read_pointer(td + 4 * w, w)
+            owner_raw = self.encoded_name(owner).removeprefix("*") if owner else ""
+            prefix = "M" + owner_raw
+            if owner_raw and raw.startswith(prefix):
+                suffix = re.fullmatch(
+                    r"(V?)(K?)([bcahstijlmxynofdegw])", raw[len(prefix) :]
+                )
+                if suffix and (suffix[1] or suffix[2]):
+                    flags = read_record(td + 2 * w, "I", 4)[0]
+                    if flags & 3 == (bool(suffix[1]) << 1) | bool(suffix[2]):
+                        pretty = ida_name.demangle_name(
+                            "_ZTS" + prefix + suffix[3], ida_name.MNG_SHORT_FORM
+                        )
+                        qualifiers = ("const " if suffix[2] else "") + (
+                            "volatile " if suffix[1] else ""
+                        )
         if not pretty:
             raise InvalidLayout("Invalid Itanium type encoding")
         name = pretty.removeprefix("\x60typeinfo name for'").removeprefix(
             "typeinfo name for "
         )
-        return name, raw, kind
+        return qualifiers + name, raw, kind
 
     def exception_type(self, td):
         result = dict(type_descriptor=hex(td))
@@ -319,6 +349,8 @@ class ItaniumRtti:
         except InvalidLayout:
             # Dynamic linking can leave just the imported type_info symbol in the IDB.
             symbol = ida_name.get_ea_name(td).split("@")[0].lstrip("_")
+            if not symbol.startswith("ZTI"):
+                symbol = self.copy_name(td).lstrip("_")
             if symbol.startswith("ZTI"):
                 raw = symbol[3:]
                 name = ida_name.demangle_name("_ZTS" + raw, ida_name.MNG_SHORT_FORM)

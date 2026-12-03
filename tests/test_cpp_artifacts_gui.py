@@ -92,6 +92,8 @@ CASES = (
     "clang-x64-elf-relative",
     "clang-x64-elf-relative-pie-stripped",
     "gcc14-elf",
+    "clang35-elf",
+    "clang35-elf-stripped",
     "icc-elf",
     "icx-elf",
     "ibm-xl-elf",
@@ -353,6 +355,10 @@ with tempfile.TemporaryDirectory() as work:
         wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
         src_path = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
         compiler = "clang++" if case.startswith("clang") else "g++"
+        if case.startswith("clang35"):
+            compiler = os.environ.get("CPP_WSL_CLANG35")
+            if not compiler:
+                pytest.skip("set CPP_WSL_CLANG35")
         if case.startswith("clang19"):
             if not os.environ.get("CPP_WSL_CLANG19"):
                 pytest.skip("set CPP_WSL_CLANG19")

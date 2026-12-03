@@ -1,4 +1,4 @@
-"""Read Motorola 680x0 dispatch sequences and ELF copy-relocated vtable names."""
+"""Read Motorola 680x0 dispatch sequences and RTTI getter arguments."""
 
 from itertools import chain
 
@@ -9,7 +9,7 @@ import ida_gdl
 import idautils
 import idc
 
-from .cpp_rtti import InvalidLayout, read_bytes, signed_word
+from .cpp_rtti import InvalidLayout, signed_word
 
 # IDA's 68K processor numbers d0..d7, a0..sp, (a0)..(sp),
 # (a0)+..(sp)+, then -(a0)..-(sp).
@@ -220,92 +220,3 @@ def getter_arguments(call, count, floor):
         else:
             raise InvalidLayout("Unresolved 680x0 GNU RTTI initializer argument")
     return args
-
-
-def copy_vtables():
-    """Recover runtime vtable aliases from mapped R_68K_COPY records (ELF32 RELA)."""
-    from struct import iter_unpack, unpack, unpack_from
-    import ida_loader
-
-    header = read_bytes(ida_loader.get_fileregion_ea(0), 52)
-    if (
-        not header
-        or header[:7] != b"\x7fELF\x01\x02\x01"
-        or unpack_from(">H", header, 18)[0] != 4
-    ):
-        return {}
-    phoff = unpack_from(">I", header, 28)[0]
-    entsize, count = unpack_from(">HH", header, 42)
-    if entsize != 32 or not 1 <= count <= 1024:
-        return {}
-    headers = read_bytes(ida_loader.get_fileregion_ea(phoff), 32 * count)
-    if not headers:
-        return {}
-    loads = []
-    dynamic = None
-    for kind, fileoff, va, _, filesz, memsz, _, _ in iter_unpack(">8I", headers):
-        if kind == 1 and filesz and filesz <= memsz:
-            loads.append((va, fileoff, filesz, memsz))
-        elif kind == 2 and 0 < filesz <= 65536 and filesz % 8 == 0:
-            dynamic = read_bytes(ida_loader.get_fileregion_ea(fileoff), filesz)
-    if not dynamic:
-        return {}
-    tags = {}
-    for tag, value in iter_unpack(">II", dynamic):
-        if not tag:
-            break
-        tags[tag] = value
-    else:
-        return {}
-    # DT_STRTAB, DT_SYMTAB, DT_RELA, DT_RELASZ, DT_RELAENT, DT_STRSZ, DT_SYMENT
-    if not {5, 6, 7, 8, 9, 10, 11} <= tags.keys() or tags[9] != 12 or tags[11] != 16:
-        return {}
-
-    def mapped(address, size, *, bss=False):
-        for va, fileoff, filesz, memsz in loads:
-            if va <= address and address + size <= va + (memsz if bss else filesz):
-                if bss:
-                    start = ida_loader.get_fileregion_ea(fileoff)
-                    if start != ida_idaapi.BADADDR:
-                        return start + address - va
-                return ida_loader.get_fileregion_ea(fileoff + address - va)
-        return ida_idaapi.BADADDR
-
-    # DT_HASH.nchain is the number of symbols in the dynamic symbol table.
-    # GNU-hash-only images commonly place the string table directly after it.
-    hash_header = read_bytes(mapped(tags[4], 8), 8) if 4 in tags else None
-    symbol_count = (
-        unpack(">II", hash_header)[1] if hash_header else (tags[5] - tags[6]) // 16
-    )
-    if not 0 < tags[8] <= 4 * 1024 * 1024 or tags[8] % 12:
-        return {}
-    relocs = read_bytes(mapped(tags[7], tags[8]), tags[8])
-    if not relocs:
-        return {}
-    names = {}
-    for place, info, addend in iter_unpack(">III", relocs):
-        index = info >> 8
-        if info & 255 != 19 or not 0 < index < symbol_count or addend:
-            continue
-        sym = read_bytes(mapped(tags[6] + 16 * index, 16), 16)
-        if not sym:
-            continue
-        name, value, size, symbol_info, _, section = unpack(">IIIBBH", sym)
-        if (
-            place != value
-            or symbol_info & 15 != 1
-            or not section
-            or size < 12
-            or name >= tags[10]
-        ):
-            continue
-        length = min(128, tags[10] - name)
-        text = read_bytes(mapped(tags[5] + name, length), length)
-        if not text or not text.startswith(b"_ZTVN10__cxxabiv1") or b"\0" not in text:
-            continue
-        target = mapped(place, size, bss=True)
-        if target != ida_idaapi.BADADDR:
-            name = text[4 : text.index(0)]
-            if name.isascii():
-                names[target] = name.decode("ascii")
-    return names

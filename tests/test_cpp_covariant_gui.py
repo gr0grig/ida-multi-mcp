@@ -75,6 +75,7 @@ def check_tables(client, case, native, width):
     "case",
     (
         "gcc-elf",
+        "clang35-elf",
         "clang-elf",
         "clang-x64-elf-relative",
         "arm64-elf",

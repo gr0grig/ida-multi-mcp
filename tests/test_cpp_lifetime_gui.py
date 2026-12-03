@@ -19,6 +19,8 @@ def compile_elf(compiler, stripped, tmp_path, source):
     if arm:
         driver = "CPP_WSL_ARM32_GXX" if compiler == "gcc-arm" else "CPP_WSL_ARM32_CLANG"
         settings += [driver, "CPP_WSL_QEMU_ARM32", "CPP_WSL_ARM32_SYSROOT"]
+    if compiler == "clang35":
+        settings.append("CPP_WSL_CLANG35")
     if stripped:
         settings.append("CPP_LLVM_BIN")
     for key in settings:
@@ -29,23 +31,42 @@ def compile_elf(compiler, stripped, tmp_path, source):
         [*wsl, "wslpath", "-a", (FIXTURES / source).as_posix()],
         tmp_path,
     ).strip()
-    run(
-        [
-            *wsl,
-            os.environ[driver]
-            if arm
-            else ("clang++" if compiler == "clang" else "g++"),
-            "-O1",
-            "-fno-inline",
-            "-no-pie",
-            "-fno-pie",
-            *(["-mthumb"] if arm else []),
-            src,
-            "-o",
-            "fixture",
-        ],
-        tmp_path,
-    )
+    if compiler == "clang35":
+        # Jessie supplies the frontend and C++ headers. Use the same host linker as the layout tests.
+        run(
+            [
+                *wsl,
+                os.environ["CPP_WSL_CLANG35"],
+                "-O1",
+                "-fno-inline",
+                "-fno-pie",
+                "-c",
+                src,
+                "-o",
+                "fixture.o",
+            ],
+            tmp_path,
+        )
+        run([*wsl, "g++", "-no-pie", "fixture.o", "-o", "fixture"], tmp_path)
+    else:
+        driver_path = (
+            os.environ[driver] if arm else ("clang++" if compiler == "clang" else "g++")
+        )
+        run(
+            [
+                *wsl,
+                driver_path,
+                "-O1",
+                "-fno-inline",
+                "-no-pie",
+                "-fno-pie",
+                *(["-mthumb"] if arm else []),
+                src,
+                "-o",
+                "fixture",
+            ],
+            tmp_path,
+        )
     runner = (
         [os.environ["CPP_WSL_QEMU_ARM32"], "-L", os.environ["CPP_WSL_ARM32_SYSROOT"]]
         if arm
@@ -72,7 +93,7 @@ def compile_elf(compiler, stripped, tmp_path, source):
 
 
 @pytest.mark.parametrize("stripped", [False, True])
-@pytest.mark.parametrize("compiler", ["gcc", "gcc-arm", "clang-arm"])
+@pytest.mark.parametrize("compiler", ["gcc", "clang35", "gcc-arm", "clang-arm"])
 def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatch):
     arm = compiler.endswith("-arm")
     symbols, output = compile_elf(
@@ -146,7 +167,9 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("stripped", [False, True])
-@pytest.mark.parametrize("compiler", ["gcc", "clang", "gcc-arm", "clang-arm"])
+@pytest.mark.parametrize(
+    "compiler", ["gcc", "clang", "clang35", "gcc-arm", "clang-arm"]
+)
 def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
     symbols, output = compile_elf(compiler, stripped, tmp_path, "itanium_throw.cpp")
     assert output == ["31 43 11 17 1 53"]

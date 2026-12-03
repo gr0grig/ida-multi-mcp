@@ -780,7 +780,7 @@
         },
         "count": {
           "type": "integer",
-          "description": "Discovery budget per page (1..16384 aligned table positions, names, DOS store targets or unwind records)"
+          "description": "Discovery budget per page (1..16384 aligned table or member-pointer RTTI positions, names, DOS store targets or unwind records)"
         },
         "limit": {
           "type": "integer",
@@ -796,11 +796,15 @@
         },
         "scope": {
           "type": "string",
-          "description": "auto (tables, symbols, then unwind records), tables, symbols, function (requires addr), unwind (AArch32 or TI C6000 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)"
+          "description": "auto (tables, symbols, then unwind records), tables, symbols, member_pointers (ELF member-pointer RTTI discovery), function (requires addr), unwind (AArch32 or TI C6000 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)"
         },
         "object_addr": {
           "type": "string",
-          "description": "Optional complete object in the IDB for resolving virtual-base displacements"
+          "description": "Optional complete object for virtual-base displacements, or owner subobject for a stored member pointer"
+        },
+        "member_value": {
+          "type": "string",
+          "description": "Address of a stored ELF C++ member pointer. Set addr to its pointer-to-member RTTI. An optional object_addr resolves a virtual slot or a data member."
         }
       },
       "required": []

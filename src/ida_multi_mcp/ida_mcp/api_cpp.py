@@ -664,6 +664,12 @@ def _symbol_detail(ea, parser, ident, offset, limit):
     if ident[0] in ("gnu2", "cfront"):
         return info
     if kind == "type_info":
+        if ida_ida.inf_get_filetype() == ida_ida.f_ELF:
+            from .cpp_member_pointer import probe
+
+            member = probe(parser, ea)
+            if member:
+                return dict(info, **member)
         reader = parser.itanium
         try:
             name, raw, type_kind = reader.type_header(ea)
@@ -687,6 +693,7 @@ def _symbol_detail(ea, parser, ident, offset, limit):
                     if not owner:
                         raise InvalidLayout("Missing member-pointer class descriptor")
                     info["owner_type_descriptor"] = hex(owner)
+
             return info
         bases = reader.hierarchy(ea)
         info.update(
@@ -1210,7 +1217,7 @@ def cpp_evidence(
     start: Annotated[str, "Inclusive discovery cursor from next_start"] = "",
     count: Annotated[
         int,
-        "Discovery budget per page (1..16384 aligned table positions, names, DOS store targets or unwind records)",
+        "Discovery budget per page (1..16384 aligned table or member-pointer RTTI positions, names, DOS store targets or unwind records)",
     ] = 4096,
     limit: Annotated[int, "Maximum rows per result list (1..100)"] = 20,
     offset: Annotated[int, "First row in each detail list for an exact address"] = 0,
@@ -1220,14 +1227,28 @@ def cpp_evidence(
     ] = False,
     scope: Annotated[
         str,
-        "auto (tables, symbols, then unwind records), tables, symbols, function (requires addr), unwind (AArch32 or TI C6000 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)",
+        "auto (tables, symbols, then unwind records), tables, symbols, member_pointers (ELF member-pointer RTTI discovery), function (requires addr), unwind (AArch32 or TI C6000 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)",
     ] = "auto",
     object_addr: Annotated[
         str,
-        "Optional complete object in the IDB for resolving virtual-base displacements",
+        "Optional complete object for virtual-base displacements, or owner subobject for a stored member pointer",
+    ] = "",
+    member_value: Annotated[
+        str,
+        "Address of a stored ELF C++ member pointer. Set addr to its pointer-to-member RTTI. An optional object_addr resolves a virtual slot or a data member.",
     ] = "",
 ) -> dict:
     """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. MinGW GCC 2.95 PE32 also supports padded 16-byte huge-object records. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target, including instruction-based receiver and null-preserving return adjustments. Itanium covariant thunk symbols encode separate this_adjustment and return_adjustment values, optional vcall_offset and return_vbase_offset, and an implementation_target when resolvable. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    if member_value and (
+        not addr
+        or start
+        or offset
+        or scope not in ("auto", "symbols", "member_pointers")
+        or ida_ida.inf_get_filetype() != ida_ida.f_ELF
+    ):
+        raise ValueError(
+            "member_value requires an exact ELF type descriptor in auto, symbols or member_pointers scope"
+        )
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
@@ -1334,6 +1355,28 @@ def cpp_evidence(
         }
     width = 8 if ida_ida.inf_is_64bit() else 4
     parser = TableParser(width, opd)
+    if member_value:
+        from .cpp_member_pointer import describe, stored_value
+
+        ea = parse_address(addr)
+        try:
+            info = describe(parser, ea)
+            value = stored_value(
+                parser,
+                info,
+                parse_address(member_value),
+                parse_address(object_addr) if object_addr else None,
+            )
+        except InvalidLayout as exc:
+            return dict(recognized=False, address=hex(ea), reason=str(exc))
+        return dict(
+            recognized=True,
+            address=hex(ea),
+            abi="itanium",
+            kind="type_info",
+            **info,
+            value=value,
+        )
     unwind = None
     if _arm32() and ida_ida.inf_get_filetype() == ida_ida.f_ELF:
         from . import cpp_arm_eh as unwind
@@ -1361,7 +1404,21 @@ def cpp_evidence(
             return dict(recognized=True, **detail(parser, ea, offset, limit))
         except InvalidLayout as exc:
             return dict(recognized=False, address=hex(ea), reason=str(exc))
-    if scope not in ("auto", "tables", "symbols", "function", "unwind"):
+    elf = ida_ida.inf_get_filetype() == ida_ida.f_ELF
+    if elf:
+        from .cpp_member_pointer import probe as probe_member
+    if scope == "member_pointers" and (not elf or object_addr or offset):
+        raise ValueError(
+            "Member-pointer type discovery requires an ELF and accepts no object or row offset"
+        )
+    if scope not in (
+        "auto",
+        "tables",
+        "symbols",
+        "function",
+        "unwind",
+        "member_pointers",
+    ):
         raise ValueError("Unknown scope")
     automatic = scope == "auto"
     if scope == "unwind" or start.startswith("unwind:"):
@@ -1391,6 +1448,34 @@ def cpp_evidence(
         ea = parse_address(addr)
         if scope == "function":
             return _function_evidence(ea, parser, offset, limit)
+        if elf and scope in ("auto", "tables", "member_pointers"):
+            info = probe_member(parser, ea)
+            if info:
+                if scope == "tables":
+                    return dict(
+                        recognized=False,
+                        address=hex(ea),
+                        reason="Address holds a member-pointer type descriptor",
+                    )
+                symbol = ida_name.get_ea_name(ea)
+                fields = (
+                    _symbol_row(ea, symbol, ("itanium", "type_info"))
+                    if _symbol(symbol) == ("itanium", "type_info")
+                    else {}
+                )
+                fields.update(
+                    address=hex(ea),
+                    evidence="itanium_rtti",
+                    abi="itanium",
+                    kind="type_info",
+                )
+                return dict(recognized=True, **fields, **info)
+            if scope == "member_pointers":
+                return dict(
+                    recognized=False,
+                    address=hex(ea),
+                    reason="No validated member-pointer RTTI",
+                )
         identified, reason = (
             _identify(parser, ea, include_candidates)
             if scope != "symbols"
@@ -1428,8 +1513,8 @@ def cpp_evidence(
     if scope == "function":
         raise ValueError("Function inspection requires addr")
     if start.startswith("symbols:"):
-        if scope == "tables":
-            raise ValueError("Symbol cursor used for a table scan")
+        if scope in ("tables", "member_pointers"):
+            raise ValueError("Symbol cursor used for a data scan")
         scope, start = "symbols", start[8:]
     cursor = parse_address(start) if start else 0
     if scope == "symbols":
@@ -1437,7 +1522,9 @@ def cpp_evidence(
         if automatic and unwind and page["next_start"] is None:
             page["next_start"] = "unwind:0x0"
         return page
-    tables = []
+    members = scope == "member_pointers"
+    collection = "member_pointers" if members else "tables"
+    rows = []
     scanned = 0
     for seg_ea in idautils.Segments():
         seg = ida_segment.getseg(seg_ea)
@@ -1457,15 +1544,27 @@ def cpp_evidence(
                 continue
             last = initialized + 1
         for ea in range(first, last - alignment + 1, alignment):
-            if scanned == count or len(tables) == limit:
-                return dict(tables=tables, scanned=scanned, next_start=hex(ea))
+            if scanned == count or len(rows) == limit:
+                return {collection: rows, "scanned": scanned, "next_start": hex(ea)}
             scanned += 1
             if seg.type == ida_segment.SEG_CODE and ida_bytes.is_code(
                 ida_bytes.get_flags(ea)
             ):
                 continue
+            if members:
+                info = probe_member(parser, ea)
+                if info:
+                    rows.append(
+                        dict(
+                            address=hex(ea),
+                            type_name=info["type_name"],
+                            owner_type=info["owner_type"],
+                            pointee_kind=info["pointee_kind"],
+                        )
+                    )
+                continue
             identified, _ = _identify(parser, ea, include_candidates)
-            if identified:
+            if identified and not (elf and probe_member(parser, ea)):
                 info, bases = identified
                 row = dict(address=hex(ea), evidence=info["evidence"])
                 for key in ("class_name", "vfptr_offset", "slot_encoding", "symbol"):
@@ -1473,9 +1572,9 @@ def cpp_evidence(
                         row[key] = info[key]
                 if bases:
                     row["base_count"] = len(bases)
-                tables.append(row)
-    return dict(
-        tables=tables,
-        scanned=scanned,
-        next_start="symbols:0x0" if scope == "auto" else None,
-    )
+                rows.append(row)
+    return {
+        collection: rows,
+        "scanned": scanned,
+        "next_start": "symbols:0x0" if scope == "auto" else None,
+    }
