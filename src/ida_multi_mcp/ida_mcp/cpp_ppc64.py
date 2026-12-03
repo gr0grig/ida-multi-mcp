@@ -123,22 +123,24 @@ def descriptor_call(ea):
 
 
 def saved_lr_frame(save, take):
-    """Recognize the ELFv1 linkage-area prologue in a Clang adjusting entry."""
+    """Recognize either order of the ELFv1 stack allocation and LR save."""
     reg, mem = ida_ua.o_reg, ida_ua.o_displ
     if save.ops[0].reg != 0:
         return None
+    store = take("std", reg, mem)
     allocate = take("stdu", reg, mem)
     if not allocate or allocate.ops[0].reg != 1 or allocate.ops[1].reg != 1:
         return None
     size = -signed_word(allocate.ops[1].addr, 8)
     if size <= 0 or size % 16:
         return None
-    store = take("std", reg, mem)
+    saved_offset = 16 if store else size + 16
+    store = store or take("std", reg, mem)
     if (
         not store
         or store.ops[0].reg != 0
         or store.ops[1].reg != 1
-        or store.ops[1].addr != size + 16
+        or store.ops[1].addr != saved_offset
     ):
         return None
     return size

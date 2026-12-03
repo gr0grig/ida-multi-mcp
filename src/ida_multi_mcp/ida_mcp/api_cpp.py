@@ -200,6 +200,61 @@ def _identify(parser, ea, candidates):
     return None, reason
 
 
+_ABI_NUMBER = r"(?:0|n?[1-9][0-9]{0,18})"
+_CALL_OFFSET = re.compile(rf"(?:h({_ABI_NUMBER})_|v({_ABI_NUMBER})_({_ABI_NUMBER})_)")
+
+
+def _named_thunk(name, opd):
+    """Itanium Tc encodes the receiver call-offset followed by the result call-offset."""
+    raw = name.removeprefix(".").lstrip("_")
+    if not raw.startswith(("ZTh", "ZTv", "ZTc")):
+        return {}
+    covariant = raw.startswith("ZTc")
+    pos = 3 if covariant else 2
+    fields = {}
+    for fixed_key, virtual_key in (
+        ("this_adjustment", "vcall_offset"),
+        ("return_adjustment", "return_vbase_offset"),
+    ):
+        offset = _CALL_OFFSET.match(raw, pos)
+        if not offset:
+            return {}
+        for key, number in (
+            (fixed_key, offset[1] or offset[2]),
+            (virtual_key, offset[3]),
+        ):
+            if number is not None:
+                value = int(number.replace("n", "-"))
+                if not -(1 << 63) <= value < 1 << 63:
+                    return {}
+                fields[key] = value
+        pos = offset.end()
+        if not covariant:
+            break
+    symbol = "_Z" + raw[pos:]
+    demangled = ida_name.demangle_name(symbol, ida_name.MNG_LONG_FORM)
+    if not demangled or "(" not in demangled:
+        return {}
+    fields.update(thunk=True, adjustment_evidence="itanium_symbol")
+    for candidate in (symbol, "_" + symbol):
+        impl = ida_name.get_name_ea(ida_idaapi.BADADDR, candidate)
+        if impl == ida_idaapi.BADADDR:
+            continue
+        if opd:
+            descriptor = opd.resolve(impl)
+            if not descriptor:
+                continue
+            impl = descriptor[0]
+        seg = ida_segment.getseg(impl)
+        if seg and seg.perm & ida_segment.SEGPERM_EXEC:
+            if covariant:
+                fields["implementation_target"] = hex(impl)
+            else:
+                fields["thunk_target"] = hex(impl)
+            break
+    return fields
+
+
 def _slot_row(index, pos, target, pointer_ea=None, opd=None):
     func = ida_funcs.get_func(target)
     entry = func is not None and func.start_ea == target
@@ -218,7 +273,6 @@ def _slot_row(index, pos, target, pointer_ea=None, opd=None):
     ident = _symbol(row["name"])
     if ident:
         row["role"] = ident[1]
-    # Itanium thunk manglings encode a nonvirtual this delta and sometimes a vcall offset.
     thunk_name = row["name"]
     if opd:
         raw = read_pointer(pos, 8)
@@ -228,21 +282,7 @@ def _slot_row(index, pos, target, pointer_ea=None, opd=None):
             thunk_name = ida_name.get_ea_name(raw) or thunk_name.lstrip(".")
         else:
             row["role"] = row.get("role", "external")
-    thunk = re.fullmatch(r"_+ZT(h|v)(n?\d+)_(?:(n?\d+)_)?(.+)", thunk_name)
-    if thunk:
-
-        def displacement(text):
-            return -int(text[1:]) if text.startswith("n") else int(text)
-
-        row.update(thunk=True, this_adjustment=displacement(thunk[2]))
-        if thunk[3]:
-            row["vcall_offset"] = displacement(thunk[3])
-        impl = ida_name.get_name_ea(ida_idaapi.BADADDR, "_Z" + thunk[4])
-        if opd and impl != ida_idaapi.BADADDR:
-            desc = opd.resolve(impl)
-            impl = desc[0] if desc else ida_idaapi.BADADDR
-        if impl != ida_idaapi.BADADDR:
-            row["thunk_target"] = hex(impl)
+    row.update(_named_thunk(thunk_name, opd))
     if entry and func.flags & ida_funcs.FUNC_THUNK:
         row["thunk"] = True
         dest = ida_funcs.calc_thunk_func_target(func)
@@ -593,6 +633,13 @@ def _symbol_detail(ea, parser, ident, offset, limit):
     info = _symbol_row(ea, name, ident)
     kind = ident[1]
     w = parser.width
+    if ident[0] == "itanium" and kind in (
+        "nonvirtual_thunk",
+        "virtual_thunk",
+        "covariant_return_thunk",
+    ):
+        info.update(_named_thunk(name, parser.opd))
+        return info
     if kind in ("atexit_registration", "exit_callback_registration"):
         refs = list(islice(idautils.CodeRefsTo(ea, False), offset, offset + limit + 1))
         info["code_references"] = []
@@ -1179,7 +1226,7 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target, including instruction-based adjustments and thunk destinations. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target, including instruction-based receiver and null-preserving return adjustments. Itanium covariant thunk symbols encode separate this_adjustment and return_adjustment values, optional vcall_offset and return_vbase_offset, and an implementation_target when resolvable. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":

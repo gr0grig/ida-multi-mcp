@@ -55,6 +55,9 @@ CROSS_ELF = {
 CASES = (
     *ARM32,
     *CROSS_ELF,
+    "gcc33-ppc32-elf",
+    "gcc33-ppc32-elf-stripped",
+    "gcc33-ppc32-elf-O2",
     "gcc34-ppc32-elf",
     "gcc34-ppc32-elf-stripped",
     "gcc41-ppc64v1-elf-O2",
@@ -241,11 +244,15 @@ with tempfile.TemporaryDirectory() as work:
         runner = [os.environ["CPP_WSL_QEMU_I386"]] if small else []
         oracle = run([*wsl, *runner, "./fixture"], folder)
         binary = folder / "fixture"
-    elif case.startswith(("gcc34-ppc32-", "gcc41-ppc64v1-")):
+    elif case.startswith(("gcc33-ppc32-", "gcc34-ppc32-", "gcc41-ppc64v1-")):
         wide = "ppc64v1" in case
         keys = [
             "CPP_WSL_DISTRO",
-            "CPP_PPC64_GCC41_ROOT" if wide else "CPP_PPC32_GCC34_ROOT",
+            {
+                "gcc33": "CPP_PPC32_GCC33_ROOT",
+                "gcc34": "CPP_PPC32_GCC34_ROOT",
+                "gcc41": "CPP_PPC64_GCC41_ROOT",
+            }[case.split("-")[0]],
             "CPP_WSL_QEMU_PPC32",
             "CPP_WSL_QEMU_PPC64V1" if wide else "CPP_WSL_QEMU_PPC32",
         ]
@@ -269,6 +276,7 @@ with tempfile.TemporaryDirectory() as work:
                 "64" if wide else "32",
                 "stripped" if "stripped" in case else "named",
                 "-O2" if case.endswith("-O2") else "-O1",
+                src.name,
             ],
             folder,
         )
@@ -767,6 +775,12 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
                         b.get("pdisp", -1) >= 0 or b.get("virtual")
                         for b in row["bases"]
                     )
+            if case.startswith("gcc33-"):
+                mixed = c.call("cpp_evidence", addr=hex(native["mixed"][0]))
+                assert mixed["hierarchy_attributes"] == 12
+                assert [
+                    (b["name"].split("::")[-1], b["public"]) for b in mixed["bases"][1:]
+                ] == [("Left", True), ("Right", False)]
             abstract = c.call("cpp_evidence", addr=hex(image + native["abstract"][0]))
             assert abstract["recognized"] and "Abstract" in abstract["class_name"], (
                 abstract

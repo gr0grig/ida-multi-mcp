@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 def main():
-    root, qemu32, emulator, bits, symbols, optimization = sys.argv[1:]
+    root, qemu32, emulator, bits, symbols, optimization, source_name = sys.argv[1:]
     root = Path(root)
     wide = bits == "64"
     lib = root / ("lib64" if wide else "lib")
@@ -23,13 +23,14 @@ def main():
         f"{root}/lib:{root}/usr/lib",
     ]
     target = [emulator, "-L", root, lib / loader, "--library-path", f"{lib}:{usr}"]
-    (cc,) = (root / "usr/lib/gcc").glob("*/*/cc1plus")
+    (cc,) = (root / "usr/lib").glob("gcc*/*/*/cc1plus")
+    (stdlib,) = usr.glob("libstdc++.so.[0-9]")
     gcc = cc.parent / "64" if wide else cc.parent
     output = Path.cwd() / "fixture"
 
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
-        for source in ("cpp_artifacts.cpp", "corpus.h"):
+        for source in (source_name, "corpus.h"):
             shutil.copyfile(Path(__file__).with_name(source), work / source)
 
         def tool(*args):
@@ -38,12 +39,14 @@ def main():
         tool(
             cc,
             "-quiet",
-            "-m" + bits,
+            *(["-DCORPUS_GCC33"] if cc.parent.name == "3.3.5" else []),
+            *(["-m64"] if wide else []),
+            *(["-DCORPUS_GCC34"] if cc.parent.name == "3.4.4" else []),
             optimization,
             "-fno-inline",
             "-Doverride=",
             *(["-D_CALL_ELF=1"] if wide else []),
-            "cpp_artifacts.cpp",
+            source_name,
             "-o",
             "fixture.s",
         )
@@ -60,7 +63,7 @@ def main():
             gcc / "crtbegin.o",
             "fixture.o",
             "--start-group",
-            usr / "libstdc++.so.6",
+            stdlib,
             lib / "libm.so.6",
             gcc / "libgcc.a",
             lib / "libgcc_s.so.1",
@@ -78,7 +81,7 @@ def main():
         libraries = subprocess.check_output(
             [*target, "--list", "./fixture"], cwd=work, text=True
         )
-        for path in (usr / "libstdc++.so.6", lib / "libgcc_s.so.1", lib / "libc.so.6"):
+        for path in (stdlib, lib / "libgcc_s.so.1", lib / "libc.so.6"):
             assert str(path) in libraries, libraries
         subprocess.run([*target, "./fixture"], cwd=work, check=True)
         shutil.copyfile(work / "fixture", output)
