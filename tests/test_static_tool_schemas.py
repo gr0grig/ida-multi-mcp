@@ -95,8 +95,9 @@ def test_recovery_tools_are_available_offline():
 def test_decomp_scan_advertises_filters_and_evidence_offline():
     schema = next(t for t in server_mod._load_static_ida_tools() if t["name"] == "decomp_scan")
     inputs = schema["inputSchema"]["properties"]
-    assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants"} == set(inputs)
+    assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants", "global_start"} == set(inputs)
     assert "register_argument" in inputs["kinds"]["description"]
     result = schema["outputSchema"]["properties"]
+    assert {"next_global_start", "data_items_scanned"} <= set(result)
     assert {"next_offset", "next_finding_offset", "findings_total", "errors"} <= set(result)
     assert {"rule", "status", "function", "ea", "evidence"} == set(result["findings"]["items"]["required"])

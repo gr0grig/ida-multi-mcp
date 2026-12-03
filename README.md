@@ -4,7 +4,7 @@ This is a fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-m
 
 | Command | What changed |
 | --- | --- |
-| `decomp_scan` (new) | Find machine traces by rule or category using the Hex-Rays tree, IDA types, method tables and instruction evidence. Page through findings and rescan after repairs. |
+| `decomp_scan` (new) | Find machine traces using the Hex-Rays tree, IDA types, method tables and instructions. Scan for unnamed globals in functions or across defined data objects, including unreferenced globals. |
 | `list_locals` (new), `set_type` | Identify automatic locals by definition and storage and verify a local type change by decompiling again. |
 | `analysis_snapshot` (new) | Capture a baseline, report changed sections, and request before/after details for an individual function. |
 | `set_type`, `ida://struct/{name}` | Preview and verify individual member type edits, inspect exact bit offsets and widths, and clear the stale IDA function flag when a replacement prototype removes an explicit `__noreturn`. |

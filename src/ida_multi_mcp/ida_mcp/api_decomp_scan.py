@@ -1,6 +1,7 @@
 """Read-only, evidence-based inspection of final Hex-Rays ctrees."""
 
 from collections import Counter, defaultdict
+from itertools import islice
 from typing import Annotated, NotRequired, TypedDict
 import re
 
@@ -26,7 +27,8 @@ from .utils import parse_address
 
 BAD = ida_idaapi.BADADDR
 GROUPS = {
-    "names": ("function_name", "argument_name", "local_name"),
+    "names": ("function_name", "argument_name", "local_name", "global_name"),
+    "globals": ("global_name",),
     "layout": (
         "raw_fields",
         "object_type",
@@ -74,7 +76,12 @@ KIND_HELP = "Select all, a group, or individual rules. " + ". ".join(
 class Finding(TypedDict):
     rule: str
     status: Annotated[str, "defect, review or remnant"]
-    function: Annotated[str, "Containing function entry address"]
+    function: Annotated[
+        str | None, "Containing function entry address, or null for a database global"
+    ]
+    global_ea: NotRequired[
+        Annotated[str, "Start address of the unnamed global data object"]
+    ]
     ea: Annotated[
         str,
         "Evidence location; falls back to the function entry for locationless ctree items",
@@ -89,12 +96,21 @@ class ScanError(TypedDict):
 
 
 class ScanPage(TypedDict):
+    data_items_scanned: NotRequired[
+        Annotated[int, "Defined item heads inspected on this global data page"]
+    ]
+    next_global_start: NotRequired[
+        Annotated[
+            str | None,
+            "Inclusive address for the next global data page, or null at the end",
+        ]
+    ]
     functions_total: int
     functions_scanned: Annotated[int, "Inputs attempted on this page, including errors"]
     errors: list[ScanError]
     counts: Annotated[
         dict[str, int],
-        "Findings per rule across this function page before finding pagination",
+        "Findings per rule on this page before finding pagination",
     ]
     findings: list[Finding]
     findings_total: int
@@ -128,6 +144,78 @@ def _bare(e):
     while e.op == hx.cot_cast:
         e = e.x
     return e
+
+
+def _data_segment(seg):
+    return (
+        seg
+        and seg.type in (ida_segment.SEG_DATA, ida_segment.SEG_BSS)
+        and ida_segment.get_segm_class(seg).upper() != "STACK"
+    )
+
+
+def _unnamed_global(ea):
+    """Resolve interior references to the owning IDB item before checking its name."""
+    head = ida_bytes.get_item_head(ea)
+    flags = ida_bytes.get_flags(head)
+    if ida_bytes.is_align(flags) or ida_bytes.is_code(flags):
+        return None
+    if not ida_bytes.is_data(flags) and not _data_segment(ida_segment.getseg(ea)):
+        return None
+    name = ida_name.get_ea_name(head) or ""
+    if name and not (AUTO_DATA.fullmatch(name) or ida_bytes.has_dummy_name(flags)):
+        return None
+    if ida_bytes.is_strlit(flags) and not AUTO_DATA.fullmatch(name):
+        return None
+    return head, name
+
+
+def _global_row(head, name, reference=None, function=None):
+    addr = hex(head)
+    return Finding(
+        rule="global_name",
+        status="defect",
+        global_ea=addr,
+        function=hex(function) if function is not None else None,
+        ea=hex(reference) if reference is not None else addr,
+        subject=name or addr,
+        evidence=f"Global data at {addr} "
+        + (f"has a generated name ({name})" if name else "has no name"),
+    )
+
+
+def _data_heads(start):
+    seg = ida_segment.getseg(start) or ida_segment.get_next_seg(start)
+    while seg:
+        if _data_segment(seg):
+            yield from idautils.Heads(max(start, seg.start_ea), seg.end_ea)
+        seg = ida_segment.get_next_seg(seg.start_ea)
+
+
+def _scan_globals(start, count, finding_offset, limit):
+    heads = iter(_data_heads(start))
+    rows = []
+    checked = 0
+    for ea in islice(heads, count):
+        checked += 1
+        if ida_bytes.is_data(ida_bytes.get_flags(ea)):
+            obj = _unnamed_global(ea)
+            if obj:
+                rows.append(_global_row(*obj))
+    following = next(heads, None)
+    end = finding_offset + limit
+    return ScanPage(
+        functions_total=0,
+        functions_scanned=0,
+        errors=[],
+        counts={"global_name": len(rows)} if rows else {},
+        findings=rows[finding_offset:end],
+        findings_total=len(rows),
+        next_offset=None,
+        next_finding_offset=end if end < len(rows) else None,
+        data_items_scanned=checked,
+        next_global_start=hex(following) if following is not None else None,
+    )
 
 
 def _root(e):
@@ -331,6 +419,17 @@ class Inspection:
         while e.ea == BAD and e.index in self.parents:
             e = self.parents[e.index]
         return e.ea
+
+    def global_reference(self, e, address):
+        if "global_name" not in self.selected:
+            return
+        obj = _unnamed_global(address)
+        if obj:
+            ref = self.anchor(e)
+            self.rows.setdefault(
+                ("global_name", obj[0]),
+                _global_row(*obj, self.ea if ref == BAD else ref, self.ea),
+            )
 
     def describe_root(self, root):
         if root[0] == "local":
@@ -592,15 +691,8 @@ class Inspection:
             self.reads[e.v.idx].append(e)
         elif op == hx.cot_obj:
             name = ida_name.get_ea_name(e.obj_ea)
-            if AUTO_DATA.fullmatch(name or ""):
-                self.add(
-                    "global_name",
-                    self.anchor(e),
-                    f"Referenced data at {hex(e.obj_ea)} uses {name}",
-                    status="defect",
-                    subject=name,
-                )
-            elif not name and not ida_funcs.get_func(e.obj_ea):
+            self.global_reference(e, e.obj_ea)
+            if not name and not ida_funcs.get_func(e.obj_ea):
                 mapped = ida_segment.getseg(e.obj_ea) is not None
                 self.add(
                     "absolute_memory",
@@ -615,6 +707,7 @@ class Inspection:
                 self.access[root].append((off, e.type.get_size(), e))
             elif op == hx.cot_ptr and _number(e.x) is not None:
                 addr = _number(e.x) & BAD
+                self.global_reference(e, addr)
                 self.add(
                     "absolute_memory",
                     self.anchor(e),
@@ -972,15 +1065,19 @@ def decomp_scan(
         "Functions to inspect; omit to page through the IDB function list",
     ] = "",
     offset: Annotated[int, "Zero-based function index in the selected input"] = 0,
-    count: Annotated[int, "Functions per page (1..100)"] = 10,
-    finding_offset: Annotated[int, "Finding offset within this function page"] = 0,
+    count: Annotated[int, "Functions or database item heads per page (1..100)"] = 10,
+    finding_offset: Annotated[int, "Finding offset within the current page"] = 0,
     limit: Annotated[int, "Maximum returned findings (1..500)"] = 50,
     include_remnants: Annotated[
         bool,
         "Include explained code-generation idioms alongside defects and review candidates",
     ] = False,
+    global_start: Annotated[
+        str,
+        "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
+    ] = "",
 ) -> ScanPage:
-    """Find machine traces in fresh Hex-Rays ctrees using database types, instructions, method tables and IDA Problems. The default 'all' returns defects and review candidates. Exact rule IDs, width and remnants also return their code-generation idioms. Set include_remnants to include those across all selected groups. Exhaust next_finding_offset before advancing next_offset, then reset finding_offset. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0
@@ -989,6 +1086,16 @@ def decomp_scan(
         or not 1 <= limit <= 500
     ):
         raise ValueError("Require nonnegative offsets, count 1..100 and limit 1..500")
+    selectors = kinds.split(",") if isinstance(kinds, str) else kinds
+    if {s.strip() for s in selectors} == {"globals"} and addrs == "":
+        if offset:
+            raise ValueError("Use global_start to page through global data")
+        start = (
+            parse_address(global_start) if global_start else ida_ida.inf_get_min_ea()
+        )
+        return _scan_globals(start, count, finding_offset, limit)
+    if global_start:
+        raise ValueError("global_start requires kinds='globals' without addrs")
     items = ([addrs] if addrs else None) if isinstance(addrs, str) else addrs
     total = ida_funcs.get_func_qty() if items is None else len(items)
     end = min(total, offset + count)

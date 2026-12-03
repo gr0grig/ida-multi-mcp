@@ -211,6 +211,13 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
                 "array_sum": "pointer_stride",
             }
         )
+        names = c.scan(kinds="names", addrs=c.exports["read_global"])
+        (global_row,) = [f for f in names["findings"] if f["rule"] == "global_name"]
+        assert (
+            global_row["status"] == "defect"
+            and global_row["function"] == c.exports["read_global"]
+        )
+        assert global_row["global_ea"] != global_row["function"]
         assert not any(
             f["rule"] == "raw_fields" and f["function"] == c.exports["array_sum"]
             for f in before["findings"]
@@ -326,6 +333,72 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
             "packed_bits": 1,
             "partial_value": 1,
         }
+
+
+def test_unnamed_database_globals(build, tmp_path):
+    src = build("decomp_evidence")
+    saved = tmp_path / "named-globals.i64"
+    base = 0x30000000
+    with gui(src) as c:
+        assert not c.scan(kinds="names", addrs=c.exports["fetch"])["findings"]
+        c.python(f"""import ida_segment, ida_bytes, ida_name, ida_nalt, idautils
+ea = {base}
+assert ida_segment.add_segm(0, ea, ea + 0x100, "test_globals", "DATA")
+assert ida_bytes.create_dword(ea, 4)
+assert ida_bytes.create_dword(ea+4, 4)
+assert ida_bytes.create_dword(ea+8, 4)
+assert ida_name.set_name(ea+8, "existing_total")
+assert not ida_name.get_ea_name(ea) and not list(idautils.DataRefsTo(ea))
+assert ida_segment.add_segm(0, 0x300, 0x400, "test_bss", "BSS")
+assert ida_bytes.create_dword(0x3fc, 4)
+ida_bytes.put_bytes(ea+16, b"example\\0")
+assert ida_bytes.create_strlit(ea+16, 8, ida_nalt.STRTYPE_C)
+""")
+        scoped = c.scan(kinds="names", addrs=c.exports["fetch"])
+        assert [
+            f["global_ea"] for f in scoped["findings"] if f["rule"] == "global_name"
+        ] == ["0x3fc"]
+        # The default database pass reaches objects which have no ctree or xref.
+        cursor = ""
+        all_globals = set()
+        while True:
+            page = c.scan(kinds="globals", global_start=cursor, limit=500)
+            all_globals.update(row["global_ea"] for row in page["findings"])
+            cursor = page["next_global_start"]
+            if cursor is None:
+                break
+        assert {hex(base), hex(base + 4), "0x3fc"} <= all_globals
+        assert not ({hex(base + 8), hex(base + 16)} & all_globals)
+        args = dict(kinds="globals", global_start=hex(base), count=2, limit=1)
+        first = c.call("decomp_scan", **args)
+        second = c.call(
+            "decomp_scan", **args, finding_offset=first["next_finding_offset"]
+        )
+        assert first["counts"] == second["counts"] == {"global_name": 2}
+        assert (
+            first["next_global_start"] == second["next_global_start"] == hex(base + 8)
+        )
+        assert first["functions_scanned"] == 0 and first["data_items_scanned"] == 2
+        for result, ea in [(first, base), (second, base + 4)]:
+            (row,) = result["findings"]
+            assert row["function"] is None and row["global_ea"] == row["ea"] == hex(ea)
+            assert row["status"] == "defect"
+        changed = c.call(
+            "rename",
+            batch={
+                "data": [
+                    {"old": hex(base), "new": "pending_total"},
+                    {"old": hex(base + 4), "new": "completed_total"},
+                    {"old": "0x3fc", "new": "sample_counter"},
+                ]
+            },
+        )
+        assert all(row["ok"] for row in changed["data"]), changed
+        assert not c.scan(kinds="names", addrs=c.exports["fetch"])["findings"]
+        assert c.call("decomp_scan", **args)["findings"] == []
+        save_and_verify(c, saved)
+    with gui(saved) as c:
+        assert c.call("decomp_scan", **args)["findings"] == []
 
 
 def test_restore_abi_data_and_bounds(build, tmp_path):

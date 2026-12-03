@@ -895,7 +895,7 @@
   },
   {
     "name": "decomp_scan",
-    "description": "Find machine traces in fresh Hex-Rays ctrees using database types, instructions, method tables and IDA Problems. The default 'all' returns defects and review candidates. Exact rule IDs, width and remnants also return their code-generation idioms. Set include_remnants to include those across all selected groups. Exhaust next_finding_offset before advancing next_offset, then reset finding_offset. Inspect errors for incomplete coverage.",
+    "description": "Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -911,7 +911,7 @@
               "type": "string"
             }
           ],
-          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict. data: global_name, absolute_memory, untyped_constant. prototypes: return_cast, call_signature, argument_type, register_argument, return_width. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits. control_flow: jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion"
+          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict. data: global_name, absolute_memory, untyped_constant. prototypes: return_cast, call_signature, argument_type, register_argument, return_width. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits. control_flow: jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion"
         },
         "addrs": {
           "anyOf": [
@@ -933,11 +933,11 @@
         },
         "count": {
           "type": "integer",
-          "description": "Functions per page (1..100)"
+          "description": "Functions or database item heads per page (1..100)"
         },
         "finding_offset": {
           "type": "integer",
-          "description": "Finding offset within this function page"
+          "description": "Finding offset within the current page"
         },
         "limit": {
           "type": "integer",
@@ -946,6 +946,10 @@
         "include_remnants": {
           "type": "boolean",
           "description": "Include explained code-generation idioms alongside defects and review candidates"
+        },
+        "global_start": {
+          "type": "string",
+          "description": "Inclusive IDB address to resume a standalone globals scan (next_global_start)"
         }
       },
       "required": []
@@ -953,6 +957,21 @@
     "outputSchema": {
       "type": "object",
       "properties": {
+        "data_items_scanned": {
+          "type": "integer",
+          "description": "Defined item heads inspected on this global data page"
+        },
+        "next_global_start": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Inclusive address for the next global data page, or null at the end"
+        },
         "functions_total": {
           "type": "integer"
         },
@@ -991,7 +1010,7 @@
           "additionalProperties": {
             "type": "integer"
           },
-          "description": "Findings per rule across this function page before finding pagination"
+          "description": "Findings per rule on this page before finding pagination"
         },
         "findings": {
           "type": "array",
@@ -1006,8 +1025,19 @@
                 "description": "defect, review or remnant"
               },
               "function": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Containing function entry address, or null for a database global"
+              },
+              "global_ea": {
                 "type": "string",
-                "description": "Containing function entry address"
+                "description": "Start address of the unnamed global data object"
               },
               "ea": {
                 "type": "string",
@@ -3004,7 +3034,7 @@
                     "properties": {
                       "old": {
                         "type": "string",
-                        "description": "Current variable name"
+                        "description": "Current global name or hex address of the data object"
                       },
                       "new": {
                         "type": "string",
@@ -3023,7 +3053,7 @@
                   "properties": {
                     "old": {
                       "type": "string",
-                      "description": "Current variable name"
+                      "description": "Current global name or hex address of the data object"
                     },
                     "new": {
                       "type": "string",

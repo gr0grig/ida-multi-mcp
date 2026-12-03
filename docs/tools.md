@@ -86,7 +86,8 @@ Each finding has a rule ID, the function entry, the evidence address, an explana
 
 | Group | Rule IDs | Evidence |
 | --- | --- | --- |
-| `names` | `function_name`, `argument_name`, `local_name` | Generated function and callee names, numbered handler names without a matching defined table slot, arguments and locals in the final tree |
+| `names` | `function_name`, `argument_name`, `local_name`, `global_name` | Generated function and callee names, numbered handlers, unnamed arguments, locals and referenced global objects |
+| `globals` | `global_name` | Standalone IDB scan of defined objects in data and BSS segments, including objects without references |
 | `layout` | `raw_fields`, `pointer_stride`, `field_type`, `type_conflict`, `object_type`, `table_element` | Byte offsets and access widths grouped by object, scalar address arithmetic with variable indices, placeholder members, casts between records, method-table stores and indexed loads wider than the declared element |
 | `data` | `global_name`, `absolute_memory`, `untyped_constant` | Referenced data symbols, raw addresses and unnamed discriminants in switch tables, comparisons and lowered subtraction chains |
 | `prototypes` | `return_cast`, `argument_type`, `call_signature`, `register_argument`, `return_width` | Caller/callee type evidence, Hex-Rays diagnostics and ABI checks. On x86-32 the scanner also checks stack cleanup at RET, incoming registers overwritten before use, and partial EAX definitions in straight-line leaf returns |
@@ -97,6 +98,8 @@ Each finding has a rule ID, the function entry, the evidence address, an explana
 | `remnants` | `inline_assembly`, `partial_value`, `bit_coercion`, `packed_bits` | Assembly blocks and width-related code-generation idioms |
 
 Omit `addrs` to page through the IDB function list. `offset` and `count` select the function page. `finding_offset` and `limit` page through its findings. Follow `next_finding_offset` on the same function page before advancing to `next_offset` with `finding_offset=0`. Counts cover the selected function page. Check `errors` for addresses the scanner could not inspect. Finish paging before editing the IDB because a new call reads current state.
+
+To find unnamed globals throughout the database, send `{"instance_id":"<id>","kinds":"globals","count":100}`. This walks defined data items, including unreferenced objects. It skips alignment, stack segments and ordinary string literals. Objects with a missing name or a generated data label such as `dword_401000` produce a `global_name` defect. Each finding carries the object's `global_ea`. In a function scan, `ea` identifies a use in the pseudocode. In the standalone globals scan, `ea` identifies the object and `function` is null. Exhaust `next_finding_offset`, then pass `next_global_start` as `global_start` and reset `finding_offset` to zero. A page with no findings can still have a continuation. Pass `global_ea` as `rename.batch.data.old` to name an object that has no symbol.
 
 To check a repair, rescan the same functions and inspect the new `decompile` output. A zero count means the enabled rules found no candidates. Distinguishing two plausible field names or establishing a function's purpose can require caller or format evidence. The [scanner](../src/ida_multi_mcp/ida_mcp/api_decomp_scan.py) and [GUI recovery regressions](../tests/test_decomp_scan_gui.py) cover this workflow. The live tests build disposable x86 and x64 DLLs, apply repairs through MCP and reopen saved snapshots. Set `IDA_GUI` to the IDA executable and `MSVC_X86_BIN` to the directory containing the x86-targeting `cl.exe` and `link.exe`. The x64 sample uses the sibling `x64` directory or `MSVC_X64_BIN`. Then run `python -m pytest tests/test_decomp_scan_gui.py`.
 

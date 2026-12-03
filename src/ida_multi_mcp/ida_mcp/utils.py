@@ -131,7 +131,7 @@ class FunctionRename(TypedDict):
 class GlobalRename(TypedDict):
     """Global variable rename operation"""
 
-    old: Annotated[str, "Current variable name"]
+    old: Annotated[str, "Current global name or hex address of the data object"]
     new: Annotated[str, "New variable name"]
 
 

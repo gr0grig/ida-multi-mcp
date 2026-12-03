@@ -288,6 +288,14 @@ def rename(batch: RenameBatch) -> dict:
         for item in items:
             try:
                 ea = idaapi.get_name_ea(idaapi.BADADDR, item["old"])
+                if ea == idaapi.BADADDR and item["old"].lower().startswith("0x"):
+                    address = parse_address(item["old"])
+                    if (
+                        idaapi.getseg(address)
+                        and ida_bytes.get_item_head(address) == address
+                        and not ida_bytes.is_code(ida_bytes.get_flags(address))
+                    ):
+                        ea = address
                 if ea == idaapi.BADADDR:
                     results.append(
                         {
