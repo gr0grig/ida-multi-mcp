@@ -63,13 +63,28 @@ template<class T> struct Box : Left { int left() OVERRIDE { return sizeof(T); } 
 }
 static NOINLINE sample::Gadget *make_gadget() { return new sample::Gadget; }
 static NOINLINE void drop_gadget(sample::Gadget *g) { delete g; }
+#ifdef RELATIVE_VTABLES
+extern "C" const void *const fixture_vtt[] asm("_ZTTN6sample7DiamondE");
+extern "C" NOINLINE int separate_bases(sample::Left *p, sample::Left *q) {
+    const Word origin = *reinterpret_cast<const Word *>(p);
+    const int *offsets = *reinterpret_cast<const int *const *>(q);
+    typedef int (*Method)(sample::Left *);
+    return reinterpret_cast<Method>(origin + offsets[0])(p);
+}
+#endif
 static NOINLINE int via_left(sample::Left *p) { return p->left(); }
 static NOINLINE int via_right(sample::Right *p) { return p->common(); }
 static NOINLINE int via_shared(sample::Shared *p) { return p->shared(); }
 static NOINLINE void table(const char *label, void *object, void *part) {
+#ifdef RELATIVE_VTABLES
+    const int *slots = *static_cast<const int *const *>(part);
+    const Word target = slots[0] ? (Word)slots + slots[0] : 0;
+#else
     const Word *slots = *static_cast<const Word *const *>(part);
+    const Word target = slots[0];
+#endif
     printf("%s " U64 " " U64 " " U64 "\n", label, (unsigned long long)address((Word)slots),
-           (unsigned long long)((char *)part - (char *)object), (unsigned long long)(slots[0] ? address(slots[0]) : 0));
+           (unsigned long long)((char *)part - (char *)object), (unsigned long long)(target ? address(target) : 0));
 }
 static NOINLINE int one() { return 1; }
 static NOINLINE int two() { return 2; }
@@ -98,6 +113,12 @@ int main(int argc, char **) {
     printf("right_slot " U64 "\n", (unsigned long long)address(right_slots[1]));
     printf("via_right " U64 "\n", (unsigned long long)address((Word)&via_right));
     printf("callback_reader " U64 "\n", (unsigned long long)address((Word)&corpus_read));
+#endif
+#ifdef RELATIVE_VTABLES
+    printf("separate_bases " U64 "\n", (unsigned long long)address((Word)&separate_bases));
+    for (unsigned i = 0; i < 7; ++i)
+        printf("vtt%u " U64 "\n", i, (unsigned long long)address((Word)fixture_vtt[i]));
+    printf("via_right " U64 "\n", (unsigned long long)address((Word)&via_right));
 #endif
     printf("via_left " U64 "\n", (unsigned long long)address((Word)&via_left));
     printf("make " U64 "\n", (unsigned long long)address((Word)&make_gadget));

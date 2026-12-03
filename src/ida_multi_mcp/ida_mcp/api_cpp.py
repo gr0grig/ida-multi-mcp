@@ -34,8 +34,12 @@ def _arm32():
     )
 
 
-def _code_target(table, width):
+def _code_target(table, width, *, relative_to=None):
     target = read_pointer(table, width)
+    if target and relative_to is not None:
+        target = relative_to + signed_word(target, width)
+        if not 0 < target < ida_idaapi.BADADDR:
+            return None
     if not target:
         return None
     if width == 4 and target & 1 and _arm32():
@@ -71,7 +75,7 @@ def _code_refs(ea):
             yield ref
 
 
-def _internal_null(pos, width):
+def _internal_null(pos, width, relative_to=None):
     # Itanium permits null destructor slots in an abstract class. Require a later
     # callable slot, and stop at named tables and non-null metadata between them.
     if read_pointer(pos, width) != 0:
@@ -80,11 +84,22 @@ def _internal_null(pos, width):
         ea = pos + i * width
         if _symbol(ida_name.get_ea_name(ea)):
             return False
-        if _code_target(ea, width) is not None:
+        if _code_target(ea, width, relative_to=relative_to) is not None:
             return True
         if read_pointer(ea, width) != 0:
             return False
     return False
+
+
+def _relative_table(reader, ea):
+    if ea % 4 or not read_pointer(ea - 4, 4):
+        return None
+    if not (_code_target(ea, 4, relative_to=ea) or _internal_null(ea, 4, ea)):
+        return None
+    try:
+        return reader.table(ea)
+    except InvalidLayout:
+        return None
 
 
 def _identify(parser, ea, candidates):
@@ -120,6 +135,11 @@ def _identify(parser, ea, candidates):
                     ),
                     [],
                 ), str(exc)
+    if parser.relative:
+        relative = _relative_table(parser.relative, ea)
+        if relative:
+            info, bases = relative
+            return (dict(evidence="itanium_rtti", **info), bases), None
     code = _code_target(ea, parser.width)
     if ea % parser.alignment or (
         code is None
@@ -240,13 +260,18 @@ def _details(ea, parser, info, bases, offset, limit, obj):
     )
     if riscv_slots:
         from .cpp_riscv import adjusting_entry
+    relative_to = ea if info.get("slot_encoding") == "relative32" else None
     gnu_delta = info.get("slot_encoding") in ("gnu2_delta16", "gnu2_delta32")
     for i in range(0 if cfront else end + 1):
         pos = slot_base + i * stride
         if pos + stride > seg_end or (i and _table_symbol(pos)):
             break
         pointer_ea = pos + stride - parser.width if gnu_delta else pos
-        target = _code_target(pointer_ea, parser.width)
+        target = _code_target(
+            pointer_ea,
+            4 if relative_to is not None else parser.width,
+            relative_to=relative_to,
+        )
         if gnu_delta:
             delta_size = (stride - parser.width) // 2
             delta = read_pointer(pos, delta_size)
@@ -259,7 +284,7 @@ def _details(ea, parser, info, bases, offset, limit, obj):
                 break
         if target is None and (
             info["evidence"] not in ("itanium_rtti", "msvc_rtti")
-            or not _internal_null(pos, parser.width)
+            or not _internal_null(pos, stride, relative_to)
         ):
             break
         if i == end:
@@ -267,8 +292,10 @@ def _details(ea, parser, info, bases, offset, limit, obj):
         elif i >= offset:
             if target is not None:
                 row = _slot_row(i, pos, target, pointer_ea)
+                if relative_to is not None:
+                    row["relative_offset"] = target - ea
                 if riscv_slots:
-                    row.update(adjusting_entry(target))
+                    row.update(adjusting_entry(target, stride))
                 if gnu_delta:
                     row.update(
                         pointer_ea=hex(pointer_ea),
@@ -313,12 +340,12 @@ def _details(ea, parser, info, bases, offset, limit, obj):
                 disp = b["offset"]
                 if b["virtual"]:
                     vptr = read_pointer(obj + parent, parser.width)
-                    value = read_pointer(vptr + disp, parser.width) if vptr else None
+                    value = read_pointer(vptr + disp, stride) if vptr else None
                     if value is None:
                         raise ValueError(
                             "Unavailable Itanium virtual-base displacement"
                         )
-                    disp = signed_word(value, parser.width)
+                    disp = signed_word(value, stride)
                 resolved.append(parent + disp)
                 if b["index"] >= offset:
                     base_page[b["index"] - offset]["object_offset"] = parent + disp
@@ -562,7 +589,14 @@ def _symbol_detail(ea, parser, ident, offset, limit):
     if ident[0] in ("gnu2", "cfront"):
         return info
     if kind == "type_info":
-        name, raw, type_kind = parser.itanium.type_header(ea)
+        reader = parser.itanium
+        try:
+            name, raw, type_kind = reader.type_header(ea)
+        except InvalidLayout:
+            if not parser.relative:
+                raise
+            reader = parser.relative
+            name, raw, type_kind = reader.type_header(ea)
         info.update(type_name=name, raw_name=raw, type_kind=type_kind)
         if type_kind not in ("class", "si", "vmi"):
             if type_kind in ("pointer", "pointer_to_member", "pbase"):
@@ -579,7 +613,7 @@ def _symbol_detail(ea, parser, ident, offset, limit):
                         raise InvalidLayout("Missing member-pointer class descriptor")
                     info["owner_type_descriptor"] = hex(owner)
             return info
-        bases = parser.itanium.hierarchy(ea)
+        bases = reader.hierarchy(ea)
         info.update(
             class_name=bases[0]["name"],
             bases=bases[offset : offset + limit],
@@ -634,6 +668,14 @@ def _symbol_detail(ea, parser, ident, offset, limit):
             next_offset=offset + limit if len(bases) > offset + limit else None,
         )
     elif kind in ("vtable_group", "construction_vtable"):
+        if parser.relative:
+            for i in range(2, 258):
+                point = ea + 4 * i
+                if _symbol(ida_name.get_ea_name(point)) or not read_bytes(point, 4):
+                    break
+                if _relative_table(parser.relative, point):
+                    info.update(address_point=hex(point), slot_encoding="relative32")
+                    return info
         for i in range(2, 258):
             point = ea + w * i
             if _code_target(point, w) is not None:
@@ -655,7 +697,12 @@ def _symbol_detail(ea, parser, ident, offset, limit):
             try:
                 meta, _ = parser.itanium.table(target)
             except InvalidLayout:
-                break
+                if not parser.relative:
+                    break
+                try:
+                    meta, _ = parser.relative.table(target)
+                except InvalidLayout:
+                    break
             if i >= offset:
                 entries.append(
                     dict(
@@ -878,6 +925,38 @@ def _function_evidence(ea, parser, offset, limit):
                 return delta * _scale(loc.x.type) * (-1 if loc.op == hx.cot_sub else 1)
         return None
 
+    def relative_dispatch(target):
+        # Both operands must use the same loaded address point. A plain callback array
+        # only has one dereference and cannot establish this relative dispatch.
+        for table, entry in ((target.x, target.y), (target.y, target.x)):
+            if _scale(table.type) != 1:
+                continue
+            table, entry = _bare(table), _bare(entry)
+            if table.op != hx.cot_ptr or table.type.get_size() != parser.width:
+                continue
+            if (
+                entry.op not in (hx.cot_ptr, hx.cot_idx)
+                or entry.type.get_size() != 4
+                or not entry.type.is_signed()
+            ):
+                continue
+            loc = _bare(entry.x)
+            disp = slot_offset(entry)
+            if entry.op == hx.cot_ptr and loc.op in (hx.cot_add, hx.cot_sub):
+                loc = _bare(loc.x)
+            if (
+                loc.op != hx.cot_ptr
+                or loc.type.get_size() != parser.width
+                or disp is None
+                or disp < 0
+                or disp % 4
+            ):
+                continue
+            root = _address(table.x)
+            if root and root == _address(loc.x):
+                return disp
+        return None
+
     matched = {}
     assigned = {}
     local_uses = None
@@ -967,6 +1046,16 @@ def _function_evidence(ea, parser, offset, limit):
                 ):
                     args.update(runtime_args(e, name, role))
                 event(e, role, target=hex(dest), symbol=name, **args)
+        elif parser.relative and target.op == hx.cot_add:
+            disp = relative_dispatch(target)
+            if disp is not None:
+                event(
+                    e,
+                    "indirect_member_call",
+                    slot_encoding="relative32",
+                    slot_index=disp // 4,
+                    slot_offset=disp,
+                )
         elif target.op in (hx.cot_memptr, hx.cot_ptr, hx.cot_idx, hx.cot_memref):
             disp = slot_offset(target)
             args = {}
@@ -1029,7 +1118,7 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
@@ -1239,7 +1328,7 @@ def cpp_evidence(
             ida_segment.SEG_CODE,
         ):
             continue
-        alignment = parser.alignment
+        alignment = 4 if parser.relative else parser.alignment
         first = (max(cursor, seg.start_ea) + alignment - 1) // alignment * alignment
         # LX and LE loaders place initialized RTTI at the beginning of a BSS segment.
         last = seg.end_ea
@@ -1248,7 +1337,7 @@ def cpp_evidence(
             if initialized == ida_idaapi.BADADDR:
                 continue
             last = initialized + 1
-        for ea in range(first, last - width + 1, alignment):
+        for ea in range(first, last - alignment + 1, alignment):
             if scanned == count or len(tables) == limit:
                 return dict(tables=tables, scanned=scanned, next_start=hex(ea))
             scanned += 1
@@ -1260,7 +1349,7 @@ def cpp_evidence(
             if identified:
                 info, bases = identified
                 row = dict(address=hex(ea), evidence=info["evidence"])
-                for key in ("class_name", "vfptr_offset", "symbol"):
+                for key in ("class_name", "vfptr_offset", "slot_encoding", "symbol"):
                     if key in info:
                         row[key] = info[key]
                 if bases:

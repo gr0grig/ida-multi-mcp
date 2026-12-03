@@ -1,23 +1,28 @@
 """Decode RV64 Itanium adjusting entries at validated virtual method slots."""
 
+import ida_bytes
+import ida_segment
 import ida_funcs
 import ida_ua
 
 from .cpp_rtti import signed_word
 
 
-def adjusting_entry(address):
-    func = ida_funcs.get_func(address)
-    if not func or func.start_ea != address:
+def adjusting_entry(address, component):
+    # Relative slots can reference code for which IDA never created a function.
+    # An identified RTTI table establishes the entry address; decode without editing the IDB.
+    chunk = ida_funcs.get_fchunk(address)
+    segment = ida_segment.getseg(address)
+    if not segment or address & 1 or (chunk and chunk.start_ea != address):
         return {}
-
+    end = chunk.end_ea if chunk else segment.end_ea
     cursor = address
 
     def take(mnemonic, *types):
         nonlocal cursor
         ins = ida_ua.insn_t()
         size = ida_ua.decode_insn(ins, cursor)
-        if not size or cursor + size > func.end_ea or ins.get_canon_mnem() != mnemonic:
+        if not size or cursor + size > end or ins.get_canon_mnem() != mnemonic:
             return None
         if [op.type for op in ins.ops if op.type] != list(types):
             return None
@@ -40,11 +45,11 @@ def adjusting_entry(address):
         # The thunk must preserve the return address, receiver and callee-saved registers.
         if scratch not in (5, 6, 7, *range(11, 18), 28, 29, 30, 31):
             return {}
-        offset = take("ld", reg, mem)
+        offset = take("lw" if component == 4 else "ld", reg, mem)
         if not offset or offset.ops[0].reg != scratch or offset.ops[1].reg != scratch:
             return {}
         vcall = signed_word(offset.ops[1].addr, 8)
-        if vcall > -24 or vcall % 8:
+        if vcall > -3 * component or vcall % component:
             return {}
         adjust = take("add", reg, reg, reg)
         if not adjust or adjust.ops[0].reg != receiver:
@@ -57,8 +62,17 @@ def adjusting_entry(address):
     if not jump:
         return {}
     target = jump.ops[0].addr
-    method = ida_funcs.get_func(target)
-    if not method or method.start_ea != target or method.start_ea == address:
+    method = ida_funcs.get_fchunk(target)
+    segment = ida_segment.getseg(target)
+    if (
+        address <= target < cursor
+        or target & 1
+        or not segment
+        or not segment.perm & ida_segment.SEGPERM_EXEC
+        or (method and method.start_ea != target)
+        or ida_bytes.is_tail(ida_bytes.get_flags(target))
+        or not ida_ua.decode_insn(ida_ua.insn_t(), target)
+    ):
         return {}
     return dict(
         thunk=True,

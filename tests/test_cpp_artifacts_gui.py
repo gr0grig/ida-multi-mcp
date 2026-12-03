@@ -22,6 +22,10 @@ ARM32 = {
 }
 
 CROSS_ELF = {
+    "clang19-riscv64-elf-relative": ("RISCV64", "CLANG"),
+    "clang19-riscv64-elf-relative-pie-stripped": ("RISCV64", "CLANG"),
+    "clang-riscv64-elf-relative": ("RISCV64", "CLANG"),
+    "clang-riscv64-elf-relative-stripped": ("RISCV64", "CLANG"),
     "gcc-riscv64-elf": ("RISCV64", "GXX"),
     "gcc-riscv64-elf-stripped": ("RISCV64", "GXX"),
     "clang-riscv64-elf": ("RISCV64", "CLANG"),
@@ -55,6 +59,8 @@ CASES = (
     "gcc48-elf",
     "musl32-elf",
     "arm64-elf",
+    "arm64-elf-relative",
+    "arm64-elf-relative-stripped",
     "clang-cl-x64",
     "clang-cl39-x64",
     "clang-cl39-x86",
@@ -65,6 +71,11 @@ CASES = (
     "msvc-x64-no-rtti",
     "gcc-elf",
     "clang-elf",
+    "clang19-x64-elf",
+    "clang19-x64-elf-relative-backward",
+    "clang19-x64-elf-relative-pie-stripped",
+    "clang-x64-elf-relative",
+    "clang-x64-elf-relative-pie-stripped",
     "gcc14-elf",
     "icc-elf",
     "icx-elf",
@@ -164,6 +175,22 @@ def compile_atfe(src, folder):
 def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=()):
     src = src or FIXTURES / "cpp_artifacts.cpp"
     no_rtti = "no-rtti" in case
+    relative_flags = (
+        ["-fexperimental-relative-c++-abi-vtables", "-DRELATIVE_VTABLES"]
+        if "relative" in case
+        else []
+    )
+    lld = []
+    arm64 = case.startswith("arm64-elf")
+    if relative_flags and not arm64:
+        setting = "CPP_WSL_LLD19" if case.startswith("clang19") else "CPP_WSL_LLD"
+        if not os.environ.get(setting):
+            pytest.skip("set " + setting + " to the LLVM linker path")
+        lld = ["--ld-path=" + os.environ[setting]]
+        if "backward" in case:
+            lld.append(
+                "-Wl,--section-start=.text=0x300000,--section-start=.rodata=0x400000"
+            )
     if case == "atfe-thumb-elf":
         binary, oracle = compile_atfe(src, folder)
     elif case.startswith("open64-"):
@@ -206,7 +233,9 @@ with tempfile.TemporaryDirectory() as work:
         arch, driver = CROSS_ELF[case]
         keys = [
             "CPP_WSL_DISTRO",
-            f"CPP_WSL_{arch}_{driver}",
+            "CPP_WSL_CLANG19"
+            if case.startswith("clang19")
+            else f"CPP_WSL_{arch}_{driver}",
             f"CPP_WSL_QEMU_{arch}",
             f"CPP_WSL_{arch}_SYSROOT",
         ]
@@ -235,6 +264,8 @@ with tempfile.TemporaryDirectory() as work:
                 "-O2" if case.endswith("-O2") else optimization,
                 "-fno-inline",
                 *flags,
+                *relative_flags,
+                *lld,
                 *(
                     ["-fPIE", "-pie", "-DORACLE_PIE"]
                     if "pie" in case
@@ -265,7 +296,11 @@ with tempfile.TemporaryDirectory() as work:
         wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
         src_path = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
         compiler = "clang++" if case.startswith("clang") else "g++"
-        cross = case in ARM32 or case in ("musl32-elf", "arm64-elf", "ibm-xl-elf")
+        if case.startswith("clang19"):
+            if not os.environ.get("CPP_WSL_CLANG19"):
+                pytest.skip("set CPP_WSL_CLANG19")
+            compiler = os.environ["CPP_WSL_CLANG19"]
+        cross = arm64 or case in ARM32 or case in ("musl32-elf", "ibm-xl-elf")
         if cross or case.startswith(("gcc9", "gcc48", "icc-", "icx-")):
             setting = (
                 ARM32[case][0]
@@ -278,7 +313,7 @@ with tempfile.TemporaryDirectory() as work:
                     "ibm-xl-elf": "CPP_WSL_XLC",
                     "icc-elf": "CPP_WSL_ICPC",
                     "icx-elf": "CPP_WSL_ICPX",
-                }[case]
+                }["arm64-elf" if arm64 else case]
             )
             compiler = os.environ.get(setting)
             if not compiler:
@@ -299,6 +334,7 @@ with tempfile.TemporaryDirectory() as work:
                     else []
                 ),
                 *(["-fPIE", "-DORACLE_PIE"] if "pie" in case else ["-fno-pie"]),
+                *relative_flags,
                 *(["-fno-rtti"] if no_rtti else []),
                 "-c",
                 src_path,
@@ -307,7 +343,7 @@ with tempfile.TemporaryDirectory() as work:
             ],
             folder,
         )
-        linker = compiler if cross else "g++"
+        linker = compiler if cross or relative_flags else "g++"
         intel_lib = (
             os.environ.get("CPP_WSL_INTEL_LIBIRC") if case == "icc-elf" else None
         )
@@ -317,6 +353,7 @@ with tempfile.TemporaryDirectory() as work:
             [
                 *wsl,
                 linker,
+                *lld,
                 "-pie" if "pie" in case else "-no-pie",
                 *(["-static"] if case == "musl32-elf" else []),
                 "fixture.o",
@@ -343,7 +380,7 @@ with tempfile.TemporaryDirectory() as work:
                 "-L",
                 os.environ["CPP_WSL_PPC64_SYSROOT"],
             ]
-        elif case == "arm64-elf":
+        elif arm64:
             runner = [
                 os.environ["CPP_WSL_QEMU_ARM64"],
                 "-L",
@@ -353,7 +390,10 @@ with tempfile.TemporaryDirectory() as work:
             runner = [os.environ["CPP_WSL_QEMU_I386"]]
         oracle = run([*wsl, *runner, "./fixture"], folder)
         if "stripped" in case:
-            run([*wsl, "strip", "--strip-all", "fixture"], folder)
+            run(
+                [*wsl, "llvm-strip-18" if arm64 else "strip", "--strip-all", "fixture"],
+                folder,
+            )
         binary = folder / "fixture"
     elif case in ("vc6-x86", "vc2003-x86"):
         key = "CPP_" + case.split("-")[0].upper()
@@ -555,11 +595,12 @@ def check_riscv_thunks(c, native, image):
         if label == "shared":
             assert slot["this_adjustment"] == 0
             vcall = slot["vcall_offset"]
-            assert vcall < -16 and vcall % 8 == 0
+            width = 4 if "relative_offset" in slot else 8
+            assert vcall <= -3 * width and vcall % width == 0
             stored = c.python(
-                f"import ida_bytes;print(ida_bytes.get_qword({image + table + vcall}))"
+                f"import ida_bytes;print(ida_bytes.get_{'dword' if width == 4 else 'qword'}({image + table + vcall}))"
             )
-            assert int(stored) - (1 << 64) == -displacement
+            assert int(stored) - (1 << (width * 8)) == -displacement
         else:
             assert slot["this_adjustment"] == -displacement
             assert "vcall_offset" not in slot
@@ -636,6 +677,19 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
                 assert int(row["slots"][0]["target"], 16) == image + (
                     target & code_mask
                 )
+                if "relative" in case:
+                    assert (
+                        row["slot_encoding"] == "relative32" and row["slot_stride"] == 4
+                    )
+                    assert row["slots"][0]["relative_offset"] == target - address
+                    if "backward" in case:
+                        assert target < address
+                    proxy = int(row["rtti_proxy"], 16)
+                    assert int(
+                        c.python(
+                            f"import ida_bytes;print(ida_bytes.get_qword({proxy}))"
+                        )
+                    ) == int(row["type_descriptor"], 16)
                 if case in ARM32:
                     slot = row["slots"][0]
                     assert int(slot["raw_target"], 16) == target
@@ -711,6 +765,57 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
         assert any(
             o["kind"] == "indirect_member_call" for o in observed["observations"]
         ), observed
+        if "relative" in case:
+            if "stripped" not in case:
+                vtt = c.call(
+                    "cpp_evidence", scope="symbols", addr="_ZTTN6sample7DiamondE"
+                )
+                assert [int(r["address_point"], 16) for r in vtt["entries"]] == [
+                    image + native[f"vtt{i}"][0] for i in range(7)
+                ], vtt
+                for symbol, label in (
+                    ("_ZTVN6sample7DiamondE", "vtt0"),
+                    ("_ZTCN6sample7DiamondE0_NS_6BranchE", "vtt1"),
+                ):
+                    group = c.call("cpp_evidence", scope="symbols", addr=symbol)
+                    assert (
+                        int(group["address_point"], 16) == image + native[label][0]
+                        and group["slot_encoding"] == "relative32"
+                    )
+                descriptor = c.call(
+                    "cpp_evidence", scope="symbols", addr="_ZTIN6sample6GadgetE"
+                )
+                assert (
+                    "Gadget" in descriptor["class_name"]
+                    and descriptor["base_count"] == 3
+                )
+            unrelated = c.call(
+                "cpp_evidence",
+                scope="function",
+                addr=hex(image + native["separate_bases"][0]),
+            )
+            assert all(
+                r.get("slot_encoding") != "relative32"
+                for r in unrelated["observations"]
+            ), unrelated
+            # Range discovery must cover four-byte boundaries on ELF64.
+            secondary = image + native["secondary"][0]
+            nearby = c.call(
+                "cpp_evidence", scope="tables", start=hex(secondary - 2), count=2
+            )
+            assert any(
+                r["address"] == hex(secondary) and r["slot_encoding"] == "relative32"
+                for r in nearby["tables"]
+            )
+            for name, index in (("via_left", 0), ("via_right", 1)):
+                obs = c.call(
+                    "cpp_evidence", scope="function", addr=hex(image + native[name][0])
+                )
+                assert [
+                    (r["slot_index"], r["slot_offset"])
+                    for r in obs["observations"]
+                    if r.get("slot_encoding") == "relative32"
+                ] == [(index, index * 4)], obs
         decoy = c.call("cpp_evidence", addr=hex(image + native["handlers"][0]))
         assert not decoy["recognized"], decoy
         page = c.call(
@@ -747,6 +852,27 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
                 for b in layout["bases"]
                 if "Shared" in b["name"]
             )
+
+
+def test_relative_table_requires_rtti_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    binary, native = compile_fixture("clang-riscv64-elf-relative-stripped", tmp_path)
+    table = native["primary"][0]
+    with live_session(binary, load_exports=False) as c:
+        original = c.call("cpp_evidence", addr=hex(table))
+        assert original["slot_encoding"] == "relative32"
+        ref = table - 4
+        delta = int(original["rtti_proxy"], 16) - table
+        for wrong in (0, delta + 1, int(original["type_descriptor"], 16) - table):
+            c.python(
+                f"import ida_bytes;ida_bytes.patch_dword({ref}, {wrong & 0xFFFFFFFF})"
+            )
+            assert not c.call("cpp_evidence", addr=hex(table))["recognized"]
+        c.python(f"ida_bytes.patch_dword({ref}, {delta & 0xFFFFFFFF})")
+        assert (
+            c.call("cpp_evidence", addr=hex(table))["rtti_proxy"]
+            == original["rtti_proxy"]
+        )
 
 
 def test_riscv_thunk_requires_receiver_chain(tmp_path, monkeypatch):

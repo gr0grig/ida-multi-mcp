@@ -242,7 +242,8 @@ for _kind in (
 
 
 class ItaniumRtti:
-    def __init__(self, width, m68k=False):
+    def __init__(self, width, m68k=False, relative=False):
+        self.component = 4 if relative else width
         self.m68k = m68k
         self.copy_names = None
         self.width = width
@@ -265,7 +266,7 @@ class ItaniumRtti:
         vptr = read_pointer(td, w)
         if not vptr or vptr < 2 * w:
             raise InvalidLayout("Missing Itanium type_info vptr")
-        sym = ida_name.get_ea_name(vptr - 2 * w).lstrip("_").split("@")[0]
+        sym = ida_name.get_ea_name(vptr - 2 * self.component).lstrip("_").split("@")[0]
         kind = _ITANIUM_KINDS.get(sym[3:]) if sym.startswith("ZTV") else None
         if not kind and self.m68k:
             if self.copy_names is None:
@@ -275,7 +276,7 @@ class ItaniumRtti:
             kind = _ITANIUM_KINDS.get(self.copy_names.get(vptr - 2 * w))
         if not kind:
             # Statically linked and stripped: identify the runtime type by its own RTTI.
-            meta = read_pointer(vptr - w, w)
+            meta, _ = self.descriptor_at(vptr)
             encoded = self.encoded_name(meta) if meta else ""
             kind = _ITANIUM_KINDS.get(encoded)
             if encoded.startswith("$__cxxabiv1@"):
@@ -392,12 +393,29 @@ class ItaniumRtti:
             )
         return bases
 
+    def descriptor_at(self, address):
+        entry = read_pointer(address - self.component, self.component)
+        if self.component == self.width:
+            return entry, None
+        if not entry:
+            raise InvalidLayout("Missing relative RTTI proxy displacement")
+        proxy = address + signed_word(entry, self.component)
+        if proxy % self.width:
+            raise InvalidLayout("Unaligned relative RTTI proxy")
+        return read_pointer(proxy, self.width), proxy
+
     def table(self, address):
-        td = read_pointer(address - self.width, self.width)
-        top = read_pointer(address - 2 * self.width, self.width)
+        component = self.component
+        td, proxy = self.descriptor_at(address)
+        encoding = {}
+        if proxy is not None:
+            encoding.update(
+                slot_encoding="relative32", slot_stride=component, rtti_proxy=hex(proxy)
+            )
+        top = read_pointer(address - 2 * component, component)
         if not td or top is None:
             raise InvalidLayout("Missing Itanium vtable prefix")
-        top = signed_word(top, self.width)
+        top = signed_word(top, component)
         bases = self.hierarchy(td)
         name, raw, kind, flags, _ = self.node(td)
         return dict(
@@ -408,6 +426,7 @@ class ItaniumRtti:
             hierarchy_attributes=flags,
             offset_to_top=top,
             vfptr_offset=-top,
+            **encoding,
         ), bases
 
 
@@ -983,6 +1002,14 @@ class TableParser:
         self.width = width
         self.m68k = ida_idp.ph_get_id() == ida_idp.PLFM_68K
         self.alignment = 2 if self.m68k else width
+        self.relative = (
+            ItaniumRtti(width, relative=True)
+            if width == 8
+            and ida_ida.inf_get_filetype() == ida_ida.f_ELF
+            and not ida_ida.inf_is_be()
+            and ida_ida.inf_get_procname().lower() in ("metapc", "riscv", "arm")
+            else None
+        )
         self.msvc = MsvcRtti(width)
         self.itanium = ItaniumRtti(width, self.m68k)
         self.gnu2 = (
