@@ -117,7 +117,7 @@ def stored_value(parser, info, ea, obj):
 
     proc = ida_ida.inf_get_procname().lower()
     if (
-        proc not in ("metapc", "arm", "ppc", "ppcl", "mipsb", "mipsl", "riscv")
+        proc not in ("metapc", "arm", "ppc", "ppcl", "mipsb", "mipsl", "riscv", "hppa")
         and not parser.m68k
     ):
         raise InvalidLayout(
@@ -146,7 +146,9 @@ def stored_value(parser, info, ea, obj):
             )
         value.update(kind="direct_member_function", target=hex(target))
         if parser.opd and parser.opd.resolve(ptr):
-            value["function_descriptor"] = hex(ptr)
+            value["function_descriptor"] = hex(ptr - 2 if proc == "hppa" else ptr)
+            if proc == "hppa":
+                value["raw_target"] = hex(ptr)
         if proc == "arm" and width == 4:
             value["instruction_set"] = "thumb" if ptr & 1 else "arm"
         return value

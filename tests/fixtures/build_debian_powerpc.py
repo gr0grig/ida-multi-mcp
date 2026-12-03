@@ -1,4 +1,4 @@
-"""Build the common C++ corpus with the original Debian PowerPC tools under QEMU."""
+"""Build the common C++ corpus with the original Debian PowerPC or PA-RISC tools under QEMU."""
 
 import shutil
 import subprocess
@@ -11,6 +11,7 @@ def main():
     root, qemu32, emulator, bits, symbols, optimization, source_name = sys.argv[1:]
     root = Path(root)
     wide = bits == "64"
+    hppa = bits == "hppa"
     lib = root / ("lib64" if wide else "lib")
     usr = root / "usr" / lib.name
     loader = "ld64.so.1" if wide else "ld.so.1"
@@ -22,7 +23,15 @@ def main():
         "--library-path",
         f"{root}/lib:{root}/usr/lib",
     ]
-    target = [emulator, "-L", root, lib / loader, "--library-path", f"{lib}:{usr}"]
+    target = [
+        emulator,
+        *(["-E", "LD_BIND_NOW=1"] if hppa else []),
+        "-L",
+        root,
+        lib / loader,
+        "--library-path",
+        f"{lib}:{usr}",
+    ]
     (cc,) = (root / "usr/lib").glob("gcc*/*/*/cc1plus")
     (stdlib,) = usr.glob("libstdc++.so.[0-9]")
     gcc = cc.parent / "64" if wide else cc.parent
@@ -64,11 +73,16 @@ def main():
             "-o",
             "fixture.s",
         )
-        tool(root / "usr/bin/as", "-a" + bits, "fixture.s", "-o", "fixture.o")
+        tool(
+            root / "usr/bin/as",
+            *([] if hppa else ["-a" + bits]),
+            "fixture.s",
+            "-o",
+            "fixture.o",
+        )
         tool(
             root / "usr/bin/ld",
-            "-m",
-            "elf64ppc" if wide else "elf32ppclinux",
+            *([] if hppa else ["-m", "elf64ppc" if wide else "elf32ppclinux"]),
             "--eh-frame-hdr",
             "-dynamic-linker",
             f"/{lib.name}/{loader}",

@@ -93,7 +93,15 @@ static NOINLINE void table(const char *label, void *object, void *part) {
     const Word target = slots[0] ? (Word)slots + slots[0] : 0;
 #else
     const Word *slots = *static_cast<const Word *const *>(part);
-#if defined(_CALL_ELF) && _CALL_ELF == 1
+#if defined(__hppa__)
+    const Word raw = slots[0];
+    const Word *descriptor = (const Word *)(raw & ~Word(3));
+    const Word target = (raw & 3) == 2 ? descriptor[0] : raw;
+    if ((raw & 3) == 2)
+        printf("%s_descriptor " U64 " " U64 "\n", label,
+               (unsigned long long)address((Word)descriptor),
+               (unsigned long long)address(descriptor[1]));
+#elif defined(_CALL_ELF) && _CALL_ELF == 1
     const Word *descriptor = (const Word *)slots[0];
     const Word target = descriptor ? descriptor[0] : 0;
     if (descriptor)
@@ -138,7 +146,7 @@ int main(int argc, char **) {
     Gadget *heap = make_gadget();
     if (via_left(heap) != 31) return 2;
     drop_gadget(heap);
-#ifdef __m68k__
+#if defined(__m68k__) || defined(__hppa__)
     const Word *right_slots = *reinterpret_cast<const Word *const *>(static_cast<Right *>(&gadget));
     printf("right_slot " U64 "\n", (unsigned long long)address(right_slots[1]));
     printf("via_right " U64 "\n", (unsigned long long)address((Word)&via_right));

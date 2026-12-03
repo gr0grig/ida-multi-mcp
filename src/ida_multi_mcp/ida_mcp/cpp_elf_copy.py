@@ -1,29 +1,30 @@
 """Read RTTI names backed by copy relocations in big-endian ELF32."""
 
+from struct import iter_unpack, unpack, unpack_from
+
 import ida_idaapi
+import ida_loader
 
 from .cpp_rtti import read_bytes
 
 
-def copy_rtti_names():
-    """Recover runtime vtable and typeinfo aliases from R_68K_COPY and R_PPC_COPY."""
-    from struct import iter_unpack, unpack, unpack_from
-    import ida_loader
-
+def dynamic_image(machines):
+    """Read loadable segments and dynamic tags from a linked big-endian ELF32 image."""
     header = read_bytes(ida_loader.get_fileregion_ea(0), 52)
     if (
         not header
         or header[:7] != b"\x7fELF\x01\x02\x01"
-        or unpack_from(">H", header, 18)[0] not in (4, 20)
+        or unpack_from(">H", header, 18)[0] not in machines
+        or unpack_from(">H", header, 16)[0] not in (2, 3)
     ):
-        return {}
+        return None
     phoff = unpack_from(">I", header, 28)[0]
     entsize, count = unpack_from(">HH", header, 42)
     if entsize != 32 or not 1 <= count <= 1024:
-        return {}
+        return None
     headers = read_bytes(ida_loader.get_fileregion_ea(phoff), 32 * count)
     if not headers:
-        return {}
+        return None
     loads = []
     dynamic = None
     for kind, fileoff, va, _, filesz, memsz, _, _ in iter_unpack(">8I", headers):
@@ -32,17 +33,14 @@ def copy_rtti_names():
         elif kind == 2 and 0 < filesz <= 65536 and filesz % 8 == 0:
             dynamic = read_bytes(ida_loader.get_fileregion_ea(fileoff), filesz)
     if not dynamic:
-        return {}
+        return None
     tags = {}
     for tag, value in iter_unpack(">II", dynamic):
         if not tag:
             break
         tags[tag] = value
     else:
-        return {}
-    # DT_STRTAB, DT_SYMTAB, DT_RELA, DT_RELASZ, DT_RELAENT, DT_STRSZ, DT_SYMENT
-    if not {5, 6, 7, 8, 9, 10, 11} <= tags.keys() or tags[9] != 12 or tags[11] != 16:
-        return {}
+        return None
 
     def mapped(address, size, *, bss=False):
         for va, fileoff, filesz, memsz in loads:
@@ -54,12 +52,30 @@ def copy_rtti_names():
                 return ida_loader.get_fileregion_ea(fileoff + address - va)
         return ida_idaapi.BADADDR
 
+    return unpack_from(">H", header, 18)[0], tags, mapped
+
+
+def dynamic_symbol_count(tags, mapped):
     # DT_HASH.nchain is the number of symbols in the dynamic symbol table.
     # GNU-hash-only images commonly place the string table directly after it.
     hash_header = read_bytes(mapped(tags[4], 8), 8) if 4 in tags else None
-    symbol_count = (
+    return (
         unpack(">II", hash_header)[1] if hash_header else (tags[5] - tags[6]) // 16
     )
+
+
+def copy_rtti_names():
+    """Recover runtime vtable and typeinfo aliases from ELF copy relocations."""
+    image = dynamic_image((4, 15, 20))
+    if not image:
+        return {}
+    machine, tags, mapped = image
+    copy_reloc = 128 if machine == 15 else 19
+    # DT_STRTAB, DT_SYMTAB, DT_RELA, DT_RELASZ, DT_RELAENT, DT_STRSZ, DT_SYMENT
+    if not {5, 6, 7, 8, 9, 10, 11} <= tags.keys() or tags[9] != 12 or tags[11] != 16:
+        return {}
+
+    symbol_count = dynamic_symbol_count(tags, mapped)
     if not 0 < tags[8] <= 4 * 1024 * 1024 or tags[8] % 12:
         return {}
     relocs = read_bytes(mapped(tags[7], tags[8]), tags[8])
@@ -68,7 +84,7 @@ def copy_rtti_names():
     names = {}
     for place, info, addend in iter_unpack(">III", relocs):
         index = info >> 8
-        if info & 255 != 19 or not 0 < index < symbol_count or addend:
+        if info & 255 != copy_reloc or not 0 < index < symbol_count or addend:
             continue
         sym = read_bytes(mapped(tags[6] + 16 * index, 16), 16)
         if not sym:

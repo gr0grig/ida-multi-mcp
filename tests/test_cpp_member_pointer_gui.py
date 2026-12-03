@@ -130,6 +130,8 @@ def check_values(c, case, native, width, obj):
         "clang-riscv64-elf-relative",
         "gcc-m68k-elf",
         "gcc33-ppc32-elf-stripped",
+        "gcc33-hppa-elf-stripped",
+        "gcc-hppa-elf-stripped",
         "gcc34-ppc32-elf",
         "gcc-ppc32-elf",
         "gcc41-ppc64v1-elf-stripped",

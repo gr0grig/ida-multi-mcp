@@ -41,7 +41,9 @@ def check_tables(client, case, native, width):
         else:
             symbol = client.call(
                 "cpp_evidence",
-                addr=slot.get("function_descriptor", slot["target"]),
+                addr=slot["target"]
+                if "hppa" in case
+                else slot.get("function_descriptor", slot["target"]),
                 scope="symbols",
             )
             assert symbol["kind"] == "covariant_return_thunk"
@@ -83,6 +85,7 @@ def check_tables(client, case, native, width):
         "gcc34-ppc32-elf",
         "gcc-riscv64-elf",
         "gcc41-ppc64v1-elf",
+        "gcc-hppa-elf",
         "gcc-ppc64v1-elf",
         "clang19-ppc64v1-elf",
         "gcc41-ppc64v1-elf-stripped",

@@ -379,11 +379,11 @@ class ItaniumRtti:
             flags, count = read_record(td + 2 * w, "2I", 8)
             # IBM XL sets bit 3 on ELFv2 PowerPC class hierarchies. Preserve it in the result.
             allowed = 11 if ida_ida.inf_get_procname().lower() == "ppcl" else 3
-            # The GNU 3.3 PowerPC runtime also encodes non-public (4) and public (8) bases.
+            # GNU 3.3 on 32-bit PowerPC and PA-RISC also encodes non-public (4) and public (8) bases.
             if (
                 w == 4
                 and ida_ida.inf_is_be()
-                and ida_ida.inf_get_procname().lower() == "ppc"
+                and ida_ida.inf_get_procname().lower() in ("ppc", "hppa")
             ):
                 allowed |= 12
             if flags & ~allowed or not 1 <= count <= 1024:

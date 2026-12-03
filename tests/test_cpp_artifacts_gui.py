@@ -22,6 +22,8 @@ ARM32 = {
 }
 
 CROSS_ELF = {
+    "gcc-hppa-elf": ("HPPA", "GXX"),
+    "gcc-hppa-elf-stripped": ("HPPA", "GXX"),
     "gcc-ppc64v1-elf-O2": ("PPC64V1", "GXX"),
     "clang19-ppc64v1-elf-O2": ("PPC64V1", "CLANG"),
     "gcc-ppc64v1-elf": ("PPC64V1", "GXX"),
@@ -60,6 +62,8 @@ CASES = (
     "gcc33-ppc32-elf-O2",
     "gcc34-ppc32-elf",
     "gcc34-ppc32-elf-stripped",
+    "gcc33-hppa-elf",
+    "gcc33-hppa-elf-stripped",
     "gcc41-ppc64v1-elf-O2",
     "gcc34-ppc32-elf-O2",
     "gcc41-ppc64v1-elf",
@@ -252,17 +256,21 @@ with tempfile.TemporaryDirectory() as work:
         runner = [os.environ["CPP_WSL_QEMU_I386"]] if small else []
         oracle = run([*wsl, *runner, "./fixture"], folder)
         binary = folder / "fixture"
-    elif case.startswith(("gcc33-ppc32-", "gcc34-ppc32-", "gcc41-ppc64v1-")):
+    elif case.startswith(
+        ("gcc33-ppc32-", "gcc34-ppc32-", "gcc41-ppc64v1-", "gcc33-hppa-")
+    ):
         wide = "ppc64v1" in case
+        hppa = "hppa" in case
+        host_qemu = "CPP_WSL_QEMU_HPPA" if hppa else "CPP_WSL_QEMU_PPC32"
         keys = [
             "CPP_WSL_DISTRO",
             {
-                "gcc33": "CPP_PPC32_GCC33_ROOT",
+                "gcc33": "CPP_HPPA_GCC33_ROOT" if hppa else "CPP_PPC32_GCC33_ROOT",
                 "gcc34": "CPP_PPC32_GCC34_ROOT",
                 "gcc41": "CPP_PPC64_GCC41_ROOT",
             }[case.split("-")[0]],
-            "CPP_WSL_QEMU_PPC32",
-            "CPP_WSL_QEMU_PPC64V1" if wide else "CPP_WSL_QEMU_PPC32",
+            host_qemu,
+            "CPP_WSL_QEMU_PPC64V1" if wide else host_qemu,
         ]
         for key in keys:
             if not os.environ.get(key):
@@ -281,7 +289,7 @@ with tempfile.TemporaryDirectory() as work:
                 root,
                 qemu32,
                 emulator,
-                "64" if wide else "32",
+                "hppa" if hppa else "64" if wide else "32",
                 "stripped" if "stripped" in case else "named",
                 "-O2" if case.endswith("-O2") else "-O1",
                 src.name,
@@ -309,6 +317,7 @@ with tempfile.TemporaryDirectory() as work:
             "PPC64V1": ["-mabi=elfv1"],
             "PPC32": ["-m32"],
             "M68K": [],
+            "HPPA": [],
             "RISCV64": ["-mabi=lp64d"],
         }.get(arch, ["-mabi=32"])
         if (arch, driver) == ("RISCV64", "CLANG"):
@@ -787,6 +796,12 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
                             f"import ida_bytes;print(ida_bytes.get_qword({proxy}))"
                         )
                     ) == int(row["type_descriptor"], 16)
+                if "hppa" in case:
+                    descriptor, gp = native[label + "_descriptor"]
+                    slot = row["slots"][0]
+                    assert int(slot["raw_target"], 16) == descriptor + 2
+                    assert int(slot["function_descriptor"], 16) == descriptor
+                    assert int(slot["global_pointer"], 16) == gp
                 if "ppc64v1" in case:
                     descriptor, toc = native[label + "_descriptor"]
                     slot = row["slots"][0]
@@ -887,6 +902,23 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
                     for r in call["observations"]
                     if r["kind"] == "indirect_member_call"
                 ] == [(index, index * 8)], call
+        if "hppa" in case:
+            for label, slot in (
+                ("via_left", 0),
+                ("via_right", 1),
+                ("callback_reader", None),
+            ):
+                result = c.call(
+                    "cpp_evidence", scope="function", addr=hex(native[label][0])
+                )
+                (call,) = result["observations"]
+                assert (
+                    call["evidence"] == "hppa_plabel_call"
+                    and call.get("slot_index") == slot
+                )
+                assert call["kind"] == (
+                    "indirect_call" if slot is None else "indirect_member_call"
+                )
         if "relative" in case:
             if "stripped" not in case:
                 vtt = c.call(
@@ -950,14 +982,16 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
             check_m68k_evidence(c, native, case)
         if "riscv64" in case or "ppc64v1" in case:
             check_adjusting_entries(c, native, image, case)
-        check_recovery(c, decompiler="m68k" not in case)
+        check_recovery(c, decompiler=not any(p in case for p in ("m68k", "hppa")))
         save_and_verify(c, saved)
     with live_session(saved, load_exports=False) as c:
         if "m68k" in case:
             check_m68k_evidence(c, native, case)
         if "riscv64" in case or "ppc64v1" in case:
             check_adjusting_entries(c, native, image, case)
-        check_recovery(c, reopen=True, decompiler="m68k" not in case)
+        check_recovery(
+            c, reopen=True, decompiler=not any(p in case for p in ("m68k", "hppa"))
+        )
         after = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
         assert after["recognized"] and int(after["slots"][0]["target"], 16) == image + (
             native["primary"][2] & code_mask
@@ -974,6 +1008,45 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
                 for b in layout["bases"]
                 if "Shared" in b["name"]
             )
+
+
+@pytest.mark.parametrize("case", ["gcc33-hppa-elf-stripped", "gcc-hppa-elf-stripped"])
+def test_hppa_rejects_damaged_plabel_and_helper(case, tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    binary, native = compile_fixture(case, tmp_path)
+    descriptor, gp = native["primary_descriptor"]
+    table, _, code = native["primary"]
+    with live_session(binary, load_exports=False) as c:
+
+        def method():
+            return c.call("cpp_evidence", scope="tables", addr=hex(table), limit=1)
+
+        slot = method()["slots"][0]
+        assert slot["target"] == hex(code) and slot["global_pointer"] == hex(gp)
+        fn = c.call("cpp_evidence", scope="function", addr=hex(native["via_left"][0]))
+        (call,) = fn["observations"]
+        assert call["slot_index"] == 0
+        helper = int(call["helper"], 16)
+        c.python(
+            f"import ida_bytes; ida_bytes.patch_byte({helper}, ida_bytes.get_byte({helper}) ^ 1)"
+        )
+        assert not c.call(
+            "cpp_evidence", scope="function", addr=hex(native["via_left"][0])
+        )["observations"]
+
+        if case.startswith("gcc33-"):
+            # Preserve the IDA-resolved word and change only the ELF relocation type.
+            c.python(f"""import ida_bytes
+from ida_multi_mcp.ida_mcp.cpp_elf_copy import dynamic_image
+_, tags, mapped = dynamic_image((15,))
+size = tags[2]
+start = mapped(tags[23], size)
+places = [a for a in range(start, start + size, 12) if ida_bytes.get_dword(a) == {descriptor}]
+assert len(places) == 1 and ida_bytes.get_byte(places[0] + 7) == 129
+ida_bytes.patch_byte(places[0] + 7, 0)""")
+        else:
+            c.python(f"ida_bytes.patch_dword({descriptor + 4}, {gp + 4})")
+        assert not method()["recognized"]
 
 
 def test_ppc64v1_rejects_damaged_descriptor(tmp_path, monkeypatch):

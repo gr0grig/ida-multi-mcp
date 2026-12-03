@@ -62,6 +62,8 @@ asm(".pushsection .data\n.balign 8\n.globl direct_words\ndirect_words:\n"
 static Word code(Word p) {
 #if defined(_CALL_ELF) && _CALL_ELF == 1
     p = *(const Word *)p;
+#elif defined(__hppa__)
+    if ((p & 3) == 2) p = *(const Word *)(p - 2);
 #endif
     return address((void *)p);
 }
