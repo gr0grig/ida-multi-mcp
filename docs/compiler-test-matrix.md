@@ -2,7 +2,7 @@
 
 Tests ran on December 3, 2026 with IDA Pro 9.2 and Hex-Rays 9.2.0.250908 on Windows. The tests opened disposable databases through the IDA GUI plugin and sent requests through the MCP server to a specific instance. Each synthetic target below includes a saved-IDB check in a fresh IDA process.
 
-The full Windows run passed **658 tests**, including **84 compiler and artifact tests** with their toolchains enabled. Three Unix process-health tests skipped on Windows and passed under WSL. The offline MCP catalogue matched all **67** schemas served by a fresh IDA instance.
+The full Windows suite passed **685 distinct tests**, including **111 compiler and artifact tests** across the 36 compiler/target entries below. The initial pass completed 654 cases successfully. After the temporary drive filled, the remaining 31 cases passed on retry with the same code and compiler settings. Three Unix process-health tests skipped on Windows and passed under WSL. The offline MCP catalogue matched all **67** schemas served by a fresh IDA instance.
 
 ## What the tests check
 
@@ -17,10 +17,11 @@ The full Windows run passed **658 tests**, including **84 compiler and artifact 
 | --- | --- | --- | --- |
 | Borland Turbo C++ 1.01 | 16-bit DOS MZ, small, medium, compact and large models. DOSBox 0.74-3 plus linker map. | Near vfptr stores in all four models, near method pointers in small/compact and relocated segment:offset pairs in medium/large. Method addresses match execution and the map. A plain function array and a far table missing a relocation are rejected. | Types and entry-prototype scan in all four models. Data/code pointer widths are 2/2, 2/4, 4/2 and 4/4 bytes respectively. No 16-bit Hex-Rays pseudocode. |
 | AT&T Cfront 3.0.3, rehosted translator | Linux ELF i386 with a 32-bit target size table (musl C backend, QEMU), and ELF x86-64 (host C backend, WSL) | Named primary and secondary `__vtbl__` groups, null header and terminator, 8-byte and 16-byte `__mptr` records respectively, negative per-slot `this` adjustment, exact method target and damaged-slot rejection. | Types + scan. The translated C uses an `int` storage unit for the bitfields. |
-| Microsoft Visual C++ 6.0, CL 12.00.8168 | Windows PE32 x86, runtime | Microsoft locator, class names, primary/secondary tables, virtual diamond, template, exact targets, concrete base displacements, damaged metadata | Types + scan |
-| Microsoft Visual C++ .NET 2003, CL 13.10.3077 | Windows PE32 x86, runtime | Same classic Microsoft fixture and displacement checks as VC6 | Types + scan |
-| Microsoft Visual C++ 2005 RTM, CL 14.00.50727.42 | Windows PE32 x86 and PE32+ x64, runtime | Absolute and image-relative RTTI, multiple/virtual inheritance, abstract and template classes, concrete object offsets and indirect calls | Types + scan on both architectures |
-| Microsoft MSVC 14.50, CL 19.50.35722 | Windows PE32 x86 and PE32+ x64, runtime | Primary/secondary and abstract tables, hierarchy and virtual-base offsets. Additional x64 cases disable RTTI, inspect named locator components and damage the locator. | Types + scan, plus the 31-rule suite |
+| Microsoft Visual C++ 6.0, CL 12.00.8168 | Windows PE32 x86, runtime | Microsoft locator, class names, primary/secondary tables, virtual diamond, template, exact targets, concrete base displacements, damaged metadata and x86 throw conversions | Types + scan |
+| Microsoft Visual C++ .NET 2003, CL 13.10.3077 | Windows PE32 x86, runtime | Same classic Microsoft fixture, displacement checks and x86 throw conversions as VC6 | Types + scan |
+| Microsoft Visual C++ 2005 RTM, CL 14.00.50727.42 | Windows PE32 x86 and PE32+ x64, runtime | Absolute and image-relative RTTI, multiple/virtual inheritance, abstract and template classes, concrete object offsets and indirect calls. x64 FH3 and x86/x64 throw conversions. | Types + scan on both architectures |
+| Microsoft Visual Studio 2017 v141, CL 19.16.27054 | Windows PE32 x86 and PE32+ x64, runtime | Microsoft primary/secondary and abstract tables, virtual diamond and concrete offsets. x64 FH3 and x86/x64 throw conversions. | Types + scan on both architectures |
+| Microsoft MSVC 14.50, CL 19.50.35722 | Windows PE32 x86 and PE32+ x64, runtime | Primary/secondary and abstract tables, hierarchy and virtual-base offsets. Additional x64 cases disable RTTI, inspect named locator components and damage the locator. x64 tests cover both FH3 and FH4. Throw conversions run on x86 and x64. | Types + scan, plus the 31-rule suite |
 | Watcom C++ 11.0c | Win32 PE (Windows), DOS/4GW LE (DOSBox), OS/2 LX (WLINK map) | Runtime RTTI adjustment records, base list, secondary vfptr, virtual inheritance, template and damaged-prefix rejection. Runtime object offsets on Win32 and DOS. | Types + scan on all three formats |
 | Open Watcom C++ 1.9 | Win32 PE, DOS/4GW LE, OS/2 LX. Same execution and map checks as 11.0c. | Same three-format RTTI checks. An additional Win32 build checks the RTTI-disabled path. | Types + scan on all three RTTI-enabled builds |
 | Open Watcom C++ 2.0 beta, 2026-11-27 build | Win32 PE, DOS/4GW LE, OS/2 LX. Same execution and map checks as 11.0c. | Same three-format RTTI checks, using this compiler and its runtime | Types + scan on all three formats |
@@ -32,17 +33,18 @@ The full Windows run passed **658 tests**, including **84 compiler and artifact 
 | GNU C++ 9.5.0 | Linux ELF x86-64, runtime | Same Itanium fixture | Types + scan |
 | GNU C++ 11.2.1, musl | Linux ELF i386, static, QEMU | Same Itanium fixture with 32-bit pointers | Types + scan |
 | GNU C++ 12.4.0, MIPS cross compilers | Linux MIPS32 O32 ELF, big- and little-endian, QEMU | Itanium primary, secondary, abstract and template tables, signed virtual-base displacements and concrete offsets in a diamond. Named and stripped builds for each byte order. | Types + scan on all four builds |
-| GNU C++ 13.3.0 | Linux ELF x86-64 under WSL, runtime | Itanium fixture, PIE, stripped build, RTTI disabled, invalid base cycle, `operator new` followed by a constructor | Types + scan |
-| GNU C++ 13.3.0, ARM hard-float cross compiler | Linux ELF Armv7-A, ARM and Thumb code, QEMU user mode | Primary/secondary and abstract tables, virtual diamond, stored mode bit and canonical method addresses. Thumb exception tests compare named and stripped ELF against the runtime and `readelf --unwind`. | Types + scan in ARM and Thumb builds |
+| GNU C++ 13.3.0 | Linux ELF x86-64 under WSL, runtime | Itanium fixture, PIE, stripped build, RTTI disabled, invalid base cycle, `operator new` followed by a constructor, and throw arguments in named and stripped ELF | Types + scan |
+| GNU C++ 13.3.0, ARM hard-float cross compiler | Linux ELF Armv7-A, ARM and Thumb code, QEMU user mode | Primary/secondary and abstract tables, virtual diamond, stored mode bit and canonical method addresses. Thumb exception tests check throw arguments and compare named and stripped ELF unwind records against the runtime and `readelf --unwind`. | Types + scan in ARM and Thumb builds |
 | GNU C++ 13.3.0, PowerPC cross compiler | Linux ELF32 PowerPC, big-endian, QEMU | Itanium class descriptors and both branches of a virtual diamond, actual method addresses and indirect calls before and after stripping. | Types + scan in both binaries |
 | GNU C++ 14.2.0 | Linux ELF x86-64, runtime | Same Itanium fixture | Types + scan |
 | MinGW-w64 GCC 16.1.0, MSYS2 UCRT64 | Windows PE32+ x64, runtime | Itanium RTTI inside PE, secondary/virtual bases, abstract and template classes, dispatch | Types + scan |
-| LLVM Clang 18.1.3 | Linux ELF x86-64 under WSL and ELF AArch64 under QEMU | Itanium RTTI and dispatch on both ISAs. A stripped x86-64 PIE also checks relocated pointers. | Types + scan on both architectures |
-| LLVM Clang 18.1.3, ARM hard-float target | Linux ELF Armv7-A, ARM and Thumb code, QEMU user mode | Same object layout, dispatch and mode-bit checks as GNU Armv7-A. Named and stripped Thumb exception fixtures check typed handlers and cleanups. | Types + scan in ARM and Thumb builds |
+| LLVM Clang 18.1.3 | Linux ELF x86-64 under WSL and ELF AArch64 under QEMU | Itanium RTTI and dispatch on both ISAs. A stripped x86-64 PIE also checks relocated pointers. Named and stripped x86-64 executables check throw arguments and a merged throw site. | Types + scan on both architectures |
+| LLVM Clang 18.1.3, ARM hard-float target | Linux ELF Armv7-A, ARM and Thumb code, QEMU user mode | Same object layout, dispatch and mode-bit checks as GNU Armv7-A. Named and stripped Thumb exception fixtures check typed handlers, cleanups and throw arguments. | Types + scan in ARM and Thumb builds |
 | Arm Toolchain for Embedded 22.1.0 | Bare-metal Armv6-M ELF, Thumb on a Cortex-M0, QEMU micro:bit with semihosting | Object layout, dispatch, tagged method pointers and the picolibc exception index with its alignment padding. Named ELF checks GNU C++ action chains. Stripped ELF checks the generic personality address and range. | Types + scan on Cortex-M0 |
 | LLVM Clang 18.1.3, MIPS and PowerPC cross targets | Linux ELF MIPS32 O32 in both byte orders and big-endian PowerPC32, QEMU | Itanium hierarchy, secondary and virtual bases, dispatch targets and abstract tables on all three targets. | Types + scan |
 | Open64 Compiler Suite 5.0 (2011) | ELF x86-64 under WSL and static i386 under QEMU | Itanium RTTI, virtual diamond, base offsets, abstract and template tables, indirect dispatch and saved-IDB readback. Open64 compiled the objects. The x86-64 build links with system G++ and the i386 build with the musl GNU runtime. | Types + scan on both architectures |
-| LLVM Clang 22.1.8, `clang-cl` | Windows PE32+ x64, runtime | Microsoft RTTI and virtual bases emitted by Clang | Types + scan |
+| LLVM Clang 3.9.1, `clang-cl` | Windows PE32+ x64, runtime | Microsoft RTTI, virtual-base offsets, FH3 handlers and throw conversions from the original Windows compiler distribution. [LLVM 3.9.1 release](https://releases.llvm.org/3.9.1/) | Types + scan |
+| LLVM Clang 22.1.8, `clang-cl` | Windows PE32+ x64, runtime | Microsoft RTTI and virtual bases, FH3 handlers and throw conversions emitted by Clang | Types + scan |
 | LLVM Clang 22.1.8, Darwin target | Mach-O x86-64 (macOS 10.15) and arm64 (macOS 11), static | Linked dylib, `llvm-nm` symbol addresses and IDA relocations, primary slot, type descriptor, two base offsets, and VTT entries | Types + scan on both targets. No execution on macOS. |
 | Zig 0.15.2, `zig c++` | Windows PE32+ x64, Microsoft ABI, runtime | Microsoft RTTI, slot targets and virtual inheritance emitted by the bundled frontend | Types + scan |
 | Intel C++ Compiler Classic 2021.10.0 | Linux ELF x86-64, runtime | Itanium RTTI, primary/secondary tables, template, virtual diamond and dispatch. The fixture links the Intel support archive. | Types + scan |
@@ -57,6 +59,16 @@ Cfront runs used a Linux port of the historical translator and modern C backends
 GCC, Clang and Arm Toolchain for Embedded each built the same C++ source. All three programs ran two typed catches, a catch-all and four destructor cleanups. The IDA test compares protected ranges, external table addresses, personalities and unwind bytes with GNU `readelf --unwind`. It checks caught types against linker symbols recorded before stripping. The Linux builds retain an identifiable dynamic C++ personality after stripping. The stripped bare-metal build retains its address. Each test reopens the IDB and repeats the checks. [C++ fixture](../tests/fixtures/arm_exceptions.cpp) · [Test assertions](../tests/test_arm_unwind_gui.py) · [Arm toolchain release](https://github.com/arm/arm-toolchain/releases/tag/release-22.1.0-ATfE)
 
 Three additional fixtures use hand-written compact exception records for personalities PR0, PR1 and PR2. The GNU ARM unwinder executes the typed reference catch, catch-all, cleanup and exception-specification paths under QEMU. The propagation barrier is inspected in IDA and exercised on its normal-return path. The tests also check scope pagination and rejection of a reserved descriptor kind. These fixtures establish coverage of the documented encoding independently of a compiler's decision to emit it. [Assembly records](../tests/fixtures/arm_compact.S) · [Runtime witness](../tests/fixtures/arm_compact_witness.cpp) · [Arm EHABI specification](https://github.com/ARM-software/abi-aa/blob/main/ehabi32/ehabi32.rst)
+
+## Windows exception checks
+
+Six x64 builds exercised nested handlers, a rethrow, two class catches by reference, an `int` catch by value, a catch-all and a destructor during stack unwinding. Visual C++ 2005, Visual Studio 2017 v141, Clang 3.9.1, Clang 22.1.8 and modern MSVC with `/d2FH4-` emitted FH3. The default modern MSVC build emitted FH4. Each executable ran on Windows. The test compares IDA's ranges, unwind records and FuncInfo addresses with the loaded image using `RtlLookupFunctionEntry`, and catch targets and descriptors with the linker map. A separate `__try/__except` routine exercises the C structured exception handler. Reopened IDBs cover pagination and damaged records. An additional synthetic FH4 test renames the exception-directory segment, redirects an entry through a chain and then creates a cycle. [C++ fixture](../tests/fixtures/windows_exceptions.cpp) · [Windows MCP tests](../tests/test_win_unwind_gui.py)
+
+Ten builds threw an object with two direct bases and a shared virtual base. Visual C++ 6.0 and .NET 2003 ran on x86, Visual C++ 2005, v141 and modern MSVC ran on both x86 and x64, and both Clang versions ran on x64. The program caught the object through each of its four types and counted copies and destructors. Tests follow the throw reference through MCP and compare the reported descriptors, copy functions and destructor with the linker map. Sizes and PMD adjustments are checked against the live object and vbtable. The same queries run after an IDB reopen. These x86 checks cover throw records only. [Throw fixture](../tests/fixtures/msvc_throw.cpp) · [Test assertions](../tests/test_win_unwind_gui.py)
+
+## Itanium ABI throw arguments
+
+GNU C++ 13.3.0 and Clang 18.1.3 each built the same source for Linux x86-64 and Armv7-A Thumb. Eight IDA runs covered named and stripped binaries, including a saved-IDB reopen. Each program threw and caught a class with a nontrivial destructor, an `int`, and one of two classes chosen at runtime. A fourth function passed its caller's descriptor and destructor to `__cxa_throw`. The checks compare fixed descriptor and destructor addresses with the linker's symbols, distinguish a literal null destructor from a dynamic argument and check both possible descriptors when Clang merges the two throw sites. [C++ fixture](../tests/fixtures/itanium_throw.cpp) · [MCP tests](../tests/test_cpp_lifetime_gui.py)
 
 ## Static destructor registration
 
@@ -75,7 +87,7 @@ Set `IDA_GUI` to the IDA executable with this plugin installed. Set `MSVC_X86_BI
 
 | Build environment | Extra test settings |
 | --- | --- |
-| Microsoft ABI | `MSVC_X86_BIN`, optional `MSVC_X64_BIN`, `CPP_VC6`, `CPP_VC2003`, `CPP_VC2005`, `CPP_CLANG_CL`, `CPP_ZIG`. The latter two compile an object for the MSVC linker. |
+| Microsoft ABI | `MSVC_X86_BIN`, optional `MSVC_X64_BIN`, `CPP_VC6`, `CPP_VC2003`, `CPP_VC2005`, `CPP_MSVC141` (v141 toolset root), `CPP_CLANG_CL39`, `CPP_CLANG_CL` and `CPP_ZIG`. The Clang and Zig drivers compile an object for the MSVC linker. |
 | Other Windows and DOS | `CPP_MINGW_CXX`, `CPP_BCC55`, `CPP_BCC102`, `CPP_DMC`, `CPP_TURBO101`, `CPP_DOSBOX`, `CPP_WATCOM_11`, `CPP_WATCOM_19`, `CPP_WATCOM_2`. |
 | Linux x86 and GNU 2 | WSL `g++`, `clang++`, `cpp`, `as` and `ld`. Extra compiler paths use `CPP_WSL_GCC48`, `CPP_WSL_LEGACY_CXX`, `CPP_WSL_EXTRA_CXX`, `CPP_WSL_MUSL32_CXX` and `CPP_GNU295_ROOT`. Set `CPP_WSL_QEMU_I386` for i386 emulation and `CPP_WSL_HISTORIC_LIB` for the vendor runtime test. |
 | Cfront | `CPP_WSL_CFRONT` for the x86-64 translator, `CPP_WSL_CFRONT32` for its i386 profile, and `CPP_WSL_CFRONT32_CC` for the target C backend. Each receives C++ preprocessor output and emits C with `+a1`. |
@@ -89,7 +101,7 @@ Set `IDA_GUI` to the IDA executable with this plugin installed. Set `MSVC_X86_BI
 
 ```sh
 python -m pytest -q -rs
-python -m pytest -q -rs tests/test_cpp_artifacts_gui.py tests/test_legacy_cpp_gui.py tests/test_metrowerks_gui.py tests/test_arm_unwind_gui.py tests/test_cpp_lifetime_gui.py
+python -m pytest -q -rs tests/test_cpp_artifacts_gui.py tests/test_legacy_cpp_gui.py tests/test_metrowerks_gui.py tests/test_arm_unwind_gui.py tests/test_cpp_lifetime_gui.py tests/test_win_unwind_gui.py
 python -m pytest -q -rs tests/test_decomp_scan_gui.py
 ```
 
