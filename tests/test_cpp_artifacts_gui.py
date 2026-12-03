@@ -77,6 +77,8 @@ CASES = (
     "arm64-elf-relative",
     "arm64-elf-relative-stripped",
     "clang-cl-x64",
+    "clang-cl6-x64",
+    "clang-cl6-x86",
     "clang-cl39-x64",
     "clang-cl39-x86",
     "clang-cl-x86",
@@ -567,7 +569,7 @@ with tempfile.TemporaryDirectory() as work:
                 pytest.skip("set CPP_MSVC141 to the installed v141 toolset root")
             tools = Path(os.environ["CPP_MSVC141"]) / "bin" / ("Host" + arch) / arch
         if case.startswith("clang-cl"):
-            key = "CPP_CLANG_CL39" if case.startswith("clang-cl39") else "CPP_CLANG_CL"
+            key = "CPP_" + case.rsplit("-", 1)[0].replace("-", "_").upper()
             compiler = os.environ.get(key)
             if arch == "x86":
                 compiler_flags = ("-m32", *compiler_flags)

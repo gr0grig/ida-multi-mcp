@@ -796,7 +796,7 @@
         },
         "scope": {
           "type": "string",
-          "description": "auto (tables, symbols, then unwind records), tables, symbols, member_pointers (ELF member-pointer RTTI discovery), function (requires addr), unwind (AArch32 or TI C6000 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)"
+          "description": "auto (tables, symbols, then unwind records), tables, symbols, member_pointers (ELF member-pointer RTTI or x86/x64 PE method-pointer ThrowInfo discovery), function (requires addr), unwind (AArch32 or TI C6000 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)"
         },
         "object_addr": {
           "type": "string",
@@ -804,7 +804,7 @@
         },
         "member_value": {
           "type": "string",
-          "description": "Address of a stored ELF C++ member pointer. Set addr to its pointer-to-member RTTI. An optional object_addr resolves a virtual slot or a data member."
+          "description": "Address of a stored member pointer. In ELF, set addr to its member-pointer RTTI and optionally supply object_addr. In x86/x64 PE, use scope=throw and set addr to the method pointer's ThrowInfo (also accepted in auto or member_pointers scope)."
         }
       },
       "required": []

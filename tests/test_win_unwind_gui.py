@@ -28,6 +28,7 @@ def link_symbols(folder):
     [
         ("vc2005-x64", (), "msvc_fh3"),
         ("clang-cl39-x64", (), "msvc_fh3"),
+        ("clang-cl6-x64", (), "msvc_fh3"),
         ("msvc141-x64", (), "msvc_fh3"),
         ("clang-cl-x64", (), "msvc_fh3"),
         ("msvc-x64", ("/d2FH4-",), "msvc_fh3"),
@@ -199,6 +200,8 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
         "msvc141-x86",
         "msvc141-x64",
         "clang-cl39-x86",
+        "clang-cl6-x86",
+        "clang-cl6-x64",
         "clang-cl-x86",
         "clang-cl39-x64",
         "clang-cl-x64",
@@ -297,6 +300,7 @@ def test_windows_throw_info(case, tmp_path, monkeypatch):
         ("msvc141-x86", 3, False),
         ("msvc-x86", 3, False),
         ("clang-cl39-x86", 3, False),
+        ("clang-cl6-x86", 3, False),
         ("clang-cl-x86", 3, False),
         ("msvc141-x86", 3, True),
         ("msvc-x86", 3, True),
@@ -447,7 +451,16 @@ def test_windows_x86_frame_info(case, version, buffer, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "case",
-    ["vc6-x86", "vc2003-x86", "vc2005-x64", "msvc-x86", "msvc-x64", "clang-cl-x64"],
+    [
+        "vc6-x86",
+        "vc2003-x86",
+        "vc2005-x64",
+        "msvc-x86",
+        "msvc-x64",
+        "clang-cl6-x86",
+        "clang-cl6-x64",
+        "clang-cl-x64",
+    ],
 )
 @pytest.mark.parametrize("model", ["vmb", "vmg"])
 def test_windows_member_pointer_throw(case, model, tmp_path, monkeypatch):
@@ -472,9 +485,132 @@ def test_windows_member_pointer_throw(case, model, tmp_path, monkeypatch):
                 "cpp_evidence", scope="function", addr=client.exports["throw_" + label]
             )
             (ref,) = [
-                r for r in function["observations"] if r["kind"] == "throw_info_reference"
+                r
+                for r in function["observations"]
+                if r["kind"] == "throw_info_reference"
             ]
             row = client.call("cpp_evidence", scope="throw", addr=ref["throw_info"])
             (entry,) = row["catchable_types"]
             assert ref["type_name"] == entry["type_name"] == f"int ({owner}::*)(void)"
             assert entry["size_or_offset"] == size
+
+            width = 8 if case.endswith("x64") else 4
+            storage = int(client.exports["storage"], 16)
+            relative, *tail = native[label]
+            target = storage + relative
+            data = target.to_bytes(width, "little") + bytes(tail)
+            client.python(
+                f"import ida_bytes; ida_bytes.patch_bytes({storage}, {data!r})"
+            )
+
+            def decode(address):
+                return client.call(
+                    "cpp_evidence",
+                    scope="throw",
+                    addr=ref["throw_info"],
+                    member_value=address,
+                )
+
+            page = client.call(
+                "cpp_evidence",
+                scope="member_pointers",
+                start=ref["throw_info"],
+                count=1,
+            )
+            (found,) = page["member_pointers"]
+            assert found["address"] == ref["throw_info"] and found["size"] == size
+            assert found["type_name"] == entry["type_name"]
+            value = decode(hex(storage))["value"]
+            assert (
+                value
+                == client.call(
+                    "cpp_evidence", addr=found["address"], member_value=hex(storage)
+                )["value"]
+            )
+            assert value["size"] == size and int(value["entry"], 16) == target
+            adjustment = native["receiver"][0] if label == "multiple" else 0
+            assert value["this_adjustment"] == adjustment
+            if label == "single":
+                assert value["kind"] == "virtual_member_function", value
+                assert value["slot_index"] == 1
+            if label == "single" and not (
+                model == "vmg" and case.startswith(("vc6-", "vc2003-", "vc2005-"))
+            ):
+                linked = decode(client.exports["single"])
+                assert (
+                    linked["recognized"] and linked["value"]["entry"] == value["entry"]
+                )
+            if label != "single":
+                assert value["kind"] == "member_function"
+            if model == "vmg":
+                assert value["representation_candidates"] == ["general"]
+                assert value["vbptr_offset"] == value["vbtable_offset"] == 0
+            elif width == 8 and label != "single":
+                assert value["representation_candidates"] == ["multiple", "virtual"]
+                assert "vbtable_offset" not in value
+
+            # Nullness depends only on the entry, even with a nonzero trailing word.
+            null = bytes(width) + b"\xff" * (size - width)
+            client.python(f"ida_bytes.patch_bytes({storage}, {null!r})")
+            assert decode(hex(storage))["value"]["kind"] == "null_member_function"
+            client.python(
+                f"ida_bytes.patch_bytes({storage}, {storage.to_bytes(width, 'little')!r})"
+            )
+            assert not decode(hex(storage))["recognized"]
+
+
+def test_windows_member_pointer_evidence_requires_valid_bytes(tmp_path, monkeypatch):
+    if not LIVE_IDA:
+        pytest.skip("set IDA_HEADLESS=1 or IDA_GUI")
+    binary, _ = compile_fixture(
+        "clang-cl6-x64",
+        tmp_path,
+        src=FIXTURES / "msvc_member_pointer.cpp",
+        compiler_flags=("/EHsc", "/vmb"),
+    )
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    with live_session(binary) as client:
+        function = client.call(
+            "cpp_evidence", scope="function", addr=client.exports["throw_single"]
+        )
+        (ref,) = [
+            r for r in function["observations"] if r["kind"] == "throw_info_reference"
+        ]
+        throw = ref["throw_info"]
+        address = client.exports["single"]
+        row = client.call(
+            "cpp_evidence", scope="throw", addr=throw, member_value=address
+        )
+        target = row["value"]["entry"]
+        assert row["value"]["slot_index"] == 1
+        # The old Clang entry restores rsp before jumping to the slot loaded in r10.
+        # A jump through r11 is a different operation, even with the same preceding loads.
+        client.python(
+            f"import ida_bytes; assert ida_bytes.get_bytes({target}+15,3) == bytes.fromhex('49ffe2');"
+            f"ida_bytes.patch_byte({target}+17, 0xe3)"
+        )
+        value = client.call("cpp_evidence", addr=throw, member_value=address)["value"]
+        assert value["entry"] == target and "slot_index" not in value
+
+        empty = 0x30000000
+        client.python(
+            f"import ida_segment; assert ida_segment.add_segm(0,{empty},{empty + 4096},'empty','DATA')"
+        )
+        assert not client.call("cpp_evidence", addr=throw, member_value=hex(empty))[
+            "recognized"
+        ]
+        # Use a valid data size for a non-method type. The PE scan must validate both.
+        td = row["thrown_type"]["type_descriptor"]
+        client.python(f"ida_bytes.patch_bytes({td}+16, b'.H'+bytes(1))")
+        assert (
+            client.call("cpp_evidence", scope="throw", addr=throw)["thrown_type"][
+                "type_name"
+            ]
+            == "int"
+        )
+        assert not client.call("cpp_evidence", addr=throw, member_value=address)[
+            "recognized"
+        ]
+        assert not client.call(
+            "cpp_evidence", scope="member_pointers", start=throw, count=1
+        )["member_pointers"]

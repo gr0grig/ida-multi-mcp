@@ -1227,7 +1227,7 @@ def cpp_evidence(
     ] = False,
     scope: Annotated[
         str,
-        "auto (tables, symbols, then unwind records), tables, symbols, member_pointers (ELF member-pointer RTTI discovery), function (requires addr), unwind (AArch32 or TI C6000 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)",
+        "auto (tables, symbols, then unwind records), tables, symbols, member_pointers (ELF member-pointer RTTI or x86/x64 PE method-pointer ThrowInfo discovery), function (requires addr), unwind (AArch32 or TI C6000 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)",
     ] = "auto",
     object_addr: Annotated[
         str,
@@ -1235,7 +1235,7 @@ def cpp_evidence(
     ] = "",
     member_value: Annotated[
         str,
-        "Address of a stored ELF C++ member pointer. Set addr to its pointer-to-member RTTI. An optional object_addr resolves a virtual slot or a data member.",
+        "Address of a stored member pointer. In ELF, set addr to its member-pointer RTTI and optionally supply object_addr. In x86/x64 PE, use scope=throw and set addr to the method pointer's ThrowInfo (also accepted in auto or member_pointers scope).",
     ] = "",
 ) -> dict:
     """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. MinGW GCC 2.95 PE32 also supports padded 16-byte huge-object records. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target, including instruction-based receiver and null-preserving return adjustments. Itanium covariant thunk symbols encode separate this_adjustment and return_adjustment values, optional vcall_offset and return_vbase_offset, and an implementation_target when resolvable. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
@@ -1243,11 +1243,15 @@ def cpp_evidence(
         not addr
         or start
         or offset
-        or scope not in ("auto", "symbols", "member_pointers")
-        or ida_ida.inf_get_filetype() != ida_ida.f_ELF
+        or not (
+            ida_ida.inf_get_filetype() == ida_ida.f_ELF
+            and scope in ("auto", "symbols", "member_pointers")
+            or ida_ida.inf_get_filetype() == ida_ida.f_PE
+            and scope in ("throw", "member_pointers", "auto")
+        )
     ):
         raise ValueError(
-            "member_value requires an exact ELF type descriptor in auto, symbols or member_pointers scope"
+            "member_value requires an exact ELF type descriptor or a Microsoft method-pointer ThrowInfo in throw, auto or member_pointers scope"
         )
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
@@ -1355,7 +1359,10 @@ def cpp_evidence(
         }
     width = 8 if ida_ida.inf_is_64bit() else 4
     parser = TableParser(width, opd)
-    if member_value:
+    pe_members = proc == "metapc" and ida_ida.inf_get_filetype() == ida_ida.f_PE
+    if member_value and pe_members:
+        scope = "throw"
+    if member_value and scope != "throw":
         from .cpp_member_pointer import describe, stored_value
 
         ea = parse_address(addr)
@@ -1401,15 +1408,26 @@ def cpp_evidence(
 
         ea = parse_address(addr)
         try:
-            return dict(recognized=True, **detail(parser, ea, offset, limit))
+            row = detail(parser, ea, offset, limit)
+            if member_value:
+                from .cpp_msvc_member import stored_method
+
+                row["value"] = stored_method(
+                    parser, row["catchable_types"][0], parse_address(member_value)
+                )
+            return dict(recognized=True, **row)
         except InvalidLayout as exc:
             return dict(recognized=False, address=hex(ea), reason=str(exc))
     elf = ida_ida.inf_get_filetype() == ida_ida.f_ELF
     if elf:
         from .cpp_member_pointer import probe as probe_member
-    if scope == "member_pointers" and (not elf or object_addr or offset):
+    if pe_members:
+        from .cpp_msvc_member import probe_throw
+    if scope == "member_pointers" and (
+        not (elf or pe_members) or object_addr or offset
+    ):
         raise ValueError(
-            "Member-pointer type discovery requires an ELF and accepts no object or row offset"
+            "Member-pointer discovery requires ELF or x86/x64 PE and accepts no object or row offset"
         )
     if scope not in (
         "auto",
@@ -1448,6 +1466,16 @@ def cpp_evidence(
         ea = parse_address(addr)
         if scope == "function":
             return _function_evidence(ea, parser, offset, limit)
+        if pe_members and scope in ("auto", "member_pointers"):
+            info = probe_throw(parser, ea)
+            if info:
+                return dict(recognized=True, **info)
+            if scope == "member_pointers":
+                return dict(
+                    recognized=False,
+                    address=hex(ea),
+                    reason="No method-pointer ThrowInfo",
+                )
         if elf and scope in ("auto", "tables", "member_pointers"):
             info = probe_member(parser, ea)
             if info:
@@ -1534,7 +1562,9 @@ def cpp_evidence(
             ida_segment.SEG_CODE,
         ):
             continue
-        alignment = 4 if parser.relative else parser.alignment
+        alignment = (
+            4 if parser.relative or (pe_members and members) else parser.alignment
+        )
         first = (max(cursor, seg.start_ea) + alignment - 1) // alignment * alignment
         # LX and LE loaders place initialized RTTI at the beginning of a BSS segment.
         last = seg.end_ea
@@ -1550,6 +1580,11 @@ def cpp_evidence(
             if seg.type == ida_segment.SEG_CODE and ida_bytes.is_code(
                 ida_bytes.get_flags(ea)
             ):
+                continue
+            if members and pe_members:
+                info = probe_throw(parser, ea)
+                if info:
+                    rows.append(info)
                 continue
             if members:
                 info = probe_member(parser, ea)
