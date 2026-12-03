@@ -986,14 +986,18 @@ def decompile_checked(addr: int):
     return cfunc
 
 
-def decompile_function_safe(ea: int) -> Optional[str]:
-    """Safely decompile a function, returning None on failure (uses cache)"""
+def decompile_function_safe(ea: int, *, fresh: bool = False) -> Optional[str]:
+    """Render a function, optionally refreshing its cached ctree before review."""
     import ida_lines
     import ida_kernwin
 
     try:
         if not ida_hexrays.init_hexrays_plugin():
             return None
+        if fresh:
+            func = ida_funcs.get_func(ea)
+            if func:
+                ida_hexrays.mark_cfunc_dirty(func.start_ea, False)
         cfunc = ida_hexrays.decompile(ea)
         if not cfunc:
             return None

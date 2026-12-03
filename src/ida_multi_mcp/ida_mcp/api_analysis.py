@@ -182,7 +182,7 @@ def decompile(
     decompiling in a loop blocks the instance for every other caller."""
     try:
         start = parse_address(addr)
-        code = decompile_function_safe(start)
+        code = decompile_function_safe(start, fresh=True)
         if code is None:
             return {"addr": addr, "code": None, "error": "Decompilation failed"}
         if not (match or at_ea):

@@ -7,12 +7,16 @@ import re
 import ida_bytes
 import ida_funcs
 import ida_hexrays as hx
+import ida_ida
 import ida_idaapi
+import ida_gdl
 import ida_lines
 import ida_name
+import ida_nalt
 import ida_problems
 import ida_segment
 import ida_typeinf
+import ida_ua
 import idautils
 
 from .rpc import tool
@@ -22,14 +26,20 @@ from .utils import parse_address
 BAD = ida_idaapi.BADADDR
 GROUPS = {
     "names": ("function_name", "argument_name", "local_name"),
-    "layout": ("raw_fields", "object_type", "field_type", "table_element"),
+    "layout": (
+        "raw_fields",
+        "object_type",
+        "field_type",
+        "table_element",
+        "pointer_stride",
+    ),
     "data": ("global_name", "absolute_memory", "untyped_constant"),
     "prototypes": ("return_cast", "call_signature", "argument_type"),
     "virtual_calls": ("method_table", "virtual_slot"),
     "width": ("partial_value", "bit_coercion", "packed_bits"),
     "control_flow": ("jumpout", "ida_problem", "decompile_failed", "warning"),
     "uninitialized": ("uninitialized_local",),
-    "remnants": ("inline_assembly",),
+    "remnants": ("inline_assembly", "partial_value", "packed_bits", "bit_coercion"),
 }
 BITS = re.compile(r"S?(?:HI|LO)(?:BYTE|WORD|DWORD)|S?(?:BYTE|WORD|DWORD)\d+")
 AUTO_DATA = re.compile(
@@ -118,6 +128,30 @@ def _target_type(t):
     return t.get_ptrarr_object() if t.is_ptr_or_array() else t
 
 
+def _scaled_base(e):
+    """Find a scalar base plus a scaled variable index, allowing nested constant offsets."""
+    e = _bare(e)
+    if e.op not in (hx.cot_add, hx.cot_sub):
+        return None
+    if _number(e.y) is not None:
+        return _scaled_base(e.x)
+    if e.op == hx.cot_add:
+        for base, index in ((e.x, e.y), (e.y, e.x)):
+            base, index = _bare(base), _bare(index)
+            if not _root(base) or base.type.is_ptr_or_array():
+                continue
+            if index.op == hx.cot_mul:
+                for factor in (index.x, index.y):
+                    stride = _number(factor)
+                    if stride and 1 < stride <= 65536:
+                        return base, stride
+            if index.op == hx.cot_shl:
+                shift = _number(index.y)
+                if shift and 0 < shift <= 16:
+                    return base, 1 << shift
+    return None
+
+
 def _generic(t):
     base = _target_type(t)
     return base.is_void() or base.is_integral() or base.empty()
@@ -169,6 +203,7 @@ class Inspection:
         self.uses = defaultdict(list)
         self.comparisons = defaultdict(set)
         self.parents = {}
+        self.jump_warnings = set()
 
     def add(self, rule, ea, evidence, *, status="review", subject=""):
         if rule not in self.selected or (
@@ -198,8 +233,6 @@ class Inspection:
             return v.name, v.type()
         name = ida_name.get_ea_name(root[1])
         tif = ida_typeinf.tinfo_t()
-        import ida_nalt
-
         ida_nalt.get_tinfo(tif, root[1])
         return name or hex(root[1]), tif
 
@@ -227,21 +260,50 @@ class Inspection:
                 f"Generated function name {name}",
                 status="defect",
             )
+        failure = hx.hexrays_failure_t()
         try:
             self.cf = hx.decompile(
-                self.ea, flags=hx.DECOMP_NO_CACHE | hx.DECOMP_GXREFS_NOUPD
+                self.ea, failure, hx.DECOMP_NO_CACHE | hx.DECOMP_GXREFS_NOUPD
             )
         except hx.DecompilationFailure as exc:
             self.add("decompile_failed", self.ea, str(exc), status="defect")
             return str(exc)
         if not self.cf:
-            self.add("decompile_failed", self.ea, "No cfunc returned", status="defect")
-            return "No cfunc returned"
+            reason = failure.desc() or "No cfunc returned"
+            self.add("decompile_failed", failure.errea, reason, status="defect")
+            return reason
         self.cf.get_pseudocode()  # materializes item indexes and late warnings
         self.locals = self.cf.get_lvars()
         for w in self.cf.get_warnings():
-            rule = "jumpout" if w.id == hx.WARN_JUMPOUT else "warning"
+            if w.id == hx.WARN_JUMPOUT:
+                rule = "jumpout"
+                if w.text:
+                    self.jump_warnings.update(
+                        int(n, 16)
+                        for n in re.findall(r"\b(?:0x)?([0-9A-Fa-f]{4,})\b", w.text)
+                    )
+            elif w.id in (
+                hx.WARN_BAD_PURGED,
+                hx.WARN_ILL_PURGED,
+                hx.WARN_ILL_FUNCTYPE,
+                hx.WARN_ODD_ABI,
+                hx.WARN_BAD_CALL_SP,
+            ):
+                rule = "call_signature"
+            elif w.id in (hx.WARN_UNINITED_REG, hx.WARN_UNDEF_LVAR):
+                rule = "uninitialized_local"
+            else:
+                rule = "warning"
             self.add(rule, w.ea, w.text or f"Hex-Rays warning {w.id}")
+        if "call_signature" in self.selected:
+            self.check_stack_purge()
+        if self.selected <= {
+            "function_name",
+            "decompile_failed",
+            "ida_problem",
+            "warning",
+        }:
+            return None
 
         exprs = []
         for item in self.cf.treeitems:
@@ -261,6 +323,36 @@ class Inspection:
             self.expression(e)
         self.finish()
         return None
+
+    def check_stack_purge(self):
+        if ida_ida.inf_get_procname() != "metapc" or not ida_ida.inf_is_32bit_exactly():
+            return
+        tif = self.cf.type
+        args = ida_typeinf.func_type_data_t()
+        if not tif.is_purging_cc() or not tif.get_func_details(args):
+            return
+        size = 0
+        for arg in args:
+            if arg.argloc.is_stkoff():
+                end = arg.argloc.stkoff() + arg.type.get_size()
+                size = max(size, (end + 3) & ~3)
+            elif not arg.argloc.is_reg1():
+                return  # custom or scattered ABI
+        for block in ida_gdl.FlowChart(self.func):
+            ea = ida_bytes.prev_head(block.end_ea, block.start_ea)
+            insn = ida_ua.insn_t()
+            if ea == BAD or not ida_ua.decode_insn(insn, ea):
+                continue
+            if insn.get_canon_mnem() not in ("ret", "retn"):
+                continue
+            pop = insn.ops[0].value if insn.ops[0].type == ida_ua.o_imm else 0
+            if pop != size:
+                self.add(
+                    "call_signature",
+                    ea,
+                    f"RET pops {pop} bytes; the declared callee-cleanup prototype has {size} stack argument bytes",
+                    status="defect",
+                )
 
     def expression(self, e):
         op = e.op
@@ -299,6 +391,14 @@ class Inspection:
                 )
             if op == hx.cot_ptr:
                 self.table_element(e)
+                scaled = _scaled_base(e.x)
+                if scaled:
+                    base, stride = scaled
+                    self.add(
+                        "pointer_stride",
+                        self.anchor(e),
+                        f"Scalar address base {_text(base, self.cf)} ({base.type}), variable index at byte stride {stride}, {e.type.get_size()}-byte load/store",
+                    )
         elif op in (hx.cot_memref, hx.cot_memptr):
             tif = _target_type(e.x.type)
             if tif.is_udt():
@@ -315,7 +415,11 @@ class Inspection:
                 self.writes.add(left.v.idx)
                 if right.op in (hx.cot_call, hx.cot_ref):
                     self.sources[left.v.idx] = (right, e)
-            if left.op in (hx.cot_ptr, hx.cot_memptr, hx.cot_idx):
+            if self.selected & {"method_table", "object_type"} and left.op in (
+                hx.cot_ptr,
+                hx.cot_memptr,
+                hx.cot_idx,
+            ):
                 self.table_store(left, right, e)
         elif op == hx.cot_ref:
             base = _bare(e.x)
@@ -355,6 +459,8 @@ class Inspection:
 
     def table_element(self, e):
         addr = _bare(e.x)
+        if addr.op == hx.cot_ref:
+            addr = _bare(addr.x)
         if addr.op not in (hx.cot_add, hx.cot_idx):
             return
         for base, index in ((addr.x, addr.y), (addr.y, addr.x)):
@@ -422,7 +528,8 @@ class Inspection:
         if target.op == hx.cot_helper:
             name = target.helper
             if name == "JUMPOUT":
-                self.add("jumpout", self.anchor(e), _text(e, self.cf))
+                if not e.a.size() or _number(e.a[0]) not in self.jump_warnings:
+                    self.add("jumpout", self.anchor(e), _text(e, self.cf))
             elif BITS.fullmatch(name):
                 self.add(
                     "partial_value", self.anchor(e), _text(e, self.cf), status="remnant"

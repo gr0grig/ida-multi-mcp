@@ -130,7 +130,7 @@ def test_decompile_windows_use_one_based_lines_and_exact_addresses():
     items = [SimpleNamespace(ea=50), SimpleNamespace(ea=50)]
     cf = SimpleNamespace(treeitems=items, get_pseudocode=lambda: None,
                          find_item_coords=lambda item: (0, 3))
-    api = load_operations(decompile_function_safe=lambda ea: source,
+    api = load_operations(decompile_function_safe=lambda ea, *, fresh: source if fresh else "stale",
                           parse_address=int, ida_hexrays=SimpleNamespace(decompile=lambda ea: cf))
     assert api.decompile("40") == {"addr": "40", "code": source}
     window = api.decompile("40", match="needle", occurrence=2, context_lines=1)
