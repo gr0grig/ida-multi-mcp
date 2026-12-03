@@ -34,7 +34,7 @@ def _arm32():
     )
 
 
-def _code_target(table, width, *, relative_to=None):
+def _code_target(table, width, *, relative_to=None, opd=None):
     target = read_pointer(table, width)
     if target and relative_to is not None:
         target = relative_to + signed_word(target, width)
@@ -42,6 +42,16 @@ def _code_target(table, width, *, relative_to=None):
             return None
     if not target:
         return None
+    if opd:
+        descriptor = opd.resolve(target)
+        if descriptor:
+            return descriptor[0]
+        seg = ida_segment.getseg(target)
+        return (
+            target
+            if seg and seg.type == ida_segment.SEG_XTRN and ida_name.get_ea_name(target)
+            else None
+        )
     if width == 4 and target & 1 and _arm32():
         target &= ~1
     seg = ida_segment.getseg(target)
@@ -56,8 +66,8 @@ def _code_target(table, width, *, relative_to=None):
     return None
 
 
-def _function(table, width):
-    ea = _code_target(table, width)
+def _function(table, width, opd=None):
+    ea = _code_target(table, width, opd=opd)
     if ea:
         func = ida_funcs.get_func(ea)
         if func and func.start_ea == ea:
@@ -75,7 +85,7 @@ def _code_refs(ea):
             yield ref
 
 
-def _internal_null(pos, width, relative_to=None):
+def _internal_null(pos, width, relative_to=None, opd=None):
     # Itanium permits null destructor slots in an abstract class. Require a later
     # callable slot, and stop at named tables and non-null metadata between them.
     if read_pointer(pos, width) != 0:
@@ -84,7 +94,7 @@ def _internal_null(pos, width, relative_to=None):
         ea = pos + i * width
         if _symbol(ida_name.get_ea_name(ea)):
             return False
-        if _code_target(ea, width, relative_to=relative_to) is not None:
+        if _code_target(ea, width, relative_to=relative_to, opd=opd) is not None:
             return True
         if read_pointer(ea, width) != 0:
             return False
@@ -140,12 +150,12 @@ def _identify(parser, ea, candidates):
         if relative:
             info, bases = relative
             return (dict(evidence="itanium_rtti", **info), bases), None
-    code = _code_target(ea, parser.width)
+    code = _code_target(ea, parser.width, opd=parser.opd)
     if ea % parser.alignment or (
         code is None
         and not (
             read_pointer(ea - parser.width, parser.width)
-            and _internal_null(ea, parser.width)
+            and _internal_null(ea, parser.width, opd=parser.opd)
         )
     ):
         return None, "No aligned table entry pointing to code or an external symbol"
@@ -171,7 +181,9 @@ def _identify(parser, ea, candidates):
                 ("itanium", "construction_vtable"),
             ):
                 return (dict(evidence="itanium_symbol", symbol=name), []), reason
-            if _code_target(prefix, parser.width) is not None or _symbol(name):
+            if _code_target(
+                prefix, parser.width, opd=parser.opd
+            ) is not None or _symbol(name):
                 break
     if _table_symbol(ea):
         return (
@@ -180,15 +192,15 @@ def _identify(parser, ea, candidates):
         ), reason
     if (
         candidates
-        and _function(ea, parser.width)
-        and _function(ea + parser.width, parser.width)
+        and _function(ea, parser.width, parser.opd)
+        and _function(ea + parser.width, parser.width, parser.opd)
         and next(_code_refs(ea), None) is not None
     ):
         return (dict(evidence="function_table_candidate"), []), reason
     return None, reason
 
 
-def _slot_row(index, pos, target, pointer_ea=None):
+def _slot_row(index, pos, target, pointer_ea=None, opd=None):
     func = ida_funcs.get_func(target)
     entry = func is not None and func.start_ea == target
     row = dict(
@@ -207,7 +219,16 @@ def _slot_row(index, pos, target, pointer_ea=None):
     if ident:
         row["role"] = ident[1]
     # Itanium thunk manglings encode a nonvirtual this delta and sometimes a vcall offset.
-    thunk = re.fullmatch(r"_+ZT(h|v)(n?\d+)_(?:(n?\d+)_)?(.+)", row["name"])
+    thunk_name = row["name"]
+    if opd:
+        raw = read_pointer(pos, 8)
+        desc = opd.resolve(raw)
+        if desc:
+            row.update(function_descriptor=hex(raw), toc=hex(desc[1]))
+            thunk_name = ida_name.get_ea_name(raw) or thunk_name.lstrip(".")
+        else:
+            row["role"] = row.get("role", "external")
+    thunk = re.fullmatch(r"_+ZT(h|v)(n?\d+)_(?:(n?\d+)_)?(.+)", thunk_name)
     if thunk:
 
         def displacement(text):
@@ -217,6 +238,9 @@ def _slot_row(index, pos, target, pointer_ea=None):
         if thunk[3]:
             row["vcall_offset"] = displacement(thunk[3])
         impl = ida_name.get_name_ea(ida_idaapi.BADADDR, "_Z" + thunk[4])
+        if opd and impl != ida_idaapi.BADADDR:
+            desc = opd.resolve(impl)
+            impl = desc[0] if desc else ida_idaapi.BADADDR
         if impl != ida_idaapi.BADADDR:
             row["thunk_target"] = hex(impl)
     if entry and func.flags & ida_funcs.FUNC_THUNK:
@@ -271,6 +295,7 @@ def _details(ea, parser, info, bases, offset, limit, obj):
             pointer_ea,
             4 if relative_to is not None else parser.width,
             relative_to=relative_to,
+            opd=parser.opd,
         )
         if gnu_delta:
             delta_size = (stride - parser.width) // 2
@@ -284,14 +309,14 @@ def _details(ea, parser, info, bases, offset, limit, obj):
                 break
         if target is None and (
             info["evidence"] not in ("itanium_rtti", "msvc_rtti")
-            or not _internal_null(pos, stride, relative_to)
+            or not _internal_null(pos, stride, relative_to, parser.opd)
         ):
             break
         if i == end:
             more_slots = True
         elif i >= offset:
             if target is not None:
-                row = _slot_row(i, pos, target, pointer_ea)
+                row = _slot_row(i, pos, target, pointer_ea, parser.opd)
                 if relative_to is not None:
                     row["relative_offset"] = target - ea
                 if riscv_slots:
@@ -678,7 +703,7 @@ def _symbol_detail(ea, parser, ident, offset, limit):
                     return info
         for i in range(2, 258):
             point = ea + w * i
-            if _code_target(point, w) is not None:
+            if _code_target(point, w, opd=parser.opd) is not None:
                 info["address_point"] = hex(point)
                 break
             if not read_bytes(point, w) or _symbol(ida_name.get_ea_name(point)):
@@ -735,12 +760,13 @@ def _function_evidence(ea, parser, offset, limit):
     import ida_hexrays as hx
     from .api_decomp_scan import _address, _bare, _children, _number, _scale, _text
 
-    func = ida_funcs.get_func(ea)
+    desc = parser.opd.resolve(ea) if parser.opd else None
+    func = ida_funcs.get_func(desc[0] if desc else ea)
     if not func:
         return dict(
             recognized=False, address=hex(ea), reason="No function at this address"
         )
-    requested = func.start_ea
+    requested = ea if desc else func.start_ea
     if parser.m68k:
         from .cpp_m68k import dispatch
 
@@ -1057,7 +1083,29 @@ def _function_evidence(ea, parser, offset, limit):
                     slot_offset=disp,
                 )
         elif target.op in (hx.cot_memptr, hx.cot_ptr, hx.cot_idx, hx.cot_memref):
-            disp = slot_offset(target)
+            slot = target
+            if parser.opd:
+                # The outer dereference loads the entry word of the ELFv1 descriptor.
+                from .cpp_ppc64 import descriptor_call
+
+                if target.op != hx.cot_ptr or not descriptor_call(e.ea):
+                    continue
+                slot = _bare(target.x)
+                if slot.op not in (
+                    hx.cot_ptr,
+                    hx.cot_idx,
+                    hx.cot_memptr,
+                    hx.cot_memref,
+                ):
+                    continue
+                if (
+                    slot.op in (hx.cot_memptr, hx.cot_memref)
+                    and _bare(slot.x).op == hx.cot_var
+                ):
+                    continue
+            disp = slot_offset(slot)
+            if parser.opd and disp is None:
+                continue
             args = {}
             if disp is not None and disp >= 0 and disp % parser.width == 0:
                 args = dict(slot_index=disp // parser.width, slot_offset=disp)
@@ -1118,7 +1166,7 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
@@ -1182,6 +1230,7 @@ def cpp_evidence(
             next_start="symbols:0x0" if scope == "auto" else None,
         )
     proc = ida_ida.inf_get_procname().lower()
+    opd = None
     if ida_idp.ph_get_id() == ida_idp.PLFM_68K:
         supported = (
             ida_ida.inf_is_be()
@@ -1201,6 +1250,15 @@ def cpp_evidence(
         )
     elif ida_ida.inf_is_be():
         supported = proc == "ppc" and ida_ida.inf_is_32bit_exactly()
+        if (
+            proc == "ppc"
+            and ida_ida.inf_is_64bit()
+            and ida_ida.inf_get_filetype() == ida_ida.f_ELF
+        ):
+            from .cpp_ppc64 import FunctionDescriptors
+
+            opd = FunctionDescriptors.from_elf()
+            supported = opd is not None
     else:
         supported = (
             proc == "metapc"
@@ -1211,10 +1269,10 @@ def cpp_evidence(
         )
     if not supported:
         return {
-            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64, little-endian RISC-V ELF64, MIPS32 ELF in either byte order, big-endian Motorola 680x0 ELF32, TI C6000 ELF in either byte order, PowerPC64 ELFv2, and big-endian PowerPC32"
+            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64, little-endian RISC-V ELF64, MIPS32 ELF in either byte order, big-endian Motorola 680x0 ELF32, TI C6000 ELF in either byte order, PowerPC64 ELFv2, big-endian PowerPC64 ELFv1 with .opd, and big-endian PowerPC32"
         }
     width = 8 if ida_ida.inf_is_64bit() else 4
-    parser = TableParser(width)
+    parser = TableParser(width, opd)
     unwind = None
     if _arm32() and ida_ida.inf_get_filetype() == ida_ida.f_ELF:
         from . import cpp_arm_eh as unwind

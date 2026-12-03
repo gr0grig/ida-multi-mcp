@@ -998,7 +998,8 @@ class MetrowerksRtti:
 
 
 class TableParser:
-    def __init__(self, width):
+    def __init__(self, width, opd=None):
+        self.opd = opd
         self.width = width
         self.m68k = ida_idp.ph_get_id() == ida_idp.PLFM_68K
         self.alignment = 2 if self.m68k else width

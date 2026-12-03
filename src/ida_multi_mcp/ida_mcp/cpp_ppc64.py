@@ -1,0 +1,107 @@
+"""PowerPC64 ELFv1 function descriptors as loaded in an IDB."""
+
+import ida_bytes
+import ida_funcs
+import ida_ida
+import ida_idp
+import ida_ua
+import idautils
+import idc
+import ida_loader
+import ida_segment
+
+from .cpp_rtti import read_bytes, read_pointer
+
+
+class FunctionDescriptors:
+    def __init__(self, segment):
+        self.start = segment.start_ea
+        self.end = segment.end_ea
+
+    @classmethod
+    def from_elf(cls):
+        if (
+            ida_ida.inf_get_procname().lower() != "ppc"
+            or not ida_ida.inf_is_be()
+            or not ida_ida.inf_is_64bit()
+            or ida_ida.inf_get_filetype() != ida_ida.f_ELF
+        ):
+            return None
+        header = read_bytes(ida_loader.get_fileregion_ea(0), 64)
+        if not header or header[:7] != b"\x7fELF\x02\x02\x01":
+            return None
+        file_type = int.from_bytes(header[16:18], "big")
+        machine = int.from_bytes(header[18:20], "big")
+        abi = int.from_bytes(header[48:52], "big") & 3
+        if file_type not in (2, 3) or machine != 21 or abi not in (0, 1):
+            return None
+        segment = ida_segment.get_segm_by_name(".opd")
+        return cls(segment) if segment else None
+
+    def resolve(self, descriptor):
+        # GNU ld can overlap the unused static-chain word with the next entry.
+        # Only the code and TOC words are required for an ordinary C++ method.
+        if (
+            descriptor is None
+            or descriptor % 8
+            or descriptor < self.start
+            or descriptor + 16 > self.end
+        ):
+            return None
+        entry = read_pointer(descriptor, 8)
+        toc = read_pointer(descriptor + 8, 8)
+        if not entry or entry % 4 or not toc or toc % 8:
+            return None
+        segment = ida_segment.getseg(entry)
+        if (
+            not segment
+            or not segment.perm & ida_segment.SEGPERM_EXEC
+            or self.start <= entry < self.end
+            or not ida_bytes.is_loaded(entry)
+            or ida_bytes.is_tail(ida_bytes.get_flags(entry))
+        ):
+            return None
+        return entry, toc
+
+
+def descriptor_call(ea):
+    """Match the CTR entry and TOC loads from the same descriptor in one block."""
+    if idc.print_insn_mnem(ea) not in ("bctr", "bctrl"):
+        return False
+    chunk = ida_funcs.get_fchunk(ea)
+    if not chunk:
+        return False
+    instructions = []
+    cursor = ea
+    while cursor - 4 >= chunk.start_ea and len(instructions) < 20:
+        if next(idautils.CodeRefsTo(cursor, False), None) is not None:
+            break
+        cursor -= 4
+        ins = ida_ua.insn_t()
+        if ida_ua.decode_insn(ins, cursor) != 4 or ins.get_canon_mnem() == "b":
+            break
+        instructions.append(ins)
+    regs = {}
+    ctr = None
+    for ins in reversed(instructions):
+        dst, src = ins.ops[0], ins.ops[1]
+        mnem = ins.get_canon_mnem()
+        if mnem == "mtctr" and src.type == ida_ua.o_reg:
+            ctr = regs.get(src.reg)
+        elif mnem == "ld" and dst.type == ida_ua.o_reg and src.type == ida_ua.o_displ:
+            origin = regs.get(src.reg, ("input", src.reg))
+            regs[dst.reg] = ("load", origin, src.addr)
+        else:
+            features = ins.get_canon_feature()
+            for op, changed in ((dst, ida_idp.CF_CHG1), (src, ida_idp.CF_CHG2)):
+                if features & changed and op.type == ida_ua.o_reg:
+                    regs[op.reg] = ("write", ins.ea)
+                elif (
+                    features & changed
+                    and op.type == ida_ua.o_displ
+                    and mnem.endswith("u")
+                ):
+                    regs[op.reg] = ("update", ins.ea)
+    return bool(
+        ctr and ctr[0] == "load" and ctr[2] == 0 and regs.get(2) == ("load", ctr[1], 8)
+    )

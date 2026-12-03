@@ -34,6 +34,11 @@ layout[5:9]=[v-pointers[0] for v in pointers[3:]]
 pointers=pointers[:3]
 if width==4 and ida_ida.inf_get_procname().lower()=="arm":
     pointers[1:]=[address & ~1 for address in pointers[1:]]
+if width == 8 and order == "big" and ida_ida.inf_get_procname().lower()=="ppc":
+    for i in (1,2):
+        section = ida_segment.getseg(pointers[i])
+        if section and ida_segment.get_segm_name(section) == ".opd":
+            pointers[i] = ida_bytes.get_qword(pointers[i])
 print([layout,pointers,order,dos])""")
     )
     layout, (packet, reader, target), order, dos = values

@@ -22,6 +22,10 @@ ARM32 = {
 }
 
 CROSS_ELF = {
+    "gcc-ppc64v1-elf": ("PPC64V1", "GXX"),
+    "gcc-ppc64v1-elf-pie-stripped": ("PPC64V1", "GXX"),
+    "clang19-ppc64v1-elf": ("PPC64V1", "CLANG"),
+    "clang19-ppc64v1-elf-stripped": ("PPC64V1", "CLANG"),
     "clang19-riscv64-elf-relative": ("RISCV64", "CLANG"),
     "clang19-riscv64-elf-relative-pie-stripped": ("RISCV64", "CLANG"),
     "clang-riscv64-elf-relative": ("RISCV64", "CLANG"),
@@ -245,11 +249,16 @@ with tempfile.TemporaryDirectory() as work:
         distro, compiler, emulator, sysroot = (os.environ[key] for key in keys)
         wsl = ["wsl", "-d", distro, "--exec"]
         source = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
-        flags = {"PPC32": ["-m32"], "M68K": [], "RISCV64": ["-mabi=lp64d"]}.get(
-            arch, ["-mabi=32"]
-        )
+        flags = {
+            "PPC64V1": ["-mabi=elfv1"],
+            "PPC32": ["-m32"],
+            "M68K": [],
+            "RISCV64": ["-mabi=lp64d"],
+        }.get(arch, ["-mabi=32"])
         if (arch, driver) == ("RISCV64", "CLANG"):
             flags.append("--target=riscv64-linux-gnu")
+        if (arch, driver) == ("PPC64V1", "CLANG"):
+            flags.append("--target=powerpc64-linux-gnu")
         if "-word-" in case:
             # 680x0 data pointers can start on a two-byte boundary.
             (folder / "tables.ld").write_text(
@@ -690,6 +699,11 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
                             f"import ida_bytes;print(ida_bytes.get_qword({proxy}))"
                         )
                     ) == int(row["type_descriptor"], 16)
+                if "ppc64v1" in case:
+                    descriptor, toc = native[label + "_descriptor"]
+                    slot = row["slots"][0]
+                    assert int(slot["function_descriptor"], 16) == image + descriptor
+                    assert int(slot["toc"], 16) == image + toc
                 if case in ARM32:
                     slot = row["slots"][0]
                     assert int(slot["raw_target"], 16) == target
@@ -765,6 +779,20 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
         assert any(
             o["kind"] == "indirect_member_call" for o in observed["observations"]
         ), observed
+        if "ppc64v1" in case:
+            for name, index in (("via_left", 0), ("via_right", 1)):
+                call = c.call(
+                    "cpp_evidence", scope="function", addr=hex(image + native[name][0])
+                )
+                assert (
+                    int(call["analyzed_address"], 16)
+                    == image + native[name + "_code"][0]
+                )
+                assert [
+                    (r.get("slot_index"), r.get("slot_offset"))
+                    for r in call["observations"]
+                    if r["kind"] == "indirect_member_call"
+                ] == [(index, index * 8)], call
         if "relative" in case:
             if "stripped" not in case:
                 vtt = c.call(
@@ -852,6 +880,29 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
                 for b in layout["bases"]
                 if "Shared" in b["name"]
             )
+
+
+def test_ppc64v1_rejects_damaged_descriptor(tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    binary, native = compile_fixture("clang19-ppc64v1-elf-stripped", tmp_path)
+    table, _, code = native["primary"]
+    descriptor, toc = native["primary_descriptor"]
+    with live_session(binary, load_exports=False) as c:
+
+        def detail():
+            return c.call("cpp_evidence", addr=hex(table), scope="tables", limit=1)
+
+        assert detail()["slots"][0]["target"] == hex(code)
+        for field, wrong, valid in (
+            (descriptor, table, code),
+            (descriptor, code + 2, code),
+            (descriptor + 8, 0, toc),
+            (table, descriptor + 1, descriptor),
+        ):
+            c.python(f"import ida_bytes; ida_bytes.patch_qword({field}, {wrong})")
+            assert not detail()["recognized"]
+            c.python(f"import ida_bytes; ida_bytes.patch_qword({field}, {valid})")
+        assert detail()["slots"][0]["function_descriptor"] == hex(descriptor)
 
 
 def test_relative_table_requires_rtti_proxy(tmp_path, monkeypatch):

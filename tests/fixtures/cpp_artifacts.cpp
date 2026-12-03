@@ -81,7 +81,16 @@ static NOINLINE void table(const char *label, void *object, void *part) {
     const Word target = slots[0] ? (Word)slots + slots[0] : 0;
 #else
     const Word *slots = *static_cast<const Word *const *>(part);
+#if defined(_CALL_ELF) && _CALL_ELF == 1
+    const Word *descriptor = (const Word *)slots[0];
+    const Word target = descriptor ? descriptor[0] : 0;
+    if (descriptor)
+        printf("%s_descriptor " U64 " " U64 "\n", label,
+               (unsigned long long)address((Word)descriptor),
+               (unsigned long long)address(descriptor[1]));
+#else
     const Word target = slots[0];
+#endif
 #endif
     printf("%s " U64 " " U64 " " U64 "\n", label, (unsigned long long)address((Word)slots),
            (unsigned long long)((char *)part - (char *)object), (unsigned long long)(target ? address(target) : 0));
@@ -119,6 +128,11 @@ int main(int argc, char **) {
     for (unsigned i = 0; i < 7; ++i)
         printf("vtt%u " U64 "\n", i, (unsigned long long)address((Word)fixture_vtt[i]));
     printf("via_right " U64 "\n", (unsigned long long)address((Word)&via_right));
+#endif
+#if defined(_CALL_ELF) && _CALL_ELF == 1
+    printf("via_left_code " U64 "\n", (unsigned long long)address(((const Word *)&via_left)[0]));
+    printf("via_right " U64 "\n", (unsigned long long)address((Word)&via_right));
+    printf("via_right_code " U64 "\n", (unsigned long long)address(((const Word *)&via_right)[0]));
 #endif
     printf("via_left " U64 "\n", (unsigned long long)address((Word)&via_left));
     printf("make " U64 "\n", (unsigned long long)address((Word)&make_gadget));
