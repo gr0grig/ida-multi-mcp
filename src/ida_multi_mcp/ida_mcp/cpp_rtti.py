@@ -630,7 +630,7 @@ class DigitalMarsRtti:
 
 
 class Gnu2Rtti:
-    """Pre-Itanium GNU x86 thunk vtables. RTTI is initialized by a getter at runtime."""
+    """Pre-Itanium GNU x86 vtables. RTTI is initialized by a getter at runtime."""
 
     def __init__(self):
         self.nodes = {}
@@ -690,8 +690,51 @@ class Gnu2Rtti:
             return self.nodes[getter]
         raise InvalidLayout("Missing GNU v2 RTTI initialization call")
 
-    def table(self, address):
-        top, getter = read_record(address, "iI", 8)
+    def layout(self, ea, code_target):
+        top_word = read_pointer(ea, 4)
+        if top_word is None:
+            return None
+        getter = read_pointer(ea + 4, 4)
+        if getter and ida_name.get_ea_name(getter).startswith("__tf"):
+            if code_target(ea + 8, 4):
+                return (
+                    getter,
+                    signed_word(top_word, 4),
+                    dict(
+                        first_slot=hex(ea + 8),
+                        slot_stride=4,
+                        slot_encoding="gnu2_thunk_pointer",
+                    ),
+                )
+            delta_size = 2
+        elif getter == 0:
+            getter = read_pointer(ea + 8, 4)
+            if not getter or not ida_name.get_ea_name(getter).startswith("__tf"):
+                return None
+            delta_size = 4
+        else:
+            return None
+        stride = 2 * delta_size + 4
+        if (
+            read_pointer(ea + delta_size, delta_size) != 0
+            or read_pointer(ea + stride + delta_size, delta_size) != 0
+        ):
+            return None
+        target = code_target(ea + 2 * stride - 4, 4)
+        if not target or ida_name.get_ea_name(target).startswith("__tf"):
+            return None
+        top = signed_word(top_word & ((1 << (8 * delta_size)) - 1), delta_size)
+        return (
+            getter,
+            top,
+            dict(
+                first_slot=hex(ea + stride),
+                slot_stride=stride,
+                slot_encoding=f"gnu2_delta{8 * delta_size}",
+            ),
+        )
+
+    def table(self, getter, top):
         name, raw, storage, _ = self.node(getter)
         pending = [(getter, None, 0, False, 1, frozenset())]
         bases = []
@@ -729,7 +772,6 @@ class Gnu2Rtti:
             type_getter=hex(getter),
             offset_to_top=top,
             vfptr_offset=-top,
-            first_slot=hex(address + 8),
         ), bases
 
 

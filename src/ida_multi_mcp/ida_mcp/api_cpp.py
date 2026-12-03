@@ -103,22 +103,18 @@ def _identify(parser, ea, candidates):
             # Big-endian PowerPC ELF can also contain an Itanium address point.
             pass
     if parser.gnu2 and ea % 4 == 0:
-        getter = read_pointer(ea + 4, 4)
-        if (
-            getter
-            and ida_name.get_ea_name(getter).startswith("__tf")
-            and _code_target(ea + 8, 4)
-        ):
+        layout = parser.gnu2.layout(ea, _code_target)
+        if layout:
+            getter, top, fields = layout
             try:
-                info, bases = parser.gnu2.table(ea)
-                return (dict(evidence="gnu2_rtti", **info), bases), None
+                info, bases = parser.gnu2.table(getter, top)
+                return (dict(evidence="gnu2_rtti", **fields, **info), bases), None
             except InvalidLayout as exc:
-                # The getter symbol establishes the ABI even if its body uses another codegen.
                 return (
                     dict(
                         evidence="gnu2_symbol",
-                        first_slot=hex(ea + 8),
                         symbol=ida_name.get_ea_name(getter),
+                        **fields,
                     ),
                     [],
                 ), str(exc)
@@ -235,11 +231,24 @@ def _details(ea, parser, info, bases, offset, limit, obj):
             )
         more_slots = len(cfront) > end
     seg_end = ida_segment.getseg(ea).end_ea
+    stride = info.get("slot_stride", parser.width)
+    gnu_delta = info.get("slot_encoding") in ("gnu2_delta16", "gnu2_delta32")
     for i in range(0 if cfront else end + 1):
-        pos = slot_base + i * parser.width
-        if pos + parser.width > seg_end or (i and _table_symbol(pos)):
+        pos = slot_base + i * stride
+        if pos + stride > seg_end or (i and _table_symbol(pos)):
             break
-        target = _code_target(pos, parser.width)
+        pointer_ea = pos + stride - parser.width if gnu_delta else pos
+        target = _code_target(pointer_ea, parser.width)
+        if gnu_delta:
+            delta_size = (stride - parser.width) // 2
+            delta = read_pointer(pos, delta_size)
+            # The next table may immediately follow the last slot in EGCS.
+            if (
+                delta is None
+                or read_pointer(pos + delta_size, delta_size) != 0
+                or (target and ida_name.get_ea_name(target).startswith("__tf"))
+            ):
+                break
         if target is None and (
             info["evidence"] not in ("itanium_rtti", "msvc_rtti")
             or not _internal_null(pos, parser.width)
@@ -248,17 +257,24 @@ def _details(ea, parser, info, bases, offset, limit, obj):
         if i == end:
             more_slots = True
         elif i >= offset:
-            rows.append(
-                _slot_row(i, pos, target)
-                if target is not None
-                else dict(
-                    index=i,
-                    ea=hex(pos),
-                    target=None,
-                    role="null_slot",
-                    function_start=False,
+            if target is not None:
+                row = _slot_row(i, pos, target, pointer_ea)
+                if gnu_delta:
+                    row.update(
+                        pointer_ea=hex(pointer_ea),
+                        this_adjustment=signed_word(delta, delta_size),
+                    )
+                rows.append(row)
+            else:
+                rows.append(
+                    dict(
+                        index=i,
+                        ea=hex(pos),
+                        target=None,
+                        role="null_slot",
+                        function_start=False,
+                    )
                 )
-            )
     base_page = [dict(b) for b in bases[offset:end]]
     if obj is not None:
         vfptr = obj + info.get("vfptr_offset", 0)
@@ -986,7 +1002,7 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. x64 PE unwind decodes FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 slots include thunk pointers or per-method this adjustments. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. x64 PE unwind decodes FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":

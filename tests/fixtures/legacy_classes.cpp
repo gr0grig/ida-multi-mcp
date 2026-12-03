@@ -10,17 +10,24 @@ extern "C" void *memcpy(void *, const void *, unsigned);
 #endif
 #endif
 
+#ifdef LEGACY_GNU
+static void *volatile right_this;
+static void *volatile shared_this;
+#define REMEMBER_THIS(variable) (variable = this)
+#else
+#define REMEMBER_THIS(variable) ((void)0)
+#endif
 namespace sample {
 struct Left { virtual int left() { return 11; } virtual int alternate() { return 12; } };
 struct Right { virtual int right() { return 21; } };
 struct Gadget : Left, Right {
     int left() { return 31; }
-    int right() { return 32; }
+    int right() { REMEMBER_THIS(right_this); return 32; }
 };
 struct Shared { virtual int shared() { return 41; } };
 struct Arm : virtual Shared { int tag; };
 struct Other : virtual Shared { int tag; };
-struct Diamond : Arm, Other { int shared() { return 51; } };
+struct Diamond : Arm, Other { int shared() { REMEMBER_THIS(shared_this); return 51; } };
 template<class T> struct Box : Left { int left() { return sizeof(T); } };
 }
 typedef unsigned long Word;
@@ -30,7 +37,11 @@ int (*volatile handlers[])() = {one, two};
 
 static void report(const char *label, void *top, void *part) {
     Word *slots = *(Word **)part;
-#ifdef LEGACY_GNU
+#ifdef LEGACY_GNU_DELTA
+    struct Entry { LEGACY_GNU_DELTA adjustment, unused; Word target; };
+    const Entry *entries = (const Entry *)slots;
+    Word method = entries[1].target;
+#elif defined(LEGACY_GNU)
     Word method = slots[2];
 #else
     Word method = slots[0];
@@ -57,6 +68,10 @@ int main(int argc, char **) {
 #elif !defined(LEGACY_GNU)
     printf("types %s | %s\n", typeid(*left).name(), typeid(*shared).name());
 #endif
+#endif
+#ifdef LEGACY_GNU
+    printf("dispatch_adjustments %ld %ld\n", (long)((char *)right_this - (char *)right),
+           (long)((char *)shared_this - (char *)shared));
 #endif
     report("primary", &gadget, left);
     report("secondary", &gadget, right);

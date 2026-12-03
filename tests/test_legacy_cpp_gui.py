@@ -308,13 +308,26 @@ def test_classic_win32(family, tmp_path, monkeypatch):
         assert c.call("cpp_evidence", addr=hex(ea)).get("evidence") != kind
 
 
-def test_gnu_295_thunk_vtables(tmp_path, monkeypatch):
-    root = os.environ.get("CPP_GNU295_ROOT")
+@pytest.mark.parametrize(
+    "setting,tool_dir,cxx_archive",
+    [
+        ("CPP_GNU295_ROOT", "i386-linux/2.95.2", "libstdc++-libc6.1-2.a.3"),
+        (
+            "CPP_EGCS112_ROOT",
+            "i486-linux/egcs-2.91.66",
+            "libstdc++-2-libc6.0-1-2.9.0.a",
+        ),
+    ],
+    ids=["gcc-2.95.2", "egcs-1.1.2"],
+)
+@pytest.mark.parametrize("layout", ["thunk", "delta16", "delta32"])
+def test_gnu2_vtables(setting, tool_dir, cxx_archive, layout, tmp_path, monkeypatch):
+    root = os.environ.get(setting)
     qemu = os.environ.get("CPP_WSL_QEMU_I386")
     if not root or not qemu or not os.environ.get("CPP_WSL_DISTRO"):
-        pytest.skip("set CPP_GNU295_ROOT, CPP_WSL_QEMU_I386 and CPP_WSL_DISTRO")
+        pytest.skip(f"set {setting}, CPP_WSL_QEMU_I386 and CPP_WSL_DISTRO")
     wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
-    gcc = root + "/usr/lib/gcc-lib/i386-linux/2.95.2"
+    gcc = root + "/usr/lib/gcc-lib/" + tool_dir
     libs = root + "/usr/lib"
     shutil.copyfile(FIXTURES / "legacy_classes.cpp", tmp_path / "fixture.cpp")
     shutil.copyfile(FIXTURES / "corpus.h", tmp_path / "corpus.h")
@@ -325,6 +338,13 @@ def test_gnu_295_thunk_vtables(tmp_path, monkeypatch):
             "-P",
             "-nostdinc",
             "-DLEGACY_GNU",
+            *(
+                ["-DLEGACY_GNU_DELTA=short"]
+                if layout == "delta16"
+                else ["-DLEGACY_GNU_DELTA=int"]
+                if layout == "delta32"
+                else []
+            ),
             "-x",
             "c++",
             "fixture.cpp",
@@ -341,6 +361,8 @@ def test_gnu_295_thunk_vtables(tmp_path, monkeypatch):
             gcc + "/cc1plus",
             "-quiet",
             "-O0",
+            *(["-fno-vtable-thunks"] if layout != "thunk" else []),
+            *(["-fhuge-objects"] if layout == "delta32" else []),
             "fixture.ii",
             "-o",
             "fixture.s",
@@ -361,7 +383,7 @@ def test_gnu_295_thunk_vtables(tmp_path, monkeypatch):
             gcc + "/crtbegin.o",
             "fixture.o",
             "--start-group",
-            libs + "/libstdc++-libc6.1-2.a.3",
+            libs + "/" + cxx_archive,
             libs + "/libc.a",
             gcc + "/libgcc.a",
             "--end-group",
@@ -388,8 +410,27 @@ def test_gnu_295_thunk_vtables(tmp_path, monkeypatch):
             row = c.call("cpp_evidence", addr=hex(ea))
             assert row.get("evidence") == "gnu2_rtti" and name in row["class_name"], row
             assert row["vfptr_offset"] == offset
+            stride = {"thunk": 4, "delta16": 8, "delta32": 12}[layout]
+            first = ea + (8 if layout == "thunk" else stride)
+            assert row["slot_stride"] == stride and row["slot_encoding"] == "gnu2_" + (
+                "thunk_pointer" if layout == "thunk" else layout
+            )
+            if layout != "thunk":
+                assert int(row["slots"][0]["pointer_ea"], 16) == first + stride - 4
+                if label in ("secondary", "shared"):
+                    assert (
+                        row["slots"][0]["this_adjustment"]
+                        == native["dispatch_adjustments"][
+                            0 if label == "secondary" else 1
+                        ]
+                        == -offset
+                    )
+                if label == "primary":
+                    assert len(row["slots"]) == 2
+                    paged = c.call("cpp_evidence", addr=hex(ea), offset=1, limit=1)
+                    assert paged["slots"] == row["slots"][1:]
             assert (
-                int(row["slots"][0]["ea"], 16) == ea + 8
+                int(row["slots"][0]["ea"], 16) == first
                 and int(row["slots"][0]["target"], 16) == fn
             )
             if label == "primary":
@@ -431,6 +472,12 @@ def test_gnu_295_thunk_vtables(tmp_path, monkeypatch):
     with gui(tmp_path / "reopened.i64", load_exports=False) as c:
         check_recovery(c, reopen=True)
         assert c.call("cpp_evidence", addr=hex(ea))["evidence"] == "gnu2_rtti"
+        if layout != "thunk":
+            delta_size = 2 if layout == "delta16" else 4
+            c.python(f"import ida_bytes\nida_bytes.patch_word({ea}+{delta_size},1)")
+            assert not c.call("cpp_evidence", scope="tables", addr=hex(ea))[
+                "recognized"
+            ]
 
 
 @pytest.mark.parametrize(
