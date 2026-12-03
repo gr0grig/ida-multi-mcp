@@ -77,6 +77,12 @@ static int (*volatile handlers[])() = {one, two};
 int main(int argc, char **) {
     if (!corpus_check()) return 83;
     using namespace sample;
+#ifdef __riscv
+    extern void right_body() asm("_ZN6sample6Gadget5rightEv");
+    extern void shared_body() asm("_ZN6sample7Diamond6sharedEv");
+    printf("secondary_body " U64 "\n", (unsigned long long)address((Word)&right_body));
+    printf("shared_body " U64 "\n", (unsigned long long)address((Word)&shared_body));
+#endif
     Concrete concrete;
     if (concrete.pure() != 74) return 3;
     Gadget gadget;

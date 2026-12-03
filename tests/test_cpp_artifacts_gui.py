@@ -21,7 +21,11 @@ ARM32 = {
     "clang-thumb-elf": ("CPP_WSL_ARM32_CLANG", "-mthumb"),
 }
 
-CROSS_ELF32 = {
+CROSS_ELF = {
+    "gcc-riscv64-elf": ("RISCV64", "GXX"),
+    "gcc-riscv64-elf-stripped": ("RISCV64", "GXX"),
+    "clang-riscv64-elf": ("RISCV64", "CLANG"),
+    "clang-riscv64-elf-pie-stripped": ("RISCV64", "CLANG"),
     "gcc-m68k-elf-O2": ("M68K", "GXX"),
     "gcc-m68k-elf": ("M68K", "GXX"),
     "gcc-m68k-elf-word-stripped": ("M68K", "GXX"),
@@ -40,7 +44,7 @@ CROSS_ELF32 = {
 
 CASES = (
     *ARM32,
-    *CROSS_ELF32,
+    *CROSS_ELF,
     "msvc-x86",
     "msvc-x64",
     "vc2005-x86",
@@ -198,8 +202,8 @@ with tempfile.TemporaryDirectory() as work:
         runner = [os.environ["CPP_WSL_QEMU_I386"]] if small else []
         oracle = run([*wsl, *runner, "./fixture"], folder)
         binary = folder / "fixture"
-    elif case in CROSS_ELF32:
-        arch, driver = CROSS_ELF32[case]
+    elif case in CROSS_ELF:
+        arch, driver = CROSS_ELF[case]
         keys = [
             "CPP_WSL_DISTRO",
             f"CPP_WSL_{arch}_{driver}",
@@ -212,7 +216,11 @@ with tempfile.TemporaryDirectory() as work:
         distro, compiler, emulator, sysroot = (os.environ[key] for key in keys)
         wsl = ["wsl", "-d", distro, "--exec"]
         source = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
-        flags = {"PPC32": ["-m32"], "M68K": []}.get(arch, ["-mabi=32"])
+        flags = {"PPC32": ["-m32"], "M68K": [], "RISCV64": ["-mabi=lp64d"]}.get(
+            arch, ["-mabi=32"]
+        )
+        if (arch, driver) == ("RISCV64", "CLANG"):
+            flags.append("--target=riscv64-linux-gnu")
         if "-word-" in case:
             # 680x0 data pointers can start on a two-byte boundary.
             (folder / "tables.ld").write_text(
@@ -227,8 +235,11 @@ with tempfile.TemporaryDirectory() as work:
                 "-O2" if case.endswith("-O2") else optimization,
                 "-fno-inline",
                 *flags,
-                "-fno-pie",
-                "-no-pie",
+                *(
+                    ["-fPIE", "-pie", "-DORACLE_PIE"]
+                    if "pie" in case
+                    else ["-fno-pie", "-no-pie"]
+                ),
                 source,
                 "-o",
                 "fixture",
@@ -534,6 +545,26 @@ with tempfile.TemporaryDirectory() as work:
     }
 
 
+def check_riscv_thunks(c, native, image):
+    for label in ("secondary", "shared"):
+        table, displacement, target = native[label]
+        slot = c.call("cpp_evidence", addr=hex(image + table), limit=1)["slots"][0]
+        assert int(slot["target"], 16) == image + target
+        assert int(slot["thunk_target"], 16) == image + native[label + "_body"][0]
+        assert slot["thunk_evidence"] == "riscv_instructions"
+        if label == "shared":
+            assert slot["this_adjustment"] == 0
+            vcall = slot["vcall_offset"]
+            assert vcall < -16 and vcall % 8 == 0
+            stored = c.python(
+                f"import ida_bytes;print(ida_bytes.get_qword({image + table + vcall}))"
+            )
+            assert int(stored) - (1 << 64) == -displacement
+        else:
+            assert slot["this_adjustment"] == -displacement
+            assert "vcall_offset" not in slot
+
+
 def check_m68k_evidence(c, native, case):
     for name, slot in (("via_left", 0), ("via_right", 1)):
         row = c.call("cpp_evidence", addr=hex(native[name][0]), scope="function")
@@ -690,11 +721,15 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
         )
         if "m68k" in case:
             check_m68k_evidence(c, native, case)
+        if "riscv64" in case:
+            check_riscv_thunks(c, native, image)
         check_recovery(c, decompiler="m68k" not in case)
         save_and_verify(c, saved)
     with live_session(saved, load_exports=False) as c:
         if "m68k" in case:
             check_m68k_evidence(c, native, case)
+        if "riscv64" in case:
+            check_riscv_thunks(c, native, image)
         check_recovery(c, reopen=True, decompiler="m68k" not in case)
         after = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
         assert after["recognized"] and int(after["slots"][0]["target"], 16) == image + (
@@ -712,6 +747,27 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
                 for b in layout["bases"]
                 if "Shared" in b["name"]
             )
+
+
+def test_riscv_thunk_requires_receiver_chain(tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    binary, native = compile_fixture("gcc-riscv64-elf-stripped", tmp_path)
+    table, _, entry = native["shared"]
+    with live_session(binary, load_exports=False) as c:
+
+        def slot():
+            return c.call("cpp_evidence", addr=hex(table), limit=1)["slots"][0]
+
+        assert slot()["thunk_evidence"] == "riscv_instructions"
+        # Change only the second load's base register. The vcall offset and tail jump survive.
+        load = int(c.python(f"import idc;print(idc.next_head({entry}))"))
+        word = int(c.python(f"import ida_bytes;print(ida_bytes.get_dword({load}))"))
+        assert word & 0x707F == 0x3003  # RV64 LD
+        c.python(f"ida_bytes.patch_dword({load}, {word ^ (1 << 15)})")
+        damaged = slot()
+        assert "thunk_evidence" not in damaged and "vcall_offset" not in damaged
+        c.python(f"ida_bytes.patch_dword({load}, {word})")
+        assert slot()["thunk_evidence"] == "riscv_instructions"
 
 
 def test_m68k_copy_relocation(tmp_path, monkeypatch):
