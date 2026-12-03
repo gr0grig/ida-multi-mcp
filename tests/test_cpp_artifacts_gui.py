@@ -22,6 +22,11 @@ ARM32 = {
 }
 
 CROSS_ELF32 = {
+    "gcc-m68k-elf-O2": ("M68K", "GXX"),
+    "gcc-m68k-elf": ("M68K", "GXX"),
+    "gcc-m68k-elf-word-stripped": ("M68K", "GXX"),
+    "clang-m68k-elf": ("M68K", "CLANG"),
+    "clang-m68k-elf-stripped": ("M68K", "CLANG"),
     "gcc-mips-elf": ("MIPS", "GXX"),
     "gcc-mipsel-elf": ("MIPSEL", "GXX"),
     "clang-mips-elf": ("MIPS", "CLANG"),
@@ -207,13 +212,21 @@ with tempfile.TemporaryDirectory() as work:
         distro, compiler, emulator, sysroot = (os.environ[key] for key in keys)
         wsl = ["wsl", "-d", distro, "--exec"]
         source = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
+        flags = {"PPC32": ["-m32"], "M68K": []}.get(arch, ["-mabi=32"])
+        if "-word-" in case:
+            # 680x0 data pointers can start on a two-byte boundary.
+            (folder / "tables.ld").write_text(
+                "SECTIONS { .mcp_tables ALIGN(4) + 2 : SUBALIGN(2) { *(.rodata._ZTV*) } } INSERT BEFORE .rodata;"
+            )
+            flags.extend(["-fdata-sections", "-Wl,-T,tables.ld"])
+        optimization = "-O0" if (arch, driver) == ("M68K", "CLANG") else "-O1"
         run(
             [
                 *wsl,
                 compiler,
-                "-O1",
+                "-O2" if case.endswith("-O2") else optimization,
                 "-fno-inline",
-                "-m32" if arch == "PPC32" else "-mabi=32",
+                *flags,
                 "-fno-pie",
                 "-no-pie",
                 source,
@@ -521,6 +534,35 @@ with tempfile.TemporaryDirectory() as work:
     }
 
 
+def check_m68k_evidence(c, native, case):
+    for name, slot in (("via_left", 0), ("via_right", 1)):
+        row = c.call("cpp_evidence", addr=hex(native[name][0]), scope="function")
+        calls = [o for o in row["observations"] if o["kind"] == "indirect_member_call"]
+        assert [(o["slot_index"], o["slot_offset"]) for o in calls] == [
+            (slot, slot * 4)
+        ]
+        assert int(calls[0]["receiver_load"], 16) < int(calls[0]["ea"], 16)
+        assert calls[0]["transfer"] == ("tail_jump" if case.endswith("-O2") else "call")
+        if case.endswith("-O2") and name == "via_right":
+            assert int(calls[0]["fast_path_target"], 16) == native["right_slot"][0]
+    callback = c.call(
+        "cpp_evidence", addr=hex(native["callback_reader"][0]), scope="function"
+    )
+    assert callback["recognized"] and not callback["observations"], callback
+    if "stripped" not in case:
+        vtt = c.call("cpp_evidence", addr="_ZTTN6sample7DiamondE", scope="symbols")
+        assert vtt["kind"] == "vtt" and len(vtt["entries"]) > 1, vtt
+    if "-word-" in case:
+        ea = native["primary"][0]
+        page = c.call(
+            "cpp_evidence", start=hex(ea - 2), count=2, limit=2, scope="tables"
+        )
+        assert any(
+            int(r["address"], 16) == ea and r["evidence"] == "itanium_rtti"
+            for r in page["tables"]
+        )
+
+
 @pytest.mark.parametrize("case", CASES)
 def test_cpp_artifacts(case, tmp_path, monkeypatch):
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
@@ -536,6 +578,8 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
             else 0
         )
         ea = image + native["primary"][0]
+        if "-word-" in case:
+            assert ea % 4 == 2, hex(ea)
         if "no-rtti" in case:
             row = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
             assert row["recognized"] and "rtti" not in row["evidence"], row
@@ -644,10 +688,14 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
         assert (
             page["tables"][0]["address"] == hex(ea) and int(page["next_start"], 16) > ea
         )
-        check_recovery(c)
+        if "m68k" in case:
+            check_m68k_evidence(c, native, case)
+        check_recovery(c, decompiler="m68k" not in case)
         save_and_verify(c, saved)
     with live_session(saved, load_exports=False) as c:
-        check_recovery(c, reopen=True)
+        if "m68k" in case:
+            check_m68k_evidence(c, native, case)
+        check_recovery(c, reopen=True, decompiler="m68k" not in case)
         after = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
         assert after["recognized"] and int(after["slots"][0]["target"], 16) == image + (
             native["primary"][2] & code_mask
@@ -664,6 +712,50 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
                 for b in layout["bases"]
                 if "Shared" in b["name"]
             )
+
+
+def test_m68k_copy_relocation(tmp_path, monkeypatch):
+    """ELF and IDA must agree on the source of the runtime class_type_info vptr."""
+    import struct
+
+    binary, native = compile_fixture("gcc-m68k-elf", tmp_path)
+    wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
+    rela = run(wsl + ["readelf", "-rW", "fixture"], tmp_path)
+    name = "_ZTVN10__cxxabiv117__class_type_infoE"
+    (entry,) = [
+        line.split()
+        for line in rela.splitlines()
+        if name in line and "R_68K_COPY" in line
+    ]
+    target, info = (int(value, 16) for value in entry[:2])
+    pattern = struct.pack(">III", target, info, 0)
+    blob = binary.read_bytes()
+    assert blob.count(pattern) == 1
+    file_offset = blob.index(pattern)
+    ea = hex(native["primary"][0])
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    with live_session(binary, load_exports=False) as c:
+        relocation = int(
+            c.python(
+                f"import ida_loader\nprint(ida_loader.get_fileregion_ea({file_offset}))"
+            )
+        )
+        c.python(
+            f"import ida_name, ida_bytes\nassert ida_name.set_name({target}, 'unrelated_storage', ida_name.SN_NOWARN)"
+        )
+        assert (
+            c.call("cpp_evidence", addr=ea, scope="tables")["evidence"]
+            == "itanium_rtti"
+        )
+        # Preserve the symbol index and target, but remove the copy relocation type.
+        c.python(f"ida_bytes.put_dword({relocation + 4}, {info & ~255})")
+        bad = c.call("cpp_evidence", addr=ea, scope="tables")
+        assert not bad.get("bases") and bad.get("evidence") != "itanium_rtti", bad
+        c.python(f"ida_bytes.put_dword({relocation + 4}, {info})")
+        assert (
+            c.call("cpp_evidence", addr=ea, scope="tables")["evidence"]
+            == "itanium_rtti"
+        )
 
 
 @pytest.mark.parametrize("target", ["x86_64-apple-macos10.15", "arm64-apple-macos11"])

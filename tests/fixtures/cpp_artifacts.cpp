@@ -87,6 +87,12 @@ int main(int argc, char **) {
     Gadget *heap = make_gadget();
     if (via_left(heap) != 31) return 2;
     drop_gadget(heap);
+#ifdef __m68k__
+    const Word *right_slots = *reinterpret_cast<const Word *const *>(static_cast<Right *>(&gadget));
+    printf("right_slot " U64 "\n", (unsigned long long)address(right_slots[1]));
+    printf("via_right " U64 "\n", (unsigned long long)address((Word)&via_right));
+    printf("callback_reader " U64 "\n", (unsigned long long)address((Word)&corpus_read));
+#endif
     printf("via_left " U64 "\n", (unsigned long long)address((Word)&via_left));
     printf("make " U64 "\n", (unsigned long long)address((Word)&make_gadget));
     printf("drop " U64 "\n", (unsigned long long)address((Word)&drop_gadget));

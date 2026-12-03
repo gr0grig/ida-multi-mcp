@@ -6,6 +6,7 @@ from struct import unpack
 import ida_bytes
 import ida_ida
 import ida_idaapi
+import ida_idp
 import ida_name
 import ida_nalt
 import ida_segment
@@ -241,7 +242,9 @@ for _kind in (
 
 
 class ItaniumRtti:
-    def __init__(self, width):
+    def __init__(self, width, m68k=False):
+        self.m68k = m68k
+        self.copy_names = None
         self.width = width
         self.nodes = {}
         # Darwin arm64 libc++ marks non-unique RTTI names with the pointer's top bit.
@@ -264,6 +267,12 @@ class ItaniumRtti:
             raise InvalidLayout("Missing Itanium type_info vptr")
         sym = ida_name.get_ea_name(vptr - 2 * w).lstrip("_").split("@")[0]
         kind = _ITANIUM_KINDS.get(sym[3:]) if sym.startswith("ZTV") else None
+        if not kind and self.m68k:
+            if self.copy_names is None:
+                from .cpp_m68k import copy_vtables
+
+                self.copy_names = copy_vtables()
+            kind = _ITANIUM_KINDS.get(self.copy_names.get(vptr - 2 * w))
         if not kind:
             # Statically linked and stripped: identify the runtime type by its own RTTI.
             meta = read_pointer(vptr - w, w)
@@ -956,8 +965,10 @@ class MetrowerksRtti:
 class TableParser:
     def __init__(self, width):
         self.width = width
+        self.m68k = ida_idp.ph_get_id() == ida_idp.PLFM_68K
+        self.alignment = 2 if self.m68k else width
         self.msvc = MsvcRtti(width)
-        self.itanium = ItaniumRtti(width)
+        self.itanium = ItaniumRtti(width, self.m68k)
         self.gnu2 = (
             Gnu2Rtti()
             if width == 4 and ida_ida.inf_get_procname() == "metapc"

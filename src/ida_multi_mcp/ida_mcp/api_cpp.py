@@ -8,6 +8,7 @@ import ida_bytes
 import ida_funcs
 import ida_ida
 import ida_idaapi
+import ida_idp
 import ida_name
 import ida_segment
 import idautils
@@ -120,7 +121,7 @@ def _identify(parser, ea, candidates):
                     [],
                 ), str(exc)
     code = _code_target(ea, parser.width)
-    if ea % parser.width or (
+    if ea % parser.alignment or (
         code is None
         and not (
             read_pointer(ea - parser.width, parser.width)
@@ -685,6 +686,19 @@ def _function_evidence(ea, parser, offset, limit):
             recognized=False, address=hex(ea), reason="No function at this address"
         )
     requested = func.start_ea
+    if parser.m68k:
+        from .cpp_m68k import dispatch
+
+        observations = dispatch(func)
+        ident = _symbol(ida_funcs.get_func_name(requested))
+        return dict(
+            address=hex(requested),
+            recognized=True,
+            role=ident[1] if ident else None,
+            observations=observations[offset : offset + limit],
+            total=len(observations),
+            next_offset=offset + limit if len(observations) > offset + limit else None,
+        )
     if func.flags & ida_funcs.FUNC_THUNK:
         dest = ida_funcs.calc_thunk_func_target(func)
         if isinstance(dest, tuple):
@@ -990,7 +1004,7 @@ def cpp_evidence(
     start: Annotated[str, "Inclusive discovery cursor from next_start"] = "",
     count: Annotated[
         int,
-        "Discovery budget per page (1..16384 words, names, DOS store targets or unwind records)",
+        "Discovery budget per page (1..16384 aligned table positions, names, DOS store targets or unwind records)",
     ] = 4096,
     limit: Annotated[int, "Maximum rows per result list (1..100)"] = 20,
     offset: Annotated[int, "First row in each detail list for an exact address"] = 0,
@@ -1007,7 +1021,7 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
@@ -1071,7 +1085,13 @@ def cpp_evidence(
             next_start="symbols:0x0" if scope == "auto" else None,
         )
     proc = ida_ida.inf_get_procname().lower()
-    if proc in ("mipsb", "mipsl", "tms320c6"):
+    if ida_idp.ph_get_id() == ida_idp.PLFM_68K:
+        supported = (
+            ida_ida.inf_is_be()
+            and ida_ida.inf_is_32bit_exactly()
+            and ida_ida.inf_get_filetype() == ida_ida.f_ELF
+        )
+    elif proc in ("mipsb", "mipsl", "tms320c6"):
         supported = (
             ida_ida.inf_is_32bit_exactly()
             and ida_ida.inf_get_filetype() == ida_ida.f_ELF
@@ -1088,7 +1108,7 @@ def cpp_evidence(
         )
     if not supported:
         return {
-            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64, MIPS32 ELF in either byte order, TI C6000 ELF in either byte order, PowerPC64 ELFv2, and big-endian PowerPC32"
+            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64, MIPS32 ELF in either byte order, big-endian Motorola 680x0 ELF32, TI C6000 ELF in either byte order, PowerPC64 ELFv2, and big-endian PowerPC32"
         }
     width = 8 if ida_ida.inf_is_64bit() else 4
     parser = TableParser(width)
@@ -1205,7 +1225,8 @@ def cpp_evidence(
             ida_segment.SEG_CODE,
         ):
             continue
-        first = (max(cursor, seg.start_ea) + width - 1) // width * width
+        alignment = parser.alignment
+        first = (max(cursor, seg.start_ea) + alignment - 1) // alignment * alignment
         # LX and LE loaders place initialized RTTI at the beginning of a BSS segment.
         last = seg.end_ea
         if seg.type == ida_segment.SEG_BSS:
@@ -1213,7 +1234,7 @@ def cpp_evidence(
             if initialized == ida_idaapi.BADADDR:
                 continue
             last = initialized + 1
-        for ea in range(first, last - width + 1, width):
+        for ea in range(first, last - width + 1, alignment):
             if scanned == count or len(tables) == limit:
                 return dict(tables=tables, scanned=scanned, next_start=hex(ea))
             scanned += 1
