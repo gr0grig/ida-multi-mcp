@@ -72,3 +72,14 @@ trust_level = "trusted"
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_fallback_roundtrips_toml_tables_dates_and_controls():
+    import io
+    from ida_multi_mcp.__main__ import _write_toml_fallback
+
+    config = tomllib.loads('[[profiles]]\nname="one"\nday=2024-12-03\nclock=12:01:02\nstamp=2024-12-03T12:01:02Z')
+    config["ctrl"] = chr(127)
+    output = io.StringIO()
+    _write_toml_fallback(output, config)
+    assert tomllib.loads(output.getvalue()) == config

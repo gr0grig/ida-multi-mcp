@@ -74,6 +74,12 @@ class TestInstallRobustness(unittest.TestCase):
             self._install()
             self.assertEqual(env.config_path.read_text(), original)
 
+    def test_invalid_utf8_is_skipped(self):
+        with _FactoryEnv("") as env:
+            env.config_path.write_bytes(bytes([255]))
+            self._install()
+            self.assertEqual(env.config_path.read_bytes(), bytes([255]))
+
     def test_unreadable_config_is_skipped(self):
         # A directory where a file is expected → open() raises OSError.
         with _FactoryEnv(None, as_dir=True) as env:

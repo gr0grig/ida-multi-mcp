@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import argparse
+import datetime
 import hashlib
 import json
 import tempfile
@@ -714,7 +715,7 @@ def install_mcp_servers(uninstall=False, quiet=False):
                     encoding=None if is_toml else "utf-8",
                 ) as f:
                     raw = f.read()
-            except OSError as exc:
+            except (OSError, UnicodeDecodeError) as exc:
                 if not quiet:
                     print(
                         f"Skipping {name}\n  Config: {config_path} (cannot read: {exc.__class__.__name__})"
@@ -901,13 +902,18 @@ def _toml_quote_key(key: str) -> str:
     """Quote TOML keys when they are not valid bare keys."""
     if _TOML_BARE_KEY_RE.fullmatch(key):
         return key
-    return json.dumps(key, ensure_ascii=False)
+    return _toml_format_value(key)
 
 
 def _toml_format_value(value):
     """Serialize a Python value as TOML."""
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(value, ensure_ascii=False).replace(chr(127), "\\u007f")
+    if isinstance(value, (datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        fields = (f"{_toml_quote_key(k)} = {_toml_format_value(v)}" for k, v in value.items())
+        return "{" + ", ".join(fields) + "}"
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, list):
