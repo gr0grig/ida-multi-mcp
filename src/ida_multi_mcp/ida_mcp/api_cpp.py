@@ -1227,7 +1227,7 @@ def cpp_evidence(
     ] = False,
     scope: Annotated[
         str,
-        "auto (tables, symbols, then unwind records), tables, symbols, member_pointers (ELF member-pointer RTTI or x86/x64 PE method-pointer ThrowInfo discovery), function (requires addr), unwind (AArch32 or TI C6000 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)",
+        "auto (tables, symbols, then unwind records), tables, symbols, member_pointers (ELF member-pointer RTTI or x86/x64 PE member-pointer ThrowInfo discovery), function (requires addr), unwind (AArch32 or TI C6000 ELF, x64 PE, or x86 PE FuncInfo/handler/function), or throw (exact x86/x64 PE ThrowInfo)",
     ] = "auto",
     object_addr: Annotated[
         str,
@@ -1235,10 +1235,16 @@ def cpp_evidence(
     ] = "",
     member_value: Annotated[
         str,
-        "Address of a stored member pointer. In ELF, set addr to its member-pointer RTTI and optionally supply object_addr. In x86/x64 PE, use scope=throw and set addr to the method pointer's ThrowInfo (also accepted in auto or member_pointers scope).",
+        "Address of a stored member pointer. In ELF, set addr to its member-pointer RTTI and optionally supply object_addr. In x86/x64 PE, use scope=throw and set addr to the member pointer's ThrowInfo (also accepted in auto or member_pointers scope).",
+    ] = "",
+    member_null: Annotated[
+        str,
+        "Optional address of a known null data-member pointer of the same type in x86/x64 PE. Disambiguates compact zero or minus-one offsets.",
     ] = "",
 ) -> dict:
     """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. MinGW GCC 2.95 PE32 also supports padded 16-byte huge-object records. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target, including instruction-based receiver and null-preserving return adjustments. Itanium covariant thunk symbols encode separate this_adjustment and return_adjustment values, optional vcall_offset and return_vbase_offset, and an implementation_target when resolvable. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    if member_null and (not member_value or ida_ida.inf_get_filetype() != ida_ida.f_PE):
+        raise ValueError("member_null requires a stored PE data-member pointer")
     if member_value and (
         not addr
         or start
@@ -1251,7 +1257,7 @@ def cpp_evidence(
         )
     ):
         raise ValueError(
-            "member_value requires an exact ELF type descriptor or a Microsoft method-pointer ThrowInfo in throw, auto or member_pointers scope"
+            "member_value requires an exact ELF type descriptor or a Microsoft member-pointer ThrowInfo in throw, auto or member_pointers scope"
         )
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
@@ -1399,7 +1405,7 @@ def cpp_evidence(
             and ida_ida.inf_get_filetype() == ida_ida.f_PE
             and addr
             and not start
-            and not object_addr
+            and (not object_addr or member_value)
         ):
             raise ValueError(
                 "ThrowInfo inspection requires an exact address in an x86 or x64 PE"
@@ -1410,10 +1416,14 @@ def cpp_evidence(
         try:
             row = detail(parser, ea, offset, limit)
             if member_value:
-                from .cpp_msvc_member import stored_method
+                from .cpp_msvc_member import stored_value
 
-                row["value"] = stored_method(
-                    parser, row["catchable_types"][0], parse_address(member_value)
+                row["value"] = stored_value(
+                    parser,
+                    row["catchable_types"][0],
+                    parse_address(member_value),
+                    parse_address(object_addr) if object_addr else None,
+                    parse_address(member_null) if member_null else None,
                 )
             return dict(recognized=True, **row)
         except InvalidLayout as exc:
@@ -1474,7 +1484,7 @@ def cpp_evidence(
                 return dict(
                     recognized=False,
                     address=hex(ea),
-                    reason="No method-pointer ThrowInfo",
+                    reason="No member-pointer ThrowInfo",
                 )
         if elf and scope in ("auto", "tables", "member_pointers"):
             info = probe_member(parser, ea)

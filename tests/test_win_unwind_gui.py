@@ -27,6 +27,7 @@ def link_symbols(folder):
     "case,flags,model",
     [
         ("vc2005-x64", (), "msvc_fh3"),
+        ("vc2010-x64", (), "msvc_fh3"),
         ("clang-cl39-x64", (), "msvc_fh3"),
         ("clang-cl6-x64", (), "msvc_fh3"),
         ("msvc141-x64", (), "msvc_fh3"),
@@ -66,7 +67,7 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
 
         body, cleanup, nested = (read(key) for key in ("catch", "cleanup", "nested"))
         assert body["model"] == cleanup["model"] == nested["model"] == model
-        if case != "vc2005-x64":
+        if case not in ("vc2005-x64", "vc2010-x64"):
             assert (
                 int(body["func_info"], 16) == symbols["$cppxdata$?catch_case@@YAHH@Z"]
             )
@@ -196,6 +197,8 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
         "vc6-x86",
         "vc2003-x86",
         "vc2005-x86",
+        "vc2010-x86",
+        "vc2010-x64",
         "vc2005-x64",
         "msvc141-x86",
         "msvc141-x64",
@@ -297,6 +300,7 @@ def test_windows_throw_info(case, tmp_path, monkeypatch):
         ("vc6-x86", 1, False),
         ("vc2003-x86", 1, False),
         ("vc2005-x86", 3, False),
+        ("vc2010-x86", 3, False),
         ("msvc141-x86", 3, False),
         ("msvc-x86", 3, False),
         ("clang-cl39-x86", 3, False),
@@ -455,6 +459,8 @@ def test_windows_x86_frame_info(case, version, buffer, tmp_path, monkeypatch):
         "vc6-x86",
         "vc2003-x86",
         "vc2005-x64",
+        "vc2010-x86",
+        "vc2010-x64",
         "msvc-x86",
         "msvc-x64",
         "clang-cl6-x86",
@@ -533,7 +539,12 @@ def test_windows_member_pointer_throw(case, model, tmp_path, monkeypatch):
             if label == "single":
                 assert value["kind"] == "virtual_member_function", value
                 assert value["slot_index"] == 1
-            if label == "single" and not (
+            if label == "single" and case.startswith("vc2010-") and model == "vmg":
+                assert (
+                    decode(client.exports["single"])["value"]["kind"]
+                    == "null_member_function"
+                )
+            elif label == "single" and not (
                 model == "vmg" and case.startswith(("vc6-", "vc2003-", "vc2005-"))
             ):
                 linked = decode(client.exports["single"])
@@ -614,3 +625,167 @@ def test_windows_member_pointer_evidence_requires_valid_bytes(tmp_path, monkeypa
         assert not client.call(
             "cpp_evidence", scope="member_pointers", start=throw, count=1
         )["member_pointers"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "vc6-x86",
+        "vc2003-x86",
+        "vc2005-x86",
+        "vc2005-x64",
+        "vc2010-x86",
+        "vc2010-x64",
+        "msvc141-x64",
+        "msvc-x86",
+        "msvc-x64",
+        "clang-cl39-x86",
+        "clang-cl6-x86",
+        "clang-cl6-x64",
+        "clang-cl-x64",
+    ],
+)
+@pytest.mark.parametrize("model", ["vmb", "vmg"])
+def test_windows_data_member_pointer(case, model, tmp_path, monkeypatch):
+    if not LIVE_IDA:
+        pytest.skip("set IDA_HEADLESS=1 or IDA_GUI")
+    flags = "/GX" if case.startswith(("vc6-", "vc2003-")) else "/EHsc"
+    binary, native = compile_fixture(
+        case,
+        tmp_path,
+        src=FIXTURES / "msvc_data_member.cpp",
+        compiler_flags=(flags, "/" + model),
+    )
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    width = 8 if case.endswith("x64") else 4
+
+    def verify(client):
+        buf = int(client.exports["storage"], 16)
+        obj = buf + 80
+        pdisp, vdisp, virtual_field, vf_rva, vb_rva = native["vbase"]
+
+        def patch(address, data):
+            client.python(
+                f"import ida_bytes; ida_bytes.patch_bytes({address}, {data!r})"
+            )
+
+        def words(values):
+            return b"".join(w.to_bytes(4, "little", signed=True) for w in values)
+
+        patch(obj, (buf + vf_rva).to_bytes(width, "little"))
+        patch(obj + pdisp, (buf + vb_rva).to_bytes(width, "little"))
+        for label, field_offset in zip(
+            ("plain", "poly", "multi", "virt", "const"), native["offsets"], strict=True
+        ):
+            f = client.call(
+                "cpp_evidence", scope="function", addr=client.exports["throw_" + label]
+            )
+            (ref,) = [
+                o for o in f["observations"] if o["kind"] == "throw_info_reference"
+            ]
+            ti = ref["throw_info"]
+            (info,) = client.call(
+                "cpp_evidence", scope="member_pointers", start=ti, count=1
+            )["member_pointers"]
+            assert info["address"] == ti and info["pointee_kind"] == "data"
+            assert info["type_name"] == ref["type_name"]
+            field, null = native[label], native["n" + label]
+            assert info["size"] == 4 * len(field)
+            patch(buf, words(field))
+            patch(buf + 32, words(null))
+
+            def decode(addr=buf, **args):
+                return client.call(
+                    "cpp_evidence", addr=ti, member_value=hex(addr), **args
+                )
+
+            raw = decode()["value"]
+            if len(field) == 1 and field[0] in (0, -1):
+                assert (
+                    raw["kind"] == "ambiguous_data_member"
+                    and "member_address" not in raw
+                )
+            val = decode(member_null=hex(buf + 32), object_addr=hex(obj))["value"]
+            assert val["kind"] == "data_member" and val["member_offset"] == field[0]
+            assert int(val["member_address"], 16) == obj + field_offset, (
+                label,
+                val,
+                native,
+            )
+            assert (
+                decode(buf + 32, member_null=hex(buf + 32))["value"]["kind"]
+                == "null_data_member"
+            )
+            null_raw = decode(buf + 32)["value"]
+            assert null_raw["kind"] == (
+                "ambiguous_data_member" if len(null) == 1 else "null_data_member"
+            )
+            if label == "plain":
+                # Signed offsets survive even when the field lies before the owner.
+                patch(buf, words([-4, *field[1:]]))
+                signed = decode(object_addr=hex(obj))["value"]
+                assert signed["member_address"] == hex(obj - 4)
+                patch(buf + 32, words([19, *null[1:]]))
+                assert not decode(member_null=hex(buf + 32))["recognized"]
+            if label == "virt":
+                patch(buf, words([*field[:-1], 3]))
+                assert not decode()["recognized"]
+                patch(buf, words(native["virtual_base_field"]))
+                val = decode(object_addr=hex(obj))["value"]
+                assert val["vbptr_offset"] == pdisp and val["vbtable_offset"] == 4
+                assert val["virtual_base_displacement"] == vdisp
+                assert int(val["member_address"], 16) == obj + virtual_field
+                if len(field) == 2:
+                    assert val["vbptr_evidence"] == "complete_owner_rtti"
+                    patch(obj, bytes(width))
+                    unresolved = decode(object_addr=hex(obj))["value"]
+                    assert (
+                        "unresolved_reason" in unresolved
+                        and "member_address" not in unresolved
+                    )
+                    patch(obj, (buf + vf_rva).to_bytes(width, "little"))
+
+    with live_session(binary) as client:
+        verify(client)
+        if case == "vc2010-x64":
+            saved = tmp_path / "data-member.i64"
+            save_and_verify(client, saved)
+    if case == "vc2010-x64":
+        with live_session(saved) as client:
+            verify(client)
+
+
+@pytest.mark.parametrize(
+    "case", ["vc6-x86", "vc2010-x64", "msvc-x64", "clang-cl6-x86", "clang-cl-x64"]
+)
+def test_windows_pointers_to_callback_array_and_method_fields(
+    case, tmp_path, monkeypatch
+):
+    if not LIVE_IDA:
+        pytest.skip("set IDA_HEADLESS=1 or IDA_GUI")
+    flags = "/GX" if case == "vc6-x86" else "/EHsc"
+    binary, native = compile_fixture(
+        case,
+        tmp_path,
+        src=FIXTURES / "msvc_nested_member.cpp",
+        compiler_flags=(flags, "/vmb"),
+    )
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    with live_session(binary) as client:
+        for name, delta in zip(
+            ("callback", "array", "method"), native["offsets"], strict=True
+        ):
+            f = client.call(
+                "cpp_evidence", addr=client.exports["throw_" + name], scope="function"
+            )
+            (ref,) = [
+                o for o in f["observations"] if o["kind"] == "throw_info_reference"
+            ]
+            ti = ref["throw_info"]
+            info = client.call("cpp_evidence", scope="member_pointers", addr=ti)
+            assert info["recognized"] and info["pointee_kind"] == "data"
+            assert "Members::*" in info["type_name"]
+            field = client.call(
+                "cpp_evidence", addr=ti, member_value=client.exports[name + "_field"]
+            )["value"]
+            assert field["kind"] == "data_member" and field["member_offset"] == delta

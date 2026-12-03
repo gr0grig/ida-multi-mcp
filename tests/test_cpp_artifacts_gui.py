@@ -68,6 +68,8 @@ CASES = (
     "msvc-x64",
     "vc2005-x86",
     "vc2005-x64",
+    "vc2010-x86",
+    "vc2010-x64",
     "open64-i386-elf",
     "open64-x64-elf",
     "gcc9-elf",
@@ -493,17 +495,31 @@ with tempfile.TemporaryDirectory() as work:
         )
         binary = folder / "fixture.exe"
         oracle = run([binary], folder, env=env)
-    elif case.startswith("vc2005"):
-        if not os.environ.get("CPP_VC2005"):
-            pytest.skip("set CPP_VC2005 to the Visual Studio 2005 VC directory")
-        vc = Path(os.environ["CPP_VC2005"])
+    elif case.startswith(("vc2005-", "vc2010-")):
+        key = "CPP_" + case.split("-")[0].upper()
+        if not os.environ.get(key):
+            pytest.skip(f"set {key} to the compiler's VC directory")
+        vc = Path(os.environ[key])
         arch = "amd64" if case.endswith("x64") else ""
         tools = vc / "bin" / arch
+        sdk_lib = vc / "PlatformSDK" / "lib" / arch
+        if case.startswith("vc2010-"):
+            tools = vc / "bin" / ("x86_amd64" if arch else "")
+            sdk_lib = (
+                vc.parents[1]
+                / "Microsoft SDKs"
+                / "Windows"
+                / "v7.1"
+                / "Lib"
+                / ("x64" if arch else "")
+            )
         env = dict(
             os.environ,
             PATH=str(tools)
             + os.pathsep
             + str(vc.parent / "Common7" / "IDE")
+            + os.pathsep
+            + str(vc / "bin")
             + os.pathsep
             + os.environ["PATH"],
         )
@@ -534,7 +550,7 @@ with tempfile.TemporaryDirectory() as work:
                 "/subsystem:console",
                 "/opt:noicf",
                 "/libpath:" + str(vc / "lib" / arch),
-                "/libpath:" + str(vc / "PlatformSDK" / "lib" / arch),
+                "/libpath:" + str(sdk_lib),
                 "fixture.obj",
             ],
             folder,
