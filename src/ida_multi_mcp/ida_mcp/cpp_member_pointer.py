@@ -1,4 +1,4 @@
-"""Itanium pointer-to-member type descriptors and stored values in linked ELF images."""
+"""ELF pointer-to-member type descriptors and stored values in linked ELF images."""
 
 import ida_bytes
 import ida_funcs
@@ -58,6 +58,10 @@ def member_type(reader, ea, header):
 
 
 def describe(parser, ea):
+    if parser.tendra and read_pointer(ea, 4) == 8:
+        from .api_cpp import _code_target
+
+        return parser.tendra.member_type(ea, _code_target)
     reader = parser.itanium
     try:
         return member_type(reader, ea, reader.type_header(ea))
@@ -74,6 +78,11 @@ def describe(parser, ea):
 
 
 def probe(parser, ea):
+    if parser.tendra and read_pointer(ea, 4) == 8:
+        try:
+            return describe(parser, ea)
+        except InvalidLayout:
+            return None
     pointer = read_pointer(ea + parser.width, parser.width)
     if not pointer:
         return None
@@ -104,7 +113,9 @@ def stored_value(parser, info, ea, obj):
         raise InvalidLayout("Member-pointer storage is unavailable")
     value = dict(address=hex(ea), evidence="member_pointer_value")
     if info["pointee_kind"] != "function":
-        displacement = signed_word(ptr, width)
+        displacement = signed_word(ptr, width) - (
+            1 if info.get("abi") == "tendra" else 0
+        )
         if displacement == -1:
             return dict(value, kind="null_data_member")
         value.update(kind="data_member", member_offset=displacement)
@@ -114,6 +125,9 @@ def stored_value(parser, info, ea, obj):
                 raise InvalidLayout("Data member falls outside the mapped object image")
             value["member_address"] = hex(address)
         return value
+
+    if info.get("abi") == "tendra":
+        return parser.tendra.stored_method(info, ea, obj, value)
 
     proc = ida_ida.inf_get_procname().lower()
     if (

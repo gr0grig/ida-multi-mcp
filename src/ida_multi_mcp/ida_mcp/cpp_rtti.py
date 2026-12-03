@@ -1114,6 +1114,15 @@ class TableParser:
             )
             else None
         )
+        self.tendra = None
+        if (
+            width == 4
+            and ida_idp.ph_get_id() == ida_idp.PLFM_386
+            and ida_ida.inf_get_filetype() == ida_ida.f_ELF
+        ):
+            from .cpp_tendra import TenDraRtti
+
+            self.tendra = TenDraRtti()
         self.metrowerks = (
             MetrowerksRtti()
             if width == 4

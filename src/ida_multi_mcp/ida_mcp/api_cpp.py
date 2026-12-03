@@ -126,6 +126,11 @@ def _identify(parser, ea, candidates):
                 return (dict(info, cfront_slots=slots), []), None
             except InvalidLayout as exc:
                 return None, str(exc)
+    if parser.tendra and ea % 4 == 0 and read_pointer(ea + 10, 2) == 0xFFFF:
+        try:
+            return parser.tendra.table(ea, _code_target), None
+        except InvalidLayout:
+            pass
     if parser.metrowerks and ea % 4 == 0 and _code_target(ea + 8, 4):
         try:
             return parser.metrowerks.table(ea), None
@@ -349,7 +354,8 @@ def _details(ea, parser, info, bases, offset, limit, obj):
     if decode_thunks:
         from .cpp_adjusting_entry import adjusting_entry
     relative_to = ea if info.get("slot_encoding") == "relative32" else None
-    delta_size = {"gnu2_delta16": 2, "gnu2_delta32": 4}.get(
+    tendra = info.get("slot_encoding") == "tendra_mptr"
+    delta_size = {"gnu2_delta16": 2, "gnu2_delta32": 4, "tendra_mptr": 2}.get(
         info.get("slot_encoding"), 0
     )
     for i in range(0 if cfront else end + 1):
@@ -368,8 +374,9 @@ def _details(ea, parser, info, bases, offset, limit, obj):
             # The next table may immediately follow the last slot in EGCS.
             if (
                 delta is None
-                or read_pointer(pos + delta_size, delta_size) != 0
-                or (target and parser.gnu2.is_type_reference(target))
+                or read_pointer(pos + delta_size, delta_size)
+                != (0xFFFF if tendra else 0)
+                or (not tendra and target and parser.gnu2.is_type_reference(target))
             ):
                 break
         if target is None and (
@@ -446,7 +453,7 @@ def _details(ea, parser, info, bases, offset, limit, obj):
                 if b["index"] >= offset:
                     base_page[b["index"] - offset]["object_offset"] = parent + disp
                 continue
-            if info["evidence"] in ("borland_rtti", "gnu2_rtti"):
+            if info["evidence"] in ("borland_rtti", "gnu2_rtti", "tendra_rtti"):
                 parent = resolved[b["parent"]] if b["parent"] is not None else 0
                 disp = parent + b["offset"]
                 if b["virtual"]:
@@ -556,6 +563,10 @@ _RUNTIME = {
     "purecall": "pure_virtual",
     "cxa_pure_virtual": "pure_virtual",
     "cxa_deleted_virtual": "deleted_virtual",
+    "TCPPLUS_dynamic_cast": "dynamic_cast",
+    "TCPPLUS_throw": "throw",
+    "TCPPLUS_catch": "exception_match",
+    "TCPPLUS_pure": "pure_virtual",
     "RTDynamicCast": "dynamic_cast",
     "dynamic_cast": "dynamic_cast",
     "RTtypeid": "typeid",
@@ -632,7 +643,21 @@ def _symbol_row(ea, name, ident):
     )
 
 
-def _symbol_page(start, count, limit):
+def _tendra_symbol(parser, ea, name):
+    if parser and parser.tendra:
+        try:
+            if name.startswith("__vt__"):
+                parser.tendra.table(ea, _code_target)
+                return "tendra", "vtable_group"
+            if name.startswith("__ti__"):
+                parser.tendra.header(ea, _code_target, None)
+                return "tendra", "type_descriptor"
+        except InvalidLayout:
+            pass
+    return None
+
+
+def _symbol_page(start, count, limit, parser=None):
     # IDA's name-list index is sorted by address. Resume without walking all earlier names.
     lo, hi = 0, ida_name.get_nlist_size()
     total = hi
@@ -646,7 +671,7 @@ def _symbol_page(start, count, limit):
     i = lo
     while i < total and i - lo < count and len(found) < limit:
         name = ida_name.get_nlist_name(i)
-        ident = _symbol(name)
+        ident = _tendra_symbol(parser, ida_name.get_nlist_ea(i), name) or _symbol(name)
         if ident:
             found.append(_symbol_row(ida_name.get_nlist_ea(i), name, ident))
         i += 1
@@ -678,6 +703,14 @@ def _symbol_detail(ea, parser, ident, offset, limit):
                 dict(ea=hex(ref), function=hex(owner.start_ea) if owner else None)
             )
         info["next_offset"] = offset + limit if len(refs) > limit else None
+        return info
+    if ident[0] == "tendra":
+        if kind == "vtable_group":
+            return info
+        info.update(
+            parser.tendra.type_detail(ea, offset, limit, _code_target),
+            evidence="tendra_rtti",
+        )
         return info
     if ident[0] == "metrowerks":
         if kind == "type_descriptor":
@@ -1005,6 +1038,30 @@ def _function_evidence(ea, parser, offset, limit):
             .lstrip("_")
             .split("@")[0]
         )
+        if api in ("TCPPLUS_dynamic_cast", "TCPPLUS_catch", "TCPPLUS_throw"):
+            pos = 0 if role == "exception_match" else 1
+            if not parser.tendra or len(call.a) <= pos:
+                return {}
+            td = fixed_argument(call.a[pos])
+            if not td:
+                return {}
+            try:
+                ty = parser.tendra.type_detail(td, 0, 1, _code_target)
+            except InvalidLayout:
+                return {}
+            result = dict(
+                abi="tendra",
+                type_descriptor=hex(td),
+                type_name=ty["type_name"],
+                type_kind=ty["type_kind"],
+            )
+            if role == "throw" and len(call.a) == 3:
+                dtor = fixed_argument(call.a[2], code=True)
+                if dtor is not None:
+                    result["destructor"] = hex(dtor) if dtor else None
+            return result
+        if role in ("dynamic_cast", "exception_match"):
+            return {}
         if role == "throw":
             if api != "cxa_throw" or len(call.a) != 3:
                 return {}
@@ -1183,6 +1240,8 @@ def _function_evidence(ea, parser, offset, limit):
                     "atexit_registration",
                     "exit_callback_registration",
                     "throw",
+                    "dynamic_cast",
+                    "exception_match",
                 ):
                     args.update(runtime_args(e, name, role))
                 event(e, role, target=hex(dest), symbol=name, **args)
@@ -1279,7 +1338,7 @@ def _function_evidence(ea, parser, offset, limit):
 def cpp_evidence(
     addr: Annotated[
         str,
-        "Table address point, ABI symbol, function entry, unwind record/covered instruction, or Microsoft ThrowInfo address. Cfront, GNU 2 and Metrowerks use the table header. Omit for discovery.",
+        "Table address point, ABI symbol, function entry, unwind record/covered instruction, or Microsoft ThrowInfo address. Cfront, GNU 2, TenDRA and Metrowerks use the table header. Omit for discovery.",
     ] = "",
     start: Annotated[str, "Inclusive discovery cursor from next_start"] = "",
     count: Annotated[
@@ -1309,7 +1368,7 @@ def cpp_evidence(
         "Optional address of a known null data-member pointer of the same type in x86/x64 PE. Disambiguates compact zero or minus-one offsets.",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF, Motorola 680x0 ELF, SuperH ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. MinGW GCC 2.95 PE32 also supports padded 16-byte huge-object records. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. SuperH ELF32 function queries trace register-indirect calls and tail jumps from first-argument vtables and callback fields, including the delay slot. Fixed and vcall thunks expose the receiver adjustment and tail target from instructions. GNU 2 getters use register and delay-slot arguments to validate class RTTI initializers. PA-RISC ELF32 slots expose the tagged pointer, procedure label, executable entry and global pointer. Function scope recognizes GNU indirect-call helpers and their virtual slots. Windows IA-64 PE32+ slots expose the function_descriptor, code target and global_pointer. Function scope traces entry and gp loads to the same descriptor and reports virtual-style slot offsets. Single-bundle IA-64 receiver thunks expose the signed adjustment and tail-branch target. Clang AIX XCOFF32/64 slots expose relocated function_descriptor, toc and code target. A descriptor callback loaded directly from the first argument reports descriptor_field_offset. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target, including instruction-based receiver and null-preserving return adjustments. Itanium covariant thunk symbols encode separate this_adjustment and return_adjustment values, optional vcall_offset and return_vbase_offset, and an implementation_target when resolvable. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86, x64 and IA-64 ThrowInfo exposes catchable types, copy routines and the destructor. IA-64 copy and destructor entries include their function descriptor addresses. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. For a small x86-64 ELF exit callback that calls one function on a fixed object, callback_callee and callback_object identify the inner call. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. TenDRA i386 ELF tables expose a class descriptor, base access, virtual-base links and signed method receiver adjustments, including in stripped binaries. TenDRA type descriptors expose qualified subtypes, array bounds and C or C++ function parameters. member_value decodes TenDRA field offsets and direct or virtual methods. Named TenDRA runtime calls expose the class used for a dynamic cast, throw or catch and the destructor passed to a throw. GNU 2 x86 ELF, Motorola 680x0 ELF, SuperH ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. MinGW GCC 2.95 PE32 also supports padded 16-byte huge-object records. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. SuperH ELF32 function queries trace register-indirect calls and tail jumps from first-argument vtables and callback fields, including the delay slot. Fixed and vcall thunks expose the receiver adjustment and tail target from instructions. GNU 2 getters use register and delay-slot arguments to validate class RTTI initializers. PA-RISC ELF32 slots expose the tagged pointer, procedure label, executable entry and global pointer. Function scope recognizes GNU indirect-call helpers and their virtual slots. Windows IA-64 PE32+ slots expose the function_descriptor, code target and global_pointer. Function scope traces entry and gp loads to the same descriptor and reports virtual-style slot offsets. Single-bundle IA-64 receiver thunks expose the signed adjustment and tail-branch target. Clang AIX XCOFF32/64 slots expose relocated function_descriptor, toc and code target. A descriptor callback loaded directly from the first argument reports descriptor_field_offset. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target, including instruction-based receiver and null-preserving return adjustments. Itanium covariant thunk symbols encode separate this_adjustment and return_adjustment values, optional vcall_offset and return_vbase_offset, and an implementation_target when resolvable. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86, x64 and IA-64 ThrowInfo exposes catchable types, copy routines and the destructor. IA-64 copy and destructor entries include their function descriptor addresses. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. For a small x86-64 ELF exit callback that calls one function on a fixed object, callback_callee and callback_object identify the inner call. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if member_null and (not member_value or ida_ida.inf_get_filetype() != ida_ida.f_PE):
         raise ValueError("member_null requires a stored PE data-member pointer")
     if member_value and (
@@ -1480,9 +1539,8 @@ def cpp_evidence(
         return dict(
             recognized=True,
             address=hex(ea),
-            abi="itanium",
             kind="type_info",
-            **info,
+            **{"abi": "itanium", **info},
             value=value,
         )
     unwind = None
@@ -1596,13 +1654,15 @@ def cpp_evidence(
                     if _symbol(symbol) == ("itanium", "type_info")
                     else {}
                 )
+                abi = info.get("abi", "itanium")
                 fields.update(
+                    info,
                     address=hex(ea),
-                    evidence="itanium_rtti",
-                    abi="itanium",
+                    evidence=abi + "_rtti",
+                    abi=abi,
                     kind="type_info",
                 )
-                return dict(recognized=True, **fields, **info)
+                return dict(recognized=True, **fields)
             if scope == "member_pointers":
                 return dict(
                     recognized=False,
@@ -1615,7 +1675,14 @@ def cpp_evidence(
             else (None, "No recognized C++ symbol")
         )
         if not identified and scope != "tables":
-            ident = _symbol(ida_name.get_ea_name(ea))
+            name = ida_name.get_ea_name(ea)
+            ident = _tendra_symbol(parser, ea, name) or _symbol(name)
+            if automatic and parser.tendra and read_pointer(ea, 4) in range(14):
+                try:
+                    parser.tendra.header(ea, _code_target, None)
+                    ident = ("tendra", "type_descriptor")
+                except InvalidLayout:
+                    pass
             if ident:
                 try:
                     return dict(
@@ -1651,7 +1718,7 @@ def cpp_evidence(
         scope, start = "symbols", start[8:]
     cursor = parse_address(start) if start else 0
     if scope == "symbols":
-        page = _symbol_page(cursor, count, limit)
+        page = _symbol_page(cursor, count, limit, parser)
         if automatic and unwind and page["next_start"] is None:
             page["next_start"] = "unwind:0x0"
         return page
