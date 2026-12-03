@@ -136,7 +136,7 @@ class Client:
 
 
 @contextmanager
-def gui(input_file):
+def gui(input_file, *, load_exports=True):
     process = subprocess.Popen(
         [os.environ["IDA_GUI"], "-A", "-L" + str(input_file) + ".log", str(input_file)],
         cwd=input_file.parent,
@@ -161,12 +161,13 @@ def gui(input_file):
             pytest.fail(f"IDA did not register; see {input_file}.log")
         client = Client(instance)
         assert client.call("analysis_wait", timeout_sec=60)["finished"]
-        exports = ast.literal_eval(
-            client.python("import idautils\nprint(list(idautils.Entries()))")
-        )
-        client.exports = {
-            name.lstrip("_").split("@")[0]: hex(ea) for _, _, ea, name in exports
-        }
+        if load_exports:
+            exports = ast.literal_eval(
+                client.python("import idautils\nprint(list(idautils.Entries()))")
+            )
+            client.exports = {
+                name.lstrip("_").split("@")[0]: hex(ea) for _, _, ea, name in exports
+            }
         yield client
     finally:
         if process.poll() is None:

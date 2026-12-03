@@ -1,0 +1,551 @@
+"""Compile independent native layout oracles and inspect their saved IDBs through MCP."""
+
+import os
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
+
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("IDA_GUI"), reason="requires IDA_GUI"
+)
+CASES = (
+    "msvc-x86",
+    "msvc-x64",
+    "vc2005-x86",
+    "vc2005-x64",
+    "gcc9-elf",
+    "musl32-elf",
+    "arm64-elf",
+    "clang-cl-x64",
+    "zig-msvc-x64",
+    "msvc-x64-no-rtti",
+    "gcc-elf",
+    "clang-elf",
+    "gcc14-elf",
+    "gcc-elf-stripped",
+    "gcc-elf-no-rtti",
+    "gcc-elf-pie",
+    "clang-elf-pie-stripped",
+    "mingw-x64",
+)
+
+
+def run(args, cwd, **kwargs):
+    proc = subprocess.run(
+        args, cwd=cwd, capture_output=True, text=True, timeout=120, **kwargs
+    )
+    assert proc.returncode == 0, (args, proc.stdout, proc.stderr)
+    return proc.stdout
+
+
+def compile_fixture(case, folder):
+    src = FIXTURES / "cpp_artifacts.cpp"
+    no_rtti = "no-rtti" in case
+    if "elf" in case:
+        if not os.environ.get("CPP_WSL_DISTRO"):
+            pytest.skip("set CPP_WSL_DISTRO to a WSL distribution with g++ and clang++")
+        wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
+        src_path = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
+        compiler = "clang++" if case.startswith("clang") else "g++"
+        cross = case in ("musl32-elf", "arm64-elf")
+        if cross or case.startswith("gcc9"):
+            setting = {
+                "musl32-elf": "CPP_WSL_MUSL32_CXX",
+                "arm64-elf": "CPP_WSL_ARM64_CXX",
+                "gcc9-elf": "CPP_WSL_LEGACY_CXX",
+            }[case]
+            compiler = os.environ.get(setting)
+            if not compiler:
+                pytest.skip("set " + setting)
+        if case.startswith("gcc14"):
+            compiler = os.environ.get("CPP_WSL_EXTRA_CXX")
+            if not compiler:
+                pytest.skip("set CPP_WSL_EXTRA_CXX to the additional Linux compiler")
+        run(
+            [
+                *wsl,
+                compiler,
+                "-O1",
+                "-fno-inline",
+                *(["-fPIE", "-DORACLE_PIE"] if "pie" in case else ["-fno-pie"]),
+                *(["-fno-rtti"] if no_rtti else []),
+                "-c",
+                src_path,
+                "-o",
+                "fixture.o",
+            ],
+            folder,
+        )
+        linker = compiler if cross else "g++"
+        run(
+            [
+                *wsl,
+                linker,
+                "-pie" if "pie" in case else "-no-pie",
+                *(["-static"] if case == "musl32-elf" else []),
+                "fixture.o",
+                "-o",
+                "fixture",
+            ],
+            folder,
+        )
+        runner = []
+        if case == "arm64-elf":
+            runner = [
+                os.environ["CPP_WSL_QEMU_ARM64"],
+                "-L",
+                os.environ["CPP_WSL_ARM64_SYSROOT"],
+            ]
+        elif case == "musl32-elf" and os.environ.get("CPP_WSL_QEMU_I386"):
+            runner = [os.environ["CPP_WSL_QEMU_I386"]]
+        oracle = run([*wsl, *runner, "./fixture"], folder)
+        if "stripped" in case:
+            run([*wsl, "strip", "--strip-all", "fixture"], folder)
+        binary = folder / "fixture"
+    elif case.startswith("vc2005"):
+        if not os.environ.get("CPP_VC2005"):
+            pytest.skip("set CPP_VC2005 to the Visual Studio 2005 VC directory")
+        vc = Path(os.environ["CPP_VC2005"])
+        arch = "amd64" if case.endswith("x64") else ""
+        tools = vc / "bin" / arch
+        env = dict(
+            os.environ,
+            PATH=str(tools)
+            + os.pathsep
+            + str(vc.parent / "Common7" / "IDE")
+            + os.pathsep
+            + os.environ["PATH"],
+        )
+        run(
+            [
+                tools / "cl.exe",
+                "/nologo",
+                "/MT",
+                "/GR",
+                "/GS-",
+                "/O1",
+                "/Ob0",
+                "/c",
+                "/Fofixture.obj",
+                src,
+            ],
+            folder,
+            env=env,
+        )
+        run(
+            [
+                tools / "link.exe",
+                "/nologo",
+                "/manifest:no",
+                "/out:fixture.exe",
+                "/subsystem:console",
+                "/opt:noicf",
+                "/libpath:" + str(vc / "lib" / arch),
+                "/libpath:" + str(vc / "PlatformSDK" / "lib" / arch),
+                "fixture.obj",
+            ],
+            folder,
+            env=env,
+        )
+        binary = folder / "fixture.exe"
+        oracle = run([binary], folder, env=env)
+    elif case.startswith("mingw"):
+        value = os.environ.get("CPP_MINGW_CXX")
+        if not value:
+            pytest.skip("set CPP_MINGW_CXX to MinGW-w64 g++.exe")
+        compiler = Path(value)
+        env = dict(
+            os.environ, PATH=str(compiler.parent) + os.pathsep + os.environ["PATH"]
+        )
+        run(
+            [compiler, "-O1", "-fno-inline", "-static", src, "-o", "fixture.exe"],
+            folder,
+            env=env,
+        )
+        binary = folder / "fixture.exe"
+        oracle = run([binary], folder, env=env)
+    else:
+        if not os.environ.get("MSVC_X86_BIN"):
+            pytest.skip("set MSVC_X86_BIN to the x86-targeting MSVC binary directory")
+        arch = "x86" if case.endswith("x86") else "x64"
+        tools = Path(os.environ["MSVC_X86_BIN"])
+        if arch == "x64":
+            tools = Path(os.environ.get("MSVC_X64_BIN", tools.parent / arch))
+        if case.startswith("clang-cl"):
+            compiler = os.environ.get("CPP_CLANG_CL")
+            if not compiler:
+                pytest.skip("set CPP_CLANG_CL to clang-cl.exe")
+        else:
+            compiler = tools / "cl.exe"
+        if case.startswith("zig"):
+            zig = os.environ.get("CPP_ZIG")
+            if not zig:
+                pytest.skip("set CPP_ZIG to zig.exe")
+            run(
+                [
+                    zig,
+                    "c++",
+                    "-target",
+                    "x86_64-windows-msvc",
+                    "-O1",
+                    "-fno-inline",
+                    "-c",
+                    src,
+                    "-o",
+                    "fixture.obj",
+                ],
+                folder,
+            )
+        else:
+            run(
+                [
+                    compiler,
+                    "/nologo",
+                    "/c",
+                    "/GR-" if no_rtti else "/GR",
+                    "/GS-",
+                    "/MD",
+                    "/O1",
+                    "/Ob0",
+                    "/Fofixture.obj",
+                    src,
+                ],
+                folder,
+            )
+        kit = Path(
+            os.environ.get("WindowsSdkDir", r"C:\Program Files (x86)\Windows Kits\10")
+        )
+        libs = max(
+            (
+                p
+                for p in (kit / "Lib").iterdir()
+                if (p / "um" / arch / "kernel32.lib").exists()
+            ),
+            key=lambda p: tuple(int(n) for n in p.name.split(".")),
+        )
+        run(
+            [
+                tools / "link.exe",
+                "/nologo",
+                "/out:fixture.exe",
+                "/subsystem:console",
+                "/opt:noicf",
+                "/libpath:" + str(tools.parents[2] / "lib" / arch),
+                "/libpath:" + str(libs / "um" / arch),
+                "/libpath:" + str(libs / "ucrt" / arch),
+                "fixture.obj",
+                "msvcrt.lib",
+                "legacy_stdio_definitions.lib",
+            ],
+            folder,
+        )
+        binary = folder / "fixture.exe"
+        oracle = run([binary], folder)
+    return binary, {
+        row[0]: list(map(int, row[1:]))
+        for line in oracle.splitlines()
+        if (row := line.split())
+    }
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_cpp_artifacts(case, tmp_path, monkeypatch):
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    binary, native = compile_fixture(case, tmp_path)
+    saved = tmp_path / "cpp.i64"
+    windows = "elf" not in case
+    msabi = windows and not case.startswith("mingw")
+    with gui(binary, load_exports=False) as c:
+        image = (
+            int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
+            if windows or "pie" in case
+            else 0
+        )
+        ea = image + native["primary"][0]
+        if "no-rtti" in case:
+            row = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
+            assert row["recognized"] and "rtti" not in row["evidence"], row
+            assert not row["bases"] and "class_name" not in row
+            assert int(row["slots"][0]["target"], 16) == image + native["primary"][2]
+        else:
+            for label, expected in (
+                ("primary", "Gadget"),
+                ("secondary", "Gadget"),
+                ("diamond", "Diamond"),
+                ("shared", "Diamond"),
+                ("template", "Box"),
+            ):
+                address, disp, target = native[label]
+                row = c.call("cpp_evidence", addr=hex(image + address))
+                assert row["recognized"] and expected in row["class_name"], (
+                    case,
+                    label,
+                    row,
+                )
+                assert int(row["slots"][0]["target"], 16) == image + target
+                assert row["vfptr_offset"] == disp
+                assert row["base_count"] == len(row["bases"])
+                if label == "primary":
+                    for base in ("Left", "Right"):
+                        assert any(base in b["name"] for b in row["bases"])
+                if label == "diamond":
+                    assert any("Shared" in b["name"] for b in row["bases"]), row
+                    assert any(
+                        b.get("pdisp", -1) >= 0 or b.get("virtual")
+                        for b in row["bases"]
+                    )
+            abstract = c.call("cpp_evidence", addr=hex(image + native["abstract"][0]))
+            assert abstract["recognized"] and "Abstract" in abstract["class_name"], (
+                abstract
+            )
+            if native["abstract"][2] == 0:
+                assert (
+                    abstract["slots"][0]["role"] == "null_slot"
+                    and abstract["slots"][0]["target"] is None
+                )
+            assert len(abstract["slots"]) >= 2, abstract
+            # Reconstruct the native complete object's pointer-sized words at an isolated IDB address.
+            width = 4 if case.endswith("x86") or case == "musl32-elf" else 8
+            obj = 0x30000000
+            words = [(image + value) % (1 << (width * 8)) for value in native["object"]]
+            blob = b"".join(v.to_bytes(width, "little") for v in words)
+            c.python(f"""import ida_segment, ida_bytes
+assert ida_segment.add_segm(0, {obj}, {obj + 0x1000}, 'native_object', 'DATA')
+ida_bytes.put_bytes({obj}, {blob!r})
+""")
+            layout = c.call(
+                "cpp_evidence",
+                addr=hex(image + native["diamond"][0]),
+                object_addr=hex(obj),
+            )
+            shared = [b for b in layout["bases"] if "Shared" in b["name"]]
+            assert shared and all(
+                b["object_offset"] == native["shared"][1] for b in shared
+            ), layout
+            if msabi:
+                assert all(
+                    int(b["vbtable_entry"], 16) == int(b["vbtable"], 16) + b["vdisp"]
+                    for b in shared
+                )
+            first_target = image + native["primary"][2]
+            c.python(f"""import ida_name
+assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOWARN)
+""")
+            assert (
+                c.call("cpp_evidence", addr=hex(ea))["slots"][0]["name"]
+                == "restored_sample_left"
+            )
+            first = c.call("cpp_evidence", addr=hex(ea), limit=1)
+            assert first["next_offset"] == 1
+            rest = c.call("cpp_evidence", addr=hex(ea), limit=1, offset=1)
+            assert rest["slots"][0]["index"] == 1 and rest["bases"][0]["index"] == 1
+        observed = c.call(
+            "cpp_evidence", scope="function", addr=hex(image + native["via_left"][0])
+        )
+        assert any(
+            o["kind"] == "indirect_member_call" for o in observed["observations"]
+        ), observed
+        decoy = c.call("cpp_evidence", addr=hex(image + native["handlers"][0]))
+        assert not decoy["recognized"], decoy
+        page = c.call(
+            "cpp_evidence", start=hex(ea), count=1, limit=1, include_candidates=True
+        )
+        assert (
+            page["tables"][0]["address"] == hex(ea) and int(page["next_start"], 16) > ea
+        )
+        save_and_verify(c, saved)
+    with gui(saved, load_exports=False) as c:
+        after = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
+        assert (
+            after["recognized"]
+            and int(after["slots"][0]["target"], 16) == image + native["primary"][2]
+        )
+        if "no-rtti" not in case:
+            assert after["slots"][0]["name"] == "restored_sample_left"
+            layout = c.call(
+                "cpp_evidence",
+                addr=hex(image + native["shared"][0]),
+                object_addr=hex(obj),
+            )
+            assert all(
+                b["object_offset"] == native["shared"][1]
+                for b in layout["bases"]
+                if "Shared" in b["name"]
+            )
+
+
+@pytest.mark.parametrize("target", ["x86_64-apple-macos10.15", "arm64-apple-macos11"])
+def test_macho_cpp_evidence(target, tmp_path, monkeypatch):
+    """Use the Mach-O symbol table and decoded native relocations as the independent oracle."""
+    if not os.environ.get("CPP_LLVM_BIN"):
+        pytest.skip("set CPP_LLVM_BIN to LLVM with clang++, ld64.lld and llvm-nm")
+    tools = Path(os.environ["CPP_LLVM_BIN"])
+    src = FIXTURES / "cpp_artifacts.cpp"
+    binary = tmp_path / "fixture.dylib"
+    run(
+        [
+            tools / "clang++.exe",
+            "-target",
+            target,
+            "-O1",
+            "-fno-inline",
+            "-fuse-ld=lld",
+            "-dynamiclib",
+            "-nostdlib",
+            "-Wl,-undefined,dynamic_lookup",
+            src,
+            "-o",
+            binary,
+        ],
+        tmp_path,
+    )
+    symbols = {}
+    for line in run([tools / "llvm-nm.exe", "-n", binary], tmp_path).splitlines():
+        fields = line.split()
+        if len(fields) == 3:
+            symbols[fields[2]] = int(fields[0], 16)
+    group = symbols["__ZTVN6sample6GadgetE"]
+    target_ea = symbols["__ZN6sample6Gadget4leftEv"]
+    td = symbols["__ZTIN6sample6GadgetE"]
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    saved = tmp_path / "macho.i64"
+
+    def verify(client):
+        image = int(client.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
+        row = client.call("cpp_evidence", addr=hex(image + group + 16))
+        assert row["recognized"] and row["evidence"] == "itanium_rtti", row
+        assert int(row["slots"][0]["target"], 16) == image + target_ea
+        assert int(row["type_descriptor"], 16) == image + td
+        assert row["class_name"] == "sample::Gadget"
+        assert [(b["name"], b["offset"]) for b in row["bases"][1:]] == [
+            ("sample::Left", 0),
+            ("sample::Right", 8),
+        ]
+        vtt = symbols["__ZTTN6sample7DiamondE"]
+        vt = client.call("cpp_evidence", addr=hex(image + vtt), scope="symbols")
+        assert vt["kind"] == "vtt" and len(vt["entries"]) > 1, vt
+
+    with gui(binary, load_exports=False) as c:
+        verify(c)
+        save_and_verify(c, saved)
+    with gui(saved, load_exports=False) as c:
+        verify(c)
+
+
+@pytest.mark.parametrize("arch", ["x86", "amd64"])
+def test_historical_vc80_runtime(arch, tmp_path, monkeypatch):
+    """Analyze the original shipped runtime, compared with its PE export directory."""
+    if not os.environ.get("CPP_VC2005") or not os.environ.get("CPP_LLVM_BIN"):
+        pytest.skip("set CPP_VC2005 and CPP_LLVM_BIN to inspect the historical runtime")
+    import re
+    import shutil
+
+    runtime = (
+        Path(os.environ["CPP_VC2005"])
+        / "redist"
+        / arch
+        / "Microsoft.VC80.CRT"
+        / "msvcr80.dll"
+    )
+    binary = tmp_path / runtime.name
+    shutil.copyfile(runtime, binary)
+    exports = run(
+        [
+            Path(os.environ["CPP_LLVM_BIN"]) / "llvm-readobj.exe",
+            "--coff-exports",
+            binary,
+        ],
+        tmp_path,
+    )
+    rva = int(
+        re.search(r"Name: \?\?_7bad_cast@std@@6B@\s+RVA: (0x[0-9A-Fa-f]+)", exports)[1],
+        16,
+    )
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    with gui(binary, load_exports=False) as c:
+        base = int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
+        row = c.call("cpp_evidence", addr=hex(base + rva))
+        assert (
+            row["evidence"] == "msvc_rtti" and row["class_name"] == "std::bad_cast"
+        ), row
+        assert [(b["name"], b["parent"]) for b in row["bases"]] == [
+            ("std::bad_cast", None),
+            ("std::exception", 0),
+        ]
+        assert row["slots"][0]["function_start"]
+
+
+@pytest.mark.parametrize("case", ["msvc-x64", "gcc-elf"])
+def test_cpp_symbol_pages_and_invalid_links(case, tmp_path, monkeypatch):
+    binary, native = compile_fixture(case, tmp_path)
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    with gui(binary, load_exports=False) as c:
+        image = (
+            int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
+            if case.startswith("msvc")
+            else 0
+        )
+        ea = image + native["primary"][0]
+        table = c.call("cpp_evidence", addr=hex(ea))
+        if case.startswith("msvc"):
+            fields = {
+                "locator": "complete_object_locator",
+                "hierarchy": "class_hierarchy",
+                "base_array": "base_array",
+            }
+            for key, kind in fields.items():
+                detail = c.call("cpp_evidence", addr=table[key], scope="symbols")
+                assert detail["kind"] == kind and detail["bases"] == table["bases"], (
+                    detail
+                )
+            damage = int(table["locator"], 16) + 20
+            width = 4
+        else:
+            detail = c.call(
+                "cpp_evidence", addr=table["type_descriptor"], scope="symbols"
+            )
+            assert detail["kind"] == "type_info" and detail["bases"] == table["bases"]
+            damage = int(table["type_descriptor"], 16) + 24
+            width = 8
+            made = c.call(
+                "cpp_evidence", addr=hex(image + native["make"][0]), scope="function"
+            )
+            assert any(r["kind"] == "operator_new" for r in made["observations"]), made
+            assert any(
+                r["kind"] == "constructor" and r.get("storage") == "new_result"
+                for r in made["observations"]
+            ), made
+        ptr = table["type_descriptor"]
+        page = c.call("cpp_evidence", scope="symbols", start=ptr, count=1, limit=1)
+        assert page["symbols"][0]["address"] == ptr and page["next_start"].startswith(
+            "symbols:"
+        )
+        assert all(
+            int(r["address"], 16) > int(ptr, 16)
+            for r in c.call("cpp_evidence", start=page["next_start"], limit=1)[
+                "symbols"
+            ]
+        )
+        old = bytes.fromhex(
+            c.python(
+                f"import ida_bytes\nprint(ida_bytes.get_bytes({damage},{width}).hex())"
+            )
+        )
+        # Break the MSVC rev1 self reference, or introduce a cycle in an Itanium base edge.
+        invalid = (
+            b"\0" * width
+            if case.startswith("msvc")
+            else int(ptr, 16).to_bytes(width, "little")
+        )
+        c.python(f"import ida_bytes\nida_bytes.put_bytes({damage},{invalid!r})")
+        bad = c.call("cpp_evidence", addr=hex(ea))
+        assert not bad.get("bases") and bad.get("evidence") not in (
+            "msvc_rtti",
+            "itanium_rtti",
+        ), bad
+        c.python(f"import ida_bytes\nida_bytes.put_bytes({damage},{old!r})")
+        assert c.call("cpp_evidence", addr=hex(ea))["bases"] == table["bases"]

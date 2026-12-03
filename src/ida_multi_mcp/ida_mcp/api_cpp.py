@@ -1,0 +1,777 @@
+"""Read C++ ABI metadata, symbols and Hex-Rays evidence from the current database."""
+
+from itertools import islice
+import re
+from typing import Annotated
+
+import ida_bytes
+import ida_funcs
+import ida_ida
+import ida_idaapi
+import ida_name
+import ida_segment
+import idautils
+
+from .cpp_rtti import (
+    InvalidLayout,
+    TableParser,
+    read_bytes,
+    read_pointer,
+    read_record,
+    read_cstring,
+    signed_word,
+)
+from .rpc import tool
+from .sync import idasync
+from .utils import parse_address
+
+
+def _code_target(table, width):
+    target = read_pointer(table, width)
+    if not target:
+        return None
+    seg = ida_segment.getseg(target)
+    if not seg:
+        return None
+    if seg.perm & ida_segment.SEGPERM_EXEC and ida_bytes.is_loaded(target):
+        return target
+    if seg.type == ida_segment.SEG_XTRN and ida_name.get_ea_name(target):
+        return target
+    return None
+
+
+def _function(table, width):
+    ea = read_pointer(table, width)
+    if ea:
+        func = ida_funcs.get_func(ea)
+        if func and func.start_ea == ea:
+            return func
+    return None
+
+
+def _table_symbol(ea):
+    return ida_name.get_ea_name(ea).startswith("??_7")
+
+
+def _code_refs(ea):
+    for ref in idautils.DataRefsTo(ea):
+        if ida_bytes.is_code(ida_bytes.get_flags(ref)):
+            yield ref
+
+
+def _internal_null(pos, width):
+    # Itanium permits null destructor slots in an abstract class. Require a later
+    # callable slot, and stop at named tables and non-null metadata between them.
+    if read_pointer(pos, width) != 0:
+        return False
+    for i in range(1, 17):
+        ea = pos + i * width
+        if _symbol(ida_name.get_ea_name(ea)):
+            return False
+        if _code_target(ea, width) is not None:
+            return True
+        if read_pointer(ea, width) != 0:
+            return False
+    return False
+
+
+def _identify(parser, ea, candidates):
+    code = _code_target(ea, parser.width)
+    if ea % parser.width or (
+        code is None
+        and not (
+            read_pointer(ea - parser.width, parser.width)
+            and _internal_null(ea, parser.width)
+        )
+    ):
+        return None, "No aligned table entry pointing to code or an external symbol"
+    reasons = []
+    for abi, decoder in (("msvc", parser.msvc), ("itanium", parser.itanium)):
+        try:
+            info, bases = decoder.table(ea)
+            return (dict(evidence=abi + "_rtti", **info), bases), None
+        except InvalidLayout as exc:
+            reasons.append(str(exc))
+    reason = " / ".join(reasons)
+    if code is None:
+        return None, reason
+    if read_pointer(ea - parser.width, parser.width) == 0:
+        for i in range(2, 258):
+            prefix = ea - i * parser.width
+            word = read_pointer(prefix, parser.width)
+            if word is None:
+                break
+            name = ida_name.get_ea_name(prefix)
+            if _symbol(name) in (
+                ("itanium", "vtable_group"),
+                ("itanium", "construction_vtable"),
+            ):
+                return (dict(evidence="itanium_symbol", symbol=name), []), reason
+            if _code_target(prefix, parser.width) is not None or _symbol(name):
+                break
+    if _table_symbol(ea):
+        return (
+            dict(evidence="msvc_symbol", symbol=ida_name.get_ea_name(ea)),
+            [],
+        ), reason
+    if (
+        candidates
+        and _function(ea, parser.width)
+        and _function(ea + parser.width, parser.width)
+        and next(_code_refs(ea), None) is not None
+    ):
+        return (dict(evidence="function_table_candidate"), []), reason
+    return None, reason
+
+
+def _slot_row(index, pos, target):
+    func = ida_funcs.get_func(target)
+    entry = func is not None and func.start_ea == target
+    row = dict(
+        index=index,
+        ea=hex(pos),
+        target=hex(target),
+        name=ida_name.get_ea_name(target),
+        function_start=entry,
+    )
+    ident = _symbol(row["name"])
+    if ident:
+        row["role"] = ident[1]
+    # Itanium thunk manglings encode a nonvirtual this delta and sometimes a vcall offset.
+    thunk = re.fullmatch(r"_+ZT(h|v)(n?\d+)_(?:(n?\d+)_)?(.+)", row["name"])
+    if thunk:
+
+        def displacement(text):
+            return -int(text[1:]) if text.startswith("n") else int(text)
+
+        row.update(thunk=True, this_adjustment=displacement(thunk[2]))
+        if thunk[3]:
+            row["vcall_offset"] = displacement(thunk[3])
+        impl = ida_name.get_name_ea(ida_idaapi.BADADDR, "_Z" + thunk[4])
+        if impl != ida_idaapi.BADADDR:
+            row["thunk_target"] = hex(impl)
+    if entry and func.flags & ida_funcs.FUNC_THUNK:
+        row["thunk"] = True
+        dest = ida_funcs.calc_thunk_func_target(func)
+        if isinstance(dest, tuple):
+            dest = dest[0]
+        if dest != ida_idaapi.BADADDR and dest is not None:
+            row["thunk_target"] = hex(dest)
+    return row
+
+
+def _details(ea, parser, info, bases, offset, limit, obj):
+    end = offset + limit
+    rows = []
+    more_slots = False
+    seg_end = ida_segment.getseg(ea).end_ea
+    for i in range(end + 1):
+        pos = ea + i * parser.width
+        if pos + parser.width > seg_end or (i and _table_symbol(pos)):
+            break
+        target = _code_target(pos, parser.width)
+        if target is None and (
+            info["evidence"] not in ("itanium_rtti", "msvc_rtti")
+            or not _internal_null(pos, parser.width)
+        ):
+            break
+        if i == end:
+            more_slots = True
+        elif i >= offset:
+            rows.append(
+                _slot_row(i, pos, target)
+                if target is not None
+                else dict(
+                    index=i,
+                    ea=hex(pos),
+                    target=None,
+                    role="null_slot",
+                    function_start=False,
+                )
+            )
+    base_page = [dict(b) for b in bases[offset:end]]
+    if obj is not None:
+        if not bases or read_pointer(obj + info["vfptr_offset"], parser.width) != ea:
+            raise ValueError(
+                "object_addr must point to a complete IDB object with this vfptr"
+            )
+        resolved = []
+        for b in bases[:end]:
+            if info["evidence"] == "itanium_rtti":
+                parent = resolved[b["parent"]] if b["parent"] is not None else 0
+                disp = b["offset"]
+                if b["virtual"]:
+                    vptr = read_pointer(obj + parent, parser.width)
+                    value = read_pointer(vptr + disp, parser.width) if vptr else None
+                    if value is None:
+                        raise ValueError(
+                            "Unavailable Itanium virtual-base displacement"
+                        )
+                    disp = signed_word(value, parser.width)
+                resolved.append(parent + disp)
+                if b["index"] >= offset:
+                    base_page[b["index"] - offset]["object_offset"] = parent + disp
+                continue
+            if b["index"] < offset:
+                continue
+            b = base_page[b["index"] - offset]
+            disp = b["mdisp"]
+            if b["pdisp"] >= 0:
+                table = read_pointer(obj + b["pdisp"], parser.width)
+                if not table:
+                    raise ValueError("Unavailable vbptr in the supplied object")
+                (delta,) = read_record(table + b["vdisp"], "i", 4)
+                b.update(
+                    vbtable=hex(table),
+                    vbtable_entry=hex(table + b["vdisp"]),
+                    vbtable_value=delta,
+                )
+                disp += b["pdisp"] + delta
+            b["object_offset"] = disp
+    refs = list(islice(_code_refs(ea), offset, end + 1))
+    references = []
+    for ref in refs[:limit]:
+        func = ida_funcs.get_func(ref)
+        references.append(
+            dict(ea=hex(ref), function=hex(func.start_ea) if func else None)
+        )
+    return dict(
+        address=hex(ea),
+        **info,
+        slots=rows,
+        bases=base_page,
+        base_count=len(bases),
+        code_references=references,
+        next_offset=end
+        if more_slots or len(bases) > end or len(refs) > limit
+        else None,
+    )
+
+
+_MS_SYMBOLS = (
+    ("??_R0", "type_descriptor"),
+    ("??_R1", "base_descriptor"),
+    ("??_R2", "base_array"),
+    ("??_R3", "class_hierarchy"),
+    ("??_R4", "complete_object_locator"),
+    ("??_7", "vftable"),
+    ("??_8", "vbtable"),
+    ("??_9", "virtual_call_thunk"),
+    ("??_G", "scalar_deleting_destructor"),
+    ("??_E", "vector_deleting_destructor"),
+    ("??__E", "dynamic_initializer"),
+    ("??__F", "atexit_destructor"),
+    ("??0", "constructor"),
+    ("??1", "destructor"),
+    ("??2", "operator_new"),
+    ("??3", "operator_delete"),
+    ("??_U", "operator_new_array"),
+    ("??_V", "operator_delete_array"),
+)
+_IT_SYMBOLS = (
+    ("ZTV", "vtable_group"),
+    ("ZTC", "construction_vtable"),
+    ("ZTT", "vtt"),
+    ("ZTI", "type_info"),
+    ("ZTS", "type_name"),
+    ("ZTh", "nonvirtual_thunk"),
+    ("ZTv", "virtual_thunk"),
+    ("ZTc", "covariant_return_thunk"),
+    ("ZGV", "guard_variable"),
+    ("Znwm", "operator_new"),
+    ("Znwj", "operator_new"),
+    ("Znam", "operator_new_array"),
+    ("Znaj", "operator_new_array"),
+    ("ZdlPv", "operator_delete"),
+    ("ZdaPv", "operator_delete_array"),
+)
+_RUNTIME = {
+    "purecall": "pure_virtual",
+    "cxa_pure_virtual": "pure_virtual",
+    "cxa_deleted_virtual": "deleted_virtual",
+    "RTDynamicCast": "dynamic_cast",
+    "dynamic_cast": "dynamic_cast",
+    "RTtypeid": "typeid",
+    "cxa_guard_acquire": "guard_acquire",
+    "cxa_guard_release": "guard_release",
+    "cxa_guard_abort": "guard_abort",
+    "cxa_atexit": "atexit_registration",
+    "cxa_throw": "throw",
+    "CxxThrowException": "throw",
+}
+
+
+def _symbol(name):
+    name = name.removeprefix(".").removeprefix("j_")
+    raw = (
+        name.removeprefix("__imp_").split("@@", 1)[0]
+        if not name.startswith("?")
+        else name
+    )
+    # MSVC embeds @@ in the mangled identifier. Import aliases retain the decorated name.
+    if name.startswith("__imp_?"):
+        raw = name[6:]
+    for prefix, kind in _MS_SYMBOLS:
+        if raw.startswith(prefix):
+            return "msvc", kind
+    encoded = raw.lstrip("_")
+    for prefix, kind in _IT_SYMBOLS:
+        if encoded.startswith(prefix):
+            return "itanium", kind
+    if encoded.startswith("ZN"):
+        match = re.search(r"([CD])[0123]E", encoded)
+        if match:
+            return "itanium", "constructor" if match[1] == "C" else "destructor"
+    if encoded.startswith("GLOBAL__sub_I_"):
+        return "itanium", "dynamic_initializer"
+    runtime = _RUNTIME.get(encoded.split("@")[0])
+    if runtime:
+        return "runtime", runtime
+    return None
+
+
+def _symbol_row(ea, name, ident):
+    return dict(
+        address=hex(ea),
+        evidence="symbol",
+        abi=ident[0],
+        kind=ident[1],
+        symbol=name,
+        demangled=ida_name.demangle_name(name, ida_name.MNG_SHORT_FORM) or name,
+    )
+
+
+def _symbol_page(start, count, limit):
+    # IDA's name-list index is sorted by address. Resume without walking all earlier names.
+    lo, hi = 0, ida_name.get_nlist_size()
+    total = hi
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if ida_name.get_nlist_ea(mid) < start:
+            lo = mid + 1
+        else:
+            hi = mid
+    found = []
+    i = lo
+    while i < total and i - lo < count and len(found) < limit:
+        name = ida_name.get_nlist_name(i)
+        ident = _symbol(name)
+        if ident:
+            found.append(_symbol_row(ida_name.get_nlist_ea(i), name, ident))
+        i += 1
+    return dict(
+        symbols=found,
+        scanned=i - lo,
+        next_start="symbols:" + hex(ida_name.get_nlist_ea(i)) if i < total else None,
+    )
+
+
+def _symbol_detail(ea, parser, ident, offset, limit):
+    name = ida_name.get_ea_name(ea)
+    info = _symbol_row(ea, name, ident)
+    kind = ident[1]
+    w = parser.width
+    if kind == "type_info":
+        bases = parser.itanium.hierarchy(ea)
+        info.update(
+            class_name=bases[0]["name"],
+            bases=bases[offset : offset + limit],
+            base_count=len(bases),
+            next_offset=offset + limit if len(bases) > offset + limit else None,
+        )
+    elif kind == "type_descriptor":
+        info["class_name"], info["raw_name"] = parser.msvc.type_name(ea)
+    elif kind == "base_descriptor":
+        td, n, md, pd, vd, attrs = read_record(ea, "2I3iI", 24)
+        td = parser.msvc.ref(td)
+        info.update(
+            class_name=parser.msvc.type_name(td)[0],
+            type_descriptor=hex(td),
+            descendants=n,
+            mdisp=md,
+            pdisp=pd,
+            vdisp=vd,
+            attributes=attrs,
+        )
+    elif kind == "complete_object_locator":
+        details, bases = parser.msvc.locator(ea)
+        info.update(
+            **details,
+            bases=bases[offset : offset + limit],
+            base_count=len(bases),
+            next_offset=offset + limit if len(bases) > offset + limit else None,
+        )
+    elif kind == "base_array":
+        first = parser.msvc.ref(read_record(ea, "I", 4)[0])
+        root, n = read_record(first, "2I", 8)
+        bases = parser.msvc.base_array(ea, parser.msvc.ref(root), n + 1)
+        info.update(
+            bases=bases[offset : offset + limit],
+            base_count=len(bases),
+            next_offset=offset + limit if len(bases) > offset + limit else None,
+        )
+    elif kind == "class_hierarchy":
+        array = parser.msvc.ref(read_record(ea + 12, "I", 4)[0])
+        bcd = parser.msvc.ref(read_record(array, "I", 4)[0])
+        td = parser.msvc.ref(read_record(bcd, "I", 4)[0])
+        details, bases = parser.msvc.hierarchy(ea, td)
+        info.update(
+            **details,
+            bases=bases[offset : offset + limit],
+            base_count=len(bases),
+            next_offset=offset + limit if len(bases) > offset + limit else None,
+        )
+    elif kind in ("vtable_group", "construction_vtable"):
+        for i in range(2, 258):
+            point = ea + w * i
+            if _code_target(point, w) is not None:
+                info["address_point"] = hex(point)
+                break
+            if not read_bytes(point, w) or _symbol(ida_name.get_ea_name(point)):
+                break
+    elif kind == "type_name":
+        info["raw_name"] = read_cstring(ea)
+    elif kind == "vtt":
+        entries = []
+        for i in range(offset + limit + 1):
+            pos = ea + i * w
+            if i and _symbol(ida_name.get_ea_name(pos)):
+                break
+            target = read_pointer(pos, w)
+            if not target:
+                break
+            try:
+                meta, _ = parser.itanium.table(target)
+            except InvalidLayout:
+                break
+            if i >= offset:
+                entries.append(
+                    dict(
+                        index=i,
+                        address_point=hex(target),
+                        class_name=meta["class_name"],
+                    )
+                )
+        info.update(
+            entries=entries[:limit],
+            next_offset=offset + limit if len(entries) > limit else None,
+        )
+    elif kind == "vbtable":
+        (first,) = read_record(ea, "i", 4)
+        info["offset_to_owner"] = first
+        # The symbol itself encodes no array length. Only read an IDB-defined array here.
+        length = max(1, ida_bytes.get_item_size(ea) // 4)
+        info.update(
+            entries=[
+                dict(index=i, displacement=read_record(ea + 4 * i, "i", 4)[0])
+                for i in range(offset, min(length, offset + limit))
+            ],
+            defined_entries=length,
+            next_offset=offset + limit if length > offset + limit else None,
+        )
+    return info
+
+
+def _function_evidence(ea, parser, offset, limit):
+    import ida_hexrays as hx
+    from .api_decomp_scan import _address, _bare, _children, _number, _scale, _text
+
+    func = ida_funcs.get_func(ea)
+    if not func:
+        return dict(
+            recognized=False, address=hex(ea), reason="No function at this address"
+        )
+    try:
+        cf = hx.decompile(
+            func.start_ea, None, hx.DECOMP_NO_CACHE | hx.DECOMP_GXREFS_NOUPD
+        )
+    except hx.DecompilationFailure as exc:
+        return dict(recognized=False, address=hex(func.start_ea), reason=str(exc))
+    if not cf:
+        return dict(recognized=False, address=hex(ea), reason="Decompilation failed")
+    cf.get_pseudocode()
+    locals_ = cf.get_lvars()
+    exprs = [item.cexpr for item in cf.treeitems if item.is_expr()]
+    parents = {child.index: e for e in exprs for child in _children(e)}
+    observations = []
+    roots = set()
+    for idx, var in enumerate(locals_):
+        if var.is_arg_var and var.name == "this":
+            roots.add(("local", idx))
+
+    def event(expr, kind, **data):
+        anchor = expr
+        while anchor.ea == ida_idaapi.BADADDR and anchor.index in parents:
+            anchor = parents[anchor.index]
+        observations.append(
+            dict(
+                kind=kind,
+                ea=hex(func.start_ea if anchor.ea == ida_idaapi.BADADDR else anchor.ea),
+                expression=_text(expr, cf),
+                **data,
+            )
+        )
+
+    def storage(expr):
+        if expr.op in (hx.cot_memptr, hx.cot_memref):
+            base = _address(expr.x)
+            return (
+                (base[0], base[1] + expr.m)
+                if base and not expr.x.type.is_union()
+                else None
+            )
+        return _address(expr.x) if expr.op == hx.cot_ptr else _address(expr)
+
+    def receiver(root):
+        return locals_[root[1]].name if root[0] == "local" else hex(root[1])
+
+    def direct_call(expr):
+        if expr.op != hx.cot_call:
+            return None
+        callee = _bare(expr.x)
+        if callee.op != hx.cot_obj:
+            return None
+        name = ida_name.get_ea_name(callee.obj_ea)
+        ident = _symbol(name)
+        return (callee.obj_ea, name, ident[1] if ident else None)
+
+    def slot_offset(target):
+        if target.op in (hx.cot_memref, hx.cot_memptr):
+            return target.m
+        loc = _bare(target.x)
+        if target.op == hx.cot_idx:
+            index = _number(target.y)
+            return index * _scale(target.x.type) if index is not None else None
+        if loc.op in (hx.cot_ptr, hx.cot_memref, hx.cot_memptr):
+            return 0
+        if loc.op in (hx.cot_add, hx.cot_sub) and _bare(loc.x).op in (
+            hx.cot_ptr,
+            hx.cot_memref,
+            hx.cot_memptr,
+        ):
+            delta = _number(loc.y)
+            if delta is not None:
+                return delta * _scale(loc.x.type) * (-1 if loc.op == hx.cot_sub else 1)
+        return None
+
+    matched = {}
+    assigned = {}
+    for e in exprs:
+        if e.op != hx.cot_asg:
+            continue
+        left, right = _bare(e.x), _bare(e.y)
+        if left.op == hx.cot_var:
+            allocation = direct_call(right)
+            if left.v.idx in assigned:
+                assigned[left.v.idx] = None
+            else:
+                assigned[left.v.idx] = (
+                    allocation
+                    if allocation
+                    and allocation[2] in ("operator_new", "operator_new_array")
+                    else None
+                )
+        dest = storage(left)
+        source = _address(right)
+        if (
+            not dest
+            or not source
+            or source[0][0] != "global"
+            or left.op not in (hx.cot_ptr, hx.cot_memptr, hx.cot_memref)
+        ):
+            continue
+        ap = source[0][1] + source[1]
+        if ap not in matched:
+            identified, _ = _identify(parser, ap, True)
+            named = _symbol(ida_name.get_ea_name(ap))
+            if identified:
+                meta, _ = identified
+                matched[ap] = dict(
+                    kind="table_store",
+                    evidence=meta["evidence"],
+                    class_name=meta.get("class_name"),
+                )
+            elif named == ("msvc", "vbtable"):
+                matched[ap] = dict(kind="vbtable_store", evidence="symbol")
+            else:
+                matched[ap] = None
+        if matched[ap]:
+            root, disp = dest
+            roots.add(root)
+            event(e, **matched[ap], table=hex(ap), receiver=receiver(root), offset=disp)
+    for e in exprs:
+        if e.op in (hx.cot_ptr, hx.cot_memptr, hx.cot_memref, hx.cot_idx):
+            loc = storage(e)
+            if loc and loc[0] in roots:
+                event(
+                    e,
+                    "receiver_access",
+                    receiver=receiver(loc[0]),
+                    offset=loc[1],
+                    width=e.type.get_size(),
+                )
+        if e.op != hx.cot_call:
+            continue
+        target = _bare(e.x)
+        if target.op == hx.cot_obj:
+            dest, name, role = direct_call(e)
+            args = {}
+            if len(e.a):
+                first = _bare(e.a[0])
+                arg = _address(first)
+                if arg:
+                    root, disp = arg
+                    args = dict(argument_base=receiver(root), argument_offset=disp)
+                    if root[0] == "global" and first.op == hx.cot_ref:
+                        args["storage"] = "static"
+                    elif root[0] == "local":
+                        var = locals_[root[1]]
+                        if first.op == hx.cot_ref and var.is_stk_var():
+                            args["storage"] = "stack"
+                        elif assigned.get(root[1]):
+                            args["storage"] = "new_result"
+                    if not role and root in roots:
+                        role = "receiver_call"
+                    if not role and args.get("storage") == "new_result":
+                        role = "call_on_new_result"
+            if role:
+                event(e, role, target=hex(dest), symbol=name, **args)
+        elif target.op in (hx.cot_memptr, hx.cot_ptr, hx.cot_idx, hx.cot_memref):
+            disp = slot_offset(target)
+            args = {}
+            if disp is not None and disp >= 0 and disp % parser.width == 0:
+                args = dict(slot_index=disp // parser.width, slot_offset=disp)
+            event(
+                e, "indirect_member_call", target_expression=_text(target, cf), **args
+            )
+    ident = _symbol(ida_funcs.get_func_name(func.start_ea))
+    return dict(
+        address=hex(func.start_ea),
+        recognized=True,
+        role=ident[1] if ident else None,
+        observations=observations[offset : offset + limit],
+        total=len(observations),
+        next_offset=offset + limit if len(observations) > offset + limit else None,
+    )
+
+
+@tool
+@idasync
+def cpp_evidence(
+    addr: Annotated[
+        str, "Vftable address point (first method pointer). Omit to discover tables"
+    ] = "",
+    start: Annotated[str, "Inclusive discovery cursor from next_start"] = "",
+    count: Annotated[
+        int, "Maximum aligned data words to inspect per discovery page (1..16384)"
+    ] = 4096,
+    limit: Annotated[int, "Maximum tables or entries per result list (1..100)"] = 20,
+    offset: Annotated[
+        int, "First slot, base and code reference for an exact table"
+    ] = 0,
+    include_candidates: Annotated[
+        bool,
+        "Include code-referenced function arrays with at least two slots when RTTI and vftable symbols are missing",
+    ] = False,
+    scope: Annotated[
+        str,
+        "auto (tables then named artifacts), tables, symbols, or function (requires addr)",
+    ] = "auto",
+    object_addr: Annotated[
+        str,
+        "Optional complete object in the IDB for resolving virtual-base displacements",
+    ] = "",
+) -> dict:
+    """Find C++ vtables, RTTI, base displacements and thunk targets in MSVC and Itanium ABI x86/x64 binaries. Call analysis_wait first. Follow next_start even on empty discovery pages. For a table address, follow next_offset and inspect evidence before assigning class or lifetime roles."""
+    if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
+        raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
+    if (
+        ida_ida.inf_is_be()
+        or (
+            ida_ida.inf_get_procname() != "metapc"
+            and not (
+                ida_ida.inf_get_procname().lower() == "arm" and ida_ida.inf_is_64bit()
+            )
+        )
+        or not (ida_ida.inf_is_32bit_exactly() or ida_ida.inf_is_64bit())
+    ):
+        return {
+            "error": "Supported databases are little-endian x86, x86-64 and AArch64"
+        }
+    width = 8 if ida_ida.inf_is_64bit() else 4
+    parser = TableParser(width)
+    if scope not in ("auto", "tables", "symbols", "function"):
+        raise ValueError("Unknown scope")
+    if addr:
+        if start:
+            raise ValueError("start only applies to discovery")
+        ea = parse_address(addr)
+        if scope == "function":
+            return _function_evidence(ea, parser, offset, limit)
+        identified, reason = (
+            _identify(parser, ea, include_candidates)
+            if scope != "symbols"
+            else (None, "No recognized C++ symbol")
+        )
+        if not identified and scope != "tables":
+            ident = _symbol(ida_name.get_ea_name(ea))
+            if ident:
+                try:
+                    return dict(
+                        recognized=True,
+                        **_symbol_detail(ea, parser, ident, offset, limit),
+                    )
+                except InvalidLayout as exc:
+                    return dict(recognized=False, address=hex(ea), reason=str(exc))
+        if not identified:
+            return dict(address=hex(ea), recognized=False, reason=reason)
+        info, bases = identified
+        return dict(
+            recognized=True,
+            **_details(
+                ea,
+                parser,
+                info,
+                bases,
+                offset,
+                limit,
+                parse_address(object_addr) if object_addr else None,
+            ),
+        )
+    if offset or object_addr:
+        raise ValueError("offset and object_addr require addr")
+    if scope == "function":
+        raise ValueError("Function inspection requires addr")
+    if start.startswith("symbols:"):
+        if scope == "tables":
+            raise ValueError("Symbol cursor used for a table scan")
+        scope, start = "symbols", start[8:]
+    cursor = parse_address(start) if start else 0
+    if scope == "symbols":
+        return _symbol_page(cursor, count, limit)
+    tables = []
+    scanned = 0
+    for seg_ea in idautils.Segments():
+        seg = ida_segment.getseg(seg_ea)
+        if seg.end_ea <= cursor or seg.type != ida_segment.SEG_DATA:
+            continue
+        first = (max(cursor, seg.start_ea) + width - 1) // width * width
+        for ea in range(first, seg.end_ea - width + 1, width):
+            if scanned == count or len(tables) == limit:
+                return dict(tables=tables, scanned=scanned, next_start=hex(ea))
+            scanned += 1
+            identified, _ = _identify(parser, ea, include_candidates)
+            if identified:
+                info, bases = identified
+                row = dict(address=hex(ea), evidence=info["evidence"])
+                for key in ("class_name", "vfptr_offset", "symbol"):
+                    if key in info:
+                        row[key] = info[key]
+                if bases:
+                    row["base_count"] = len(bases)
+                tables.append(row)
+    return dict(
+        tables=tables,
+        scanned=scanned,
+        next_start="symbols:0x0" if scope == "auto" else None,
+    )
