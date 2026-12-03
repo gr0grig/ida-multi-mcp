@@ -74,21 +74,29 @@ class FileLock:
             else:
                 self._acquire_unix()
         except BaseException:
-            # Release the in-process lock if the OS lock could not be taken.
-            self._thread_lock.release()
-            self._thread_locked = False
+            try:
+                self._close_fd()
+            finally:
+                self._thread_lock.release()
+                self._thread_locked = False
             raise
+
+    def _close_fd(self) -> None:
+        if self._fd is not None:
+            fd, self._fd = self._fd, None
+            os.close(fd)
 
     def release(self) -> None:
         """Release the lock (cross-process first, then in-process)."""
         try:
             if self._fd is not None:
-                if sys.platform == "win32":
-                    self._release_windows()
-                else:
-                    self._release_unix()
-                os.close(self._fd)
-                self._fd = None
+                try:
+                    if sys.platform == "win32":
+                        self._release_windows()
+                    else:
+                        self._release_unix()
+                finally:
+                    self._close_fd()
         finally:
             if self._thread_locked:
                 self._thread_lock.release()
@@ -103,8 +111,6 @@ class FileLock:
                 return
             except (OSError, BlockingIOError):
                 if time.monotonic() >= deadline:
-                    os.close(self._fd)
-                    self._fd = None
                     raise FileLockTimeout(
                         f"Could not acquire lock on {self.lock_path} "
                         f"within {self.timeout}s"
@@ -124,8 +130,6 @@ class FileLock:
                 return
             except (OSError, IOError):
                 if time.monotonic() >= deadline:
-                    os.close(self._fd)
-                    self._fd = None
                     raise FileLockTimeout(
                         f"Could not acquire lock on {self.lock_path} "
                         f"within {self.timeout}s"

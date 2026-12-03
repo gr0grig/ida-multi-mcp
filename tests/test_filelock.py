@@ -92,3 +92,20 @@ class TestFileLock:
 
         assert not errors
         assert max_active == 1  # never two holders at once
+
+
+def test_interrupted_os_acquire_closes_descriptor(tmp_path, monkeypatch):
+    import os
+    from ida_multi_mcp.filelock import FileLock
+
+    lock = FileLock(str(tmp_path / "audit.lock"))
+    opened = []
+    def interrupt():
+        opened.append(lock._fd)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(lock, "_acquire_windows" if os.name == "nt" else "_acquire_unix", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        lock.acquire()
+    with pytest.raises(OSError):
+        os.fstat(opened[0])
+    assert lock._fd is None
