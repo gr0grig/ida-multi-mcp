@@ -271,6 +271,71 @@ def _target_type(t):
     return t.get_ptrarr_object() if t.is_ptr_or_array() else t
 
 
+def _accessed_bitfield(e):
+    """Match the exact declared bit range of a masked access to a typed record."""
+    bits = e.type.get_size() * 8
+    if not 0 < bits <= 64:
+        return None
+    if e.op in (hx.cot_band, hx.cot_asgxor):
+        masked = e.y if e.op == hx.cot_asgxor else e
+        if masked.op != hx.cot_band:
+            return None
+        load, mask = masked.x, _number(masked.y)
+        if mask is None:
+            load, mask = masked.y, _number(masked.x)
+        if mask is None:
+            return None
+        mask &= (1 << bits) - 1
+        first = 0
+        if e.op == hx.cot_asgxor and mask:
+            # Only bits set in this mask can change in word ^= (replacement & mask).
+            first = (mask & -mask).bit_length() - 1
+            mask >>= first
+            load = e.x
+        elif load.op == hx.cot_ushr:
+            first, load = _number(load.y), load.x
+        if not mask or mask & (mask + 1):
+            return None
+        width = mask.bit_length()
+    else:
+        # A same-width signed cast followed by an arithmetic shift sign-extends the slice.
+        left = e.x
+        if left.op == hx.cot_cast and left.type.is_integral():
+            left = left.x
+        if left.op != hx.cot_shl or left.type.get_size() * 8 != bits:
+            return None
+        right_shift, left_shift = _number(e.y), _number(left.y)
+        if (
+            right_shift is None
+            or left_shift is None
+            or not 0 <= left_shift <= right_shift < bits
+        ):
+            return None
+        first, width, load = right_shift - left_shift, bits - right_shift, left.x
+    if first is None or first < 0 or first + width > bits:
+        return None
+    if load.op != hx.cot_ptr or load.type.get_size() * 8 != bits:
+        return None
+    pointer = load.x
+    while (
+        pointer.op == hx.cot_cast and pointer.x.type.is_ptr() and pointer.type.is_ptr()
+    ):
+        pointer = pointer.x
+    owner = _target_type(pointer.type)
+    if not owner.is_struct():
+        return None
+    offset = bits - first - width if ida_ida.inf_is_be() else first
+    _, field = owner.get_udm_by_offset(offset)
+    if (
+        field
+        and field.type.is_bitfield()
+        and field.offset == offset
+        and field.size == width
+    ):
+        return owner, field
+    return None
+
+
 def _scaled_base(e):
     """Find a scalar base plus a scaled variable index, allowing nested constant offsets."""
     e = _bare(e)
@@ -669,6 +734,19 @@ class Inspection:
 
     def expression(self, e):
         op = e.op
+        if (
+            op in (hx.cot_band, hx.cot_sshr, hx.cot_asgxor)
+            and "field_type" in self.selected
+        ):
+            matched = _accessed_bitfield(e)
+            if matched:
+                owner, field = matched
+                if PLACEHOLDER.fullmatch(field.name):
+                    self.add(
+                        "field_type",
+                        self.anchor(e),
+                        f"Masked access to placeholder bitfield {owner}.{field.name} at bit {field.offset}, width {field.size}",
+                    )
         if self.conditions and (
             hx.is_assignment(op)
             or op
@@ -1089,7 +1167,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. type_conflict includes casts between sibling record pointers. field_type checks the selected union member. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0

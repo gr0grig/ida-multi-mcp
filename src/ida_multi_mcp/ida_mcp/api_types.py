@@ -71,6 +71,23 @@ def declare_type(
 # ============================================================================
 
 
+def _read_bitfield(addr, bit_offset, width, unsigned):
+    """Read only the bytes spanned by a bitfield. A zero-width member aligns the next field."""
+    if not width:
+        return None
+    first_bit = bit_offset % 8
+    byte_count = (first_bit + width + 7) // 8
+    big_endian = ida_ida.inf_is_be()
+    data = read_bytes_bss_safe(addr, byte_count)
+    word = int.from_bytes(data, "big" if big_endian else "little")
+    shift = byte_count * 8 - first_bit - width if big_endian else first_bit
+    value = (word >> shift) & ((1 << width) - 1)
+    signed = value
+    if not unsigned and value & (1 << (width - 1)):
+        signed -= 1 << width
+    return f"0x{value:0{(width + 3) // 4}X} ({signed})"
+
+
 @tool
 @idasync
 def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
@@ -81,7 +98,8 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
     Auto-detection only works if IDA already has type information applied
     at that address
 
-    Returns struct layout with actual memory values for each field.
+    Bitfields include bit_offset and bit_size. Their values use the declared
+    width and signedness. A zero-width alignment field has a null value.
     """
 
     queries = normalize_dict_list(queries)
@@ -160,15 +178,22 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
 
             members = []
             for member in udt_data:
-                offset = member.begin() // 8
+                bit_offset = member.begin()
+                offset = bit_offset // 8
                 member_type = member.type._print()
                 member_name = member.name
                 member_size = member.type.get_size()
 
                 # Read memory value at member address
                 member_addr = addr + offset
+                is_bitfield = member.type.is_bitfield()
                 try:
-                    if member.type.is_ptr():
+                    if is_bitfield:
+                        details = ida_typeinf.bitfield_type_data_t()
+                        if not member.type.get_bitfield_details(details):
+                            raise ValueError("Missing bitfield type information")
+                        value_str = _read_bitfield(member_addr, bit_offset, member.size, details.is_unsigned)
+                    elif member.type.is_ptr():
                         is_64bit = compat.inf_is_64bit()
                         ptr_size = 8 if is_64bit else 4
                         value = read_int_bss_safe(member_addr, ptr_size)
@@ -201,6 +226,8 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
                     "value": value_str,
                 }
 
+                if is_bitfield:
+                    member_info.update(bit_offset=bit_offset, bit_size=member.size)
                 members.append(member_info)
 
             results.append(

@@ -103,6 +103,8 @@ On MSVC x64, a virtual method call and an ordinary callback with no arguments ca
 
 The [C++ fixture](../tests/fixtures/decomp_inheritance.cpp) exercises both x86 and x64 with MSVC `/O1` and `/O2`. Run `python -m pytest tests/test_decomp_scan_gui.py -k inheritance` with the GUI test environment described below to repeat the scan, type repairs and saved-IDB checks.
 
+Run `-k packed_records` for the [packed-record fixture](../tests/fixtures/decomp_packed_bits.cpp). It checks a 15-byte packet, an array of nested unions, and adjacent signed and unsigned bitfields before and after reopening the IDB. Hex-Rays can render a bitfield read as shifts and a mask. `field_type` recognizes a contiguous low mask with an optional logical right shift, a sign-extending shift pair, and a masked XOR assignment when the affected range exactly matches a placeholder bitfield of the pointed-to record. A partial overlap alone is insufficient evidence.
+
 Run the same command with `-k advanced_cpp` for the [advanced C++ fixture](../tests/fixtures/decomp_advanced_cpp.cpp). Each build executes a native self-check before IDA opens the DLL. The GUI checks virtual-base displacement on both paths of a diamond, the strides of two template instantiations, an adjusted member-function pointer, union choices and destructor effects on normal returns. For a virtual base, the recovered pseudocode can retain a load through the displacement table. The original C++ class declaration and template spelling require source-level evidence.
 
 Omit `addrs` to page through the IDB function list. `offset` and `count` select the function page. `finding_offset` and `limit` page through its findings. Follow `next_finding_offset` on the same function page before advancing to `next_offset` with `finding_offset=0`. Counts cover the selected function page. Check `errors` for addresses the scanner could not inspect. Finish paging before editing the IDB because a new call reads current state.
@@ -128,6 +130,8 @@ Each context holds one baseline. A successful capture replaces it. Failed captur
 ## Structure fields
 
 Read `ida://struct/{name}` for exact `bit_offset` and `bit_size` alongside byte offset and size. For `set_type`, send an edit such as `{"kind":"field","struct":"Channel","field":"state","expected_type":"void *","ty":"State *","preview":true}`. Changes list the old and new bit offset, bit width and type. Omit preview to apply. Layout changes require `allow_resize=true`; IDA can reject overlaps. The plugin checks the current member type before applying and rereads the complete layout afterward.
+
+`read_struct` reports a bitfield's position in bits from the start of the record and its width in `bit_offset` and `bit_size`. The byte `size` still describes the declared storage type. The value contains the extracted hexadecimal bits and the signed or unsigned decimal interpretation, such as `0x2F (-17)` for a signed six-bit field. Zero-width alignment entries have a null value. IDB reads use IDA's byte validity mask to zero-fill gaps and preserve initialized `0xFF` bytes.
 
 ## Selecting a union member
 

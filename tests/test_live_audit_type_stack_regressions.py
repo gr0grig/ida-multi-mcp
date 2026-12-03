@@ -22,7 +22,7 @@ def load_operation(filename, name, **bindings):
 def member_type(size, **flags):
     return SimpleNamespace(get_size=lambda: size, _print=lambda: 'test_type',
         **{name: (lambda flag=flags.get(name, False): flag)
-           for name in ('is_ptr', 'is_floating', 'is_integral', 'is_enum', 'is_signed')})
+           for name in ('is_ptr', 'is_floating', 'is_integral', 'is_enum', 'is_signed', 'is_bitfield')})
 
 
 @pytest.mark.parametrize('bits,expected', [(32, '0x12345678'), (64, '0x0000000012345678')])
@@ -55,6 +55,20 @@ def test_struct_signed_float_array_and_pointer_values(bits, expected):
     assert fields == {'signed': '0xFFFFFFFE (-2)', 'unsigned': '0xFFFFFFFE (4294967294)',
                       'float32': '1.5', 'float64': '-2.5', 'array': '[41 42 43 44]',
                       'pointer': expected}
+
+
+@pytest.mark.parametrize("big_endian,data", [(False, b"\x7d\x6b"), (True, b"\xf7\xff")])
+def test_read_bitfield_spans_only_requested_bytes(big_endian, data):
+    reads = []
+    def memory(ea, size):
+        reads.append((ea, size))
+        return data
+    read = load_operation("api_types.py", "_read_bitfield", read_bytes_bss_safe=memory,
+                          ida_ida=SimpleNamespace(inf_is_be=lambda: big_endian))
+    assert read(0x1001, 3, 6, False) == "0x2F (-17)"
+    assert read(0x1001, 3, 6, True) == "0x2F (47)"
+    assert read(0x1004, 32, 0, True) is None
+    assert reads == [(0x1001, 2), (0x1001, 2)]
 
 
 def test_declaring_stack_variable_uses_reported_frame_offset():

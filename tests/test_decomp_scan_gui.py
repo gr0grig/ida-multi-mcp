@@ -526,6 +526,189 @@ def verify_advanced_cpp(c, architecture):
     assert not c.scan(addrs=list(c.exports.values()))["findings"]
 
 
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+@pytest.mark.parametrize("optimization", ["/O1", "/O2"])
+def test_packed_records_nested_unions_and_bitfields(
+    build, tmp_path, architecture, optimization
+):
+    src = build(
+        "decomp_packed_bits.cpp",
+        architecture,
+        optimization,
+        native_entry="check_fixture",
+    )
+    saved = tmp_path / "restored.i64"
+    flags = "struct Flags { unsigned kind:3; signed int delta:6; unsigned count:12; unsigned ready:1; unsigned spare:10; };"
+    signatures = {
+        "read_delta": "int __cdecl f(const Flags *flags)",
+        "read_count": "unsigned __cdecl f(const Flags *flags)",
+        "update_count": "void __cdecl f(Flags *flags, unsigned count)",
+        "read_subset": "unsigned __cdecl f(const Flags *flags)",
+        "opaque_count": "unsigned __cdecl f(const unsigned *word)",
+        "packet_code": "unsigned __cdecl f(const Packet *packet, unsigned index)",
+        "packet_tail": "int __cdecl f(const Packet *packet)",
+    }
+    with gui(src) as c:
+        c.declare(
+            flags.replace("delta:", "field_3:").replace("count:", "field_9:"),
+            "struct WideBits { unsigned __int64 low:9; signed __int64 balance:51; unsigned __int64 high:4; };",
+            "struct SplitBits { unsigned lead:3; unsigned :0; signed int active:1; unsigned repeats:9; };",
+            "union InnerWord { unsigned code; unsigned field_0; }; union OuterWord { InnerWord inner; unsigned raw; };",
+            "struct __attribute__((packed)) Packet { unsigned char version; Flags flags; OuterWord slots[2]; short tail; };",
+        )
+        c.types(**signatures)
+        c.edit(
+            "set_type",
+            edits=[
+                {"kind": "global", "addr": c.exports[name], "ty": typ}
+                for name, typ in (
+                    ("packet_data", "Packet"),
+                    ("wide_data", "WideBits"),
+                    ("split_data", "SplitBits"),
+                    ("zero_data", "Flags"),
+                )
+            ],
+        )
+        rows = c.scan(addrs=[c.exports[n] for n in signatures], kinds="field_type")[
+            "findings"
+        ]
+        expected = {
+            "read_delta": ("field_3", 3, 6),
+            "read_count": ("field_9", 9, 12),
+            "update_count": ("field_9", 9, 12),
+        }
+        assert {r["function"] for r in rows} == {c.exports[n] for n in expected}, rows
+        for name, (field, start, width) in expected.items():
+            assert any(
+                r["function"] == c.exports[name]
+                and f"Flags.{field} at bit {start}, width {width}" in r["evidence"]
+                for r in rows
+            ), rows
+
+        packet_code = c.exports["packet_code"]
+        heads = ast.literal_eval(
+            c.python(f"import idautils\nprint(list(idautils.FuncItems({packet_code})))")
+        )
+        addresses = [
+            hex(ea)
+            for ea in heads
+            if c.call("union_selection", addr=hex(ea))["expressions"]
+        ]
+        (union_ea,) = addresses
+        for union, choice, suffix in (
+            ("InnerWord", "field_0", ".inner.field_0"),
+            ("OuterWord", "raw", ".raw"),
+            ("OuterWord", "inner", ".inner.code"),
+            ("InnerWord", "field_0", ".inner.field_0"),
+        ):
+            expressions = c.call("union_selection", addr=union_ea)["expressions"]
+            (row,) = [row for row in expressions if row["union"] == union]
+            member = next(m for m in row["members"] if m["name"] == choice)
+            result = c.call(
+                "union_selection",
+                addr=union_ea,
+                expression_id=row["expression_id"],
+                member_index=member["index"],
+            )
+            assert "slots[index]" + suffix in result["line"], result
+            found = c.scan(addrs=packet_code, kinds="field_type")["findings"]
+            assert [r["evidence"] for r in found] == (
+                ["Access to placeholder member InnerWord.field_0"]
+                if choice == "field_0"
+                else []
+            )
+        c.declare(flags, "union InnerWord { unsigned code; unsigned mask; };")
+        # A real initialized 0xFF and an untouched BSS byte can have identical
+        # raw bytes in IDA. Leave the first and third bytes uninitialized.
+        sparse = int(c.exports["sparse_data"], 16)
+        c.edit(
+            "patch",
+            patches=[
+                {"addr": hex(sparse + 1), "data": "FF"},
+                {"addr": hex(sparse + 3), "data": "80"},
+            ],
+        )
+        verify_packed_records(c, signatures)
+        save_and_verify(c, saved)
+    with gui(saved) as c:
+        verify_packed_records(c, signatures)
+
+
+def verify_packed_records(c, signatures):
+    packet = int(c.exports["packet_data"], 16)
+    queries = [
+        {"addr": hex(packet)},
+        {"addr": hex(packet + 1), "struct": "Flags"},
+        {"addr": c.exports["wide_data"]},
+        {"addr": c.exports["split_data"]},
+        {"addr": c.exports["zero_data"]},
+        {"addr": hex(packet + 9), "struct": "InnerWord"},
+        {"addr": c.exports["sparse_data"], "struct": "OuterWord"},
+        {"addr": c.exports["sparse_data"], "struct": "Flags"},
+    ]
+    results = c.call("read_struct", queries=queries)
+    assert all(r.get("members") for r in results), results
+    header, flags, wide, split, zero, inner, sparse, sparse_flags = [
+        {m["name"]: m for m in r["members"]} for r in results
+    ]
+    assert {k: (int(m["offset"], 16), m["size"]) for k, m in header.items()} == {
+        "version": (0, 1),
+        "flags": (1, 4),
+        "slots": (5, 8),
+        "tail": (13, 2),
+    }
+    assert header["tail"]["value"] == "0xFB2E (-1234)"
+    assert header["slots"]["value"] == "[78 56 34 12 A0 EF CD AB]"
+    assert [inner[n]["value"] for n in ("code", "mask")] == [
+        "0xABCDEFA0 (2882400160)"
+    ] * 2
+    for members, expected in (
+        (
+            flags,
+            {
+                "kind": (0, 3, "0x5 (5)"),
+                "delta": (3, 6, "0x2F (-17)"),
+                "count": (9, 12, "0xA35 (2613)"),
+                "ready": (21, 1, "0x1 (1)"),
+                "spare": (22, 10, "0x155 (341)"),
+            },
+        ),
+        (
+            wide,
+            {
+                "low": (0, 9, "0x105 (261)"),
+                "balance": (9, 51, "0x7FEDCBA987655 (-1250999896491)"),
+                "high": (60, 4, "0xD (13)"),
+            },
+        ),
+        (
+            split,
+            {
+                "lead": (0, 3, "0x6 (6)"),
+                "": (32, 0, None),
+                "active": (32, 1, "0x1 (-1)"),
+                "repeats": (33, 9, "0x155 (341)"),
+            },
+        ),
+    ):
+        assert {
+            n: (m["bit_offset"], m["bit_size"], m["value"]) for n, m in members.items()
+        } == expected
+    assert (
+        c.python(
+            f"import ida_bytes\nprint(ida_bytes.is_loaded({c.exports['zero_data']}))"
+        )
+        == "False"
+    )
+    assert all(m["value"].endswith(" (0)") for m in zero.values())
+    assert sparse["inner"]["value"] == "[00 FF 00 80]"
+    assert sparse["raw"]["value"] == "0x8000FF00 (2147548928)"
+    assert sparse_flags["delta"]["value"] == "0x20 (-32)"
+    assert "packet->slots[index].inner.mask" in c.code("packet_code")
+    assert "packet->tail" in c.code("packet_tail")
+    assert not c.scan(addrs=[c.exports[n] for n in signatures])["findings"]
+
+
 def test_restore_record_dispatch_and_names(build, tmp_path):
     src = build("decomp_scan")
     saved = tmp_path / "restored.i64"

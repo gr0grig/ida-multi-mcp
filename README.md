@@ -19,7 +19,7 @@ This is a fork of [MeroZemory/ida-multi-mcp](https://github.com/MeroZemory/ida-m
 | `insn_query` | Accepts hexadecimal operand filters such as `"0x20"` and applies the requested `offset` and `count` when scanning instructions. |
 | `export_funcs` | With `format="c_header"`, typed functions use IDA’s C declaration printer, which places the function name correctly in the prototype. |
 | `get_string` | Reads NUL-terminated data with an explicit encoding and byte limit, including UTF-8, UTF-16LE and Windows-1251. This also works for addresses IDA has not marked as strings. |
-| `read_struct` | Decodes signed integers and floating-point fields according to their declared types and distinguishes small arrays from integer fields of the same size. |
+| `read_struct` | Decode signed integers, floats and bitfields at their declared widths. Preserve small arrays as byte sequences and distinguish initialized bytes from holes in BSS. |
 | `declare_stack` | Accepts the offset reported by `stack_frame` and converts it to the frame-pointer displacement IDA expects. |
 | `set_comments`, `declare_stack`, `delete_stack` | Advertise their per-item results in the MCP output schema. |
 | `py_context` (new), `py_eval` | Create a context to reuse Python variables, functions and imports within one open IDB. Use `save_as` to keep a result and receive a bounded preview. Omitting `context_id` keeps each call independent. Invalid C declarations passed to `tinfo_t` through `py_eval` return an error without opening a dialog. |
