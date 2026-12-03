@@ -1,6 +1,6 @@
 # Registry Contract
 
-Last updated: 2026-09-19
+Last updated: 2026-12-03
 Version: v1.1
 
 ## Authority
@@ -18,6 +18,8 @@ This contract defines the instance registry file path, schema, and recovery beha
 ## Lifecycle Invariants
 - register -> heartbeat update -> expire/unregister
 - On corrupt-JSON detection, quarantine as `*.corrupt-<ts>` and recover with an empty default structure.
+
+Ports must be integers from 1 through 65535. Registration requires a nonnegative integer PID. The file reader also accepts legacy entries with an absent or null PID. Boolean values are invalid for either field.
 
 ## Registration Identity
 - GUI registration, managed-worker registration, and rediscovery capture `input_fingerprint` from the loaded IDB.

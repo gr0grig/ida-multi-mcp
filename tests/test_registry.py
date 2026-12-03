@@ -20,6 +20,13 @@ from ida_multi_mcp.registry import (
 # ---------------------------------------------------------------------------
 
 class TestRegistration:
+    @pytest.mark.parametrize(("pid", "port"), [(True, 1234), (False, 1234), (3, True),
+                                              (3, 65536), (-1, 1234)])
+    def test_rejects_invalid_endpoint_before_writing(self, tmp_registry, pid, port):
+        with pytest.raises(ValueError):
+            tmp_registry.register(pid=pid, port=port, idb_path="/a.i64")
+        assert tmp_registry.list_instances() == {}
+
     def test_creates_instance(self, tmp_registry):
         iid = tmp_registry.register(pid=1, port=100, idb_path="/a.i64",
                                     binary_name="a.exe", host="127.0.0.1")
@@ -286,13 +293,8 @@ class TestEntryValidation:
         assert _validate_instance_entry("id", "not a dict") is False
         assert _validate_instance_entry("id", None) is False
 
-    @pytest.mark.parametrize("port", ["5000", 5000.0, None, True])
+    @pytest.mark.parametrize("port", ["5000", 5000.0, None, True, False])
     def test_rejects_non_integer_port(self, port):
-        # Note: bool is a subclass of int in Python, but we explicitly want to
-        # reject True/False as ports. isinstance(True, int) is True, so the
-        # current validator accepts bool; documented here as known behavior.
-        if isinstance(port, bool):
-            pytest.skip("bool is treated as int by isinstance()")
         assert _validate_instance_entry("id", _valid_entry(port=port)) is False
 
     @pytest.mark.parametrize("port", [0, -1, 65536, 99999])
@@ -302,8 +304,9 @@ class TestEntryValidation:
     def test_rejects_non_loopback_host(self):
         assert _validate_instance_entry("id", _valid_entry(host="8.8.8.8")) is False
 
-    def test_rejects_invalid_pid_type(self):
-        assert _validate_instance_entry("id", _valid_entry(pid="not-int")) is False
+    @pytest.mark.parametrize("pid", ["not-int", True, False])
+    def test_rejects_invalid_pid_type(self, pid):
+        assert _validate_instance_entry("id", _valid_entry(pid=pid)) is False
 
     def test_rejects_negative_pid(self):
         assert _validate_instance_entry("id", _valid_entry(pid=-1)) is False

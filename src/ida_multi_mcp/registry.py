@@ -41,6 +41,14 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
+def _valid_port(port: Any) -> bool:
+    return type(port) is int and 1 <= port <= 65535
+
+
+def _valid_pid(pid: Any) -> bool:
+    return type(pid) is int and pid >= 0
+
+
 def _validate_instance_entry(instance_id: str, entry: Any) -> bool:
     """Validate the schema of an instance registry entry.
 
@@ -54,7 +62,7 @@ def _validate_instance_entry(instance_id: str, entry: Any) -> bool:
 
     # Validate port: must be an integer in valid range
     port = entry.get("port")
-    if not isinstance(port, int) or port < 1 or port > 65535:
+    if not _valid_port(port):
         print(f"[ida-multi-mcp] Warning: invalid port in registry entry '{instance_id}': {port!r}",
               file=sys.stderr)
         return False
@@ -68,7 +76,7 @@ def _validate_instance_entry(instance_id: str, entry: Any) -> bool:
 
     # Validate pid: must be a non-negative integer if present
     pid = entry.get("pid")
-    if pid is not None and (not isinstance(pid, int) or pid < 0):
+    if pid is not None and not _valid_pid(pid):
         print(f"[ida-multi-mcp] Warning: invalid pid in registry entry '{instance_id}': {pid!r}",
               file=sys.stderr)
         return False
@@ -275,6 +283,10 @@ class InstanceRegistry:
         Returns:
             Generated instance ID
         """
+        if not _valid_port(port):
+            raise ValueError(f"Invalid port: {port!r}")
+        if not _valid_pid(pid):
+            raise ValueError(f"Invalid pid: {pid!r}")
         with FileLock(self.lock_path):
             data = self._load()
             existing_ids = set(data["instances"].keys())
