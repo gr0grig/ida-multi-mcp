@@ -6,16 +6,21 @@ import idautils
 from .cpp_rtti import InvalidLayout, read_record
 
 
-def _function(parser, value):
+def _function(parser, key, value):
     if not value:
-        return None
+        return {key: None}
     address = parser.msvc.ref(value)
+    if parser.opd:
+        descriptor = parser.opd.resolve(address)
+        if not descriptor:
+            raise InvalidLayout("Invalid Microsoft exception function descriptor")
+        return {key: hex(descriptor[0]), key + "_descriptor": hex(address)}
     seg = ida_segment.getseg(address)
     if not seg or not (
         seg.perm & ida_segment.SEGPERM_EXEC or seg.type == ida_segment.SEG_CODE
     ):
         raise InvalidLayout("Invalid Microsoft exception function pointer")
-    return hex(address)
+    return {key: hex(address)}
 
 
 def detail(parser, ea, offset, limit):
@@ -42,7 +47,7 @@ def detail(parser, ea, offset, limit):
         ):
             raise InvalidLayout("Invalid Microsoft catchable conversion")
         ty = parser.msvc.exception_type(parser.msvc.ref(td))
-        copy_fn = _function(parser, copy)
+        copy_fn = _function(parser, "copy_function", copy)
         if i == 0:
             first = ty
         if offset <= i < offset + limit:
@@ -55,7 +60,7 @@ def detail(parser, ea, offset, limit):
                     pdisp=pdisp,
                     vdisp=vdisp,
                     size_or_offset=size,
-                    copy_function=copy_fn,
+                    **copy_fn,
                     **ty,
                 )
             )
@@ -64,8 +69,8 @@ def detail(parser, ea, offset, limit):
         evidence="msvc_throw_info",
         attributes=flags,
         thrown_type=first,
-        destructor=_function(parser, destroy),
-        forward_compatibility=_function(parser, forward),
+        **_function(parser, "destructor", destroy),
+        **_function(parser, "forward_compatibility", forward),
         catchable_array=hex(table),
         catchable_count=count,
         catchable_types=types,

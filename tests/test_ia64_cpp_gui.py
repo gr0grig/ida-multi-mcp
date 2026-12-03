@@ -6,7 +6,7 @@ import pytest
 
 from cpp_recovery_checks import check_recovery
 from test_cpp_artifacts_gui import compile_fixture
-from test_decomp_scan_gui import LIVE_IDA, live_session, save_and_verify
+from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
 from test_win_unwind_gui import link_symbols
 
 
@@ -121,3 +121,80 @@ ida_bytes.patch_bytes({bundle}, (raw | (1 << {shift})).to_bytes(16, 'little'))""
         table = symbols["??_7Gadget@sample@@6BRight@1@@"]
         slot = evidence(c, "tables", table)["slots"][1]
         assert "this_adjustment" not in slot and "adjustment_evidence" not in slot
+
+
+@pytest.mark.skipif(not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI")
+@pytest.mark.parametrize("case", ["wdk71-ia64", "vc2010-ia64"])
+def test_windows_ia64_throw(case, tmp_path, monkeypatch):
+    binary, _ = compile_fixture(
+        case,
+        tmp_path,
+        src=FIXTURES / "msvc_throw.cpp",
+        compiler_flags=("/EHsc",),
+        linker_flags=("/map:fixture.map",),
+    )
+    _, symbols = link_symbols(tmp_path)
+    throw = symbols["_TI4?AUEvent@@"]
+    raiser = symbols[".?raise_event@@YAXPEBUEvent@@@Z"]
+    destroy = "??1Event@@QEAA@XZ"
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    saved = tmp_path / "throw.i64"
+
+    def verify(client):
+        def read(**kwargs):
+            return client.call("cpp_evidence", scope="throw", addr=hex(throw), **kwargs)
+
+        first = read(limit=2)
+        assert (
+            first["recognized"]
+            and first["catchable_count"] == 4
+            and first["next_offset"] == 2
+        ), first
+        assert first["destructor"] == hex(symbols["." + destroy])
+        assert first["destructor_descriptor"] == hex(symbols[destroy])
+        assert first["catchable_array"] == hex(symbols["_CTA4?AUEvent@@"])
+        last = read(limit=2, offset=2)
+        assert last["next_offset"] is None
+        rows = first["catchable_types"] + last["catchable_types"]
+        assert [r["type_name"] for r in rows] == ["Event", "Left", "Shared", "Right"]
+        for r in rows:
+            name = r["type_name"]
+            descriptor = f"??_R0?AU{name}@@@8"
+            assert r["type_descriptor"] == hex(symbols[descriptor])
+            (expected,) = [
+                v for k, v in symbols.items() if k.startswith("_CT" + descriptor)
+            ]
+            assert r["address"] == hex(expected)
+            if name == "Shared":
+                assert (
+                    r["copy_function"] is None and r["pdisp"] == 0 and r["vdisp"] == 4
+                )
+            else:
+                copy = f"??0{name}@@QEAA@AEBU0@@Z"
+                assert r["copy_function"] == hex(symbols["." + copy])
+                assert r["copy_function_descriptor"] == hex(symbols[copy])
+        fn = client.call("cpp_evidence", scope="function", addr=hex(raiser))
+        (ref,) = [r for r in fn["observations"] if r["kind"] == "throw_info_reference"]
+        assert (
+            ref["throw_info"] == hex(throw)
+            and ref["type_name"] == "Event"
+            and ref["catchable_count"] == 4
+        )
+        return rows
+
+    with live_session(binary, load_exports=False) as c:
+        verify(c)
+        save_and_verify(c, saved)
+    with live_session(saved, load_exports=False) as c:
+        rows = verify(c)
+        shared = rows[2]
+        assert not c.call(
+            "cpp_evidence", scope="throw", addr=shared["type_descriptor"]
+        )["recognized"]
+        gp = symbols[destroy] + 8
+        c.python(
+            f"import ida_bytes; ida_bytes.patch_qword({gp}, ida_bytes.get_qword({gp}) + 8)"
+        )
+        assert not c.call("cpp_evidence", scope="throw", addr=hex(throw))["recognized"]
+        fn = c.call("cpp_evidence", scope="function", addr=hex(raiser))
+        assert not any(r.get("throw_info") == hex(throw) for r in fn["observations"])

@@ -210,8 +210,10 @@ def _call(ea, start):
     return result
 
 
-def function_evidence(ea, descriptors, offset, limit):
-    descriptor = descriptors.resolve(ea)
+def function_evidence(ea, parser, offset, limit):
+    from .cpp_msvc_throw import references
+
+    descriptor = parser.opd.resolve(ea)
     entry = descriptor[0] if descriptor else ea
     func = ida_funcs.get_func(entry)
     if not func and not descriptor:
@@ -225,6 +227,7 @@ def function_evidence(ea, descriptors, offset, limit):
         result.update(analyzed_address=hex(entry), global_pointer=hex(descriptor[1]))
     rows = []
     if func and (not descriptor or func.start_ea == entry):
+        rows.extend(references(parser, func.start_ea))
         for insn in idautils.FuncItems(func.start_ea):
             if idc.print_insn_mnem(insn).startswith("br.call.") and _unconditional(
                 insn
