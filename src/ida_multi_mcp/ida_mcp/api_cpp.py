@@ -414,6 +414,8 @@ _RUNTIME = {
     "cxa_guard_release": "guard_release",
     "cxa_guard_abort": "guard_abort",
     "cxa_atexit": "atexit_registration",
+    "aeabi_atexit": "atexit_registration",
+    "atexit": "exit_callback_registration",
     "cxa_throw": "throw",
     "CxxThrowException": "throw",
 }
@@ -507,6 +509,16 @@ def _symbol_detail(ea, parser, ident, offset, limit):
     info = _symbol_row(ea, name, ident)
     kind = ident[1]
     w = parser.width
+    if kind in ("atexit_registration", "exit_callback_registration"):
+        refs = list(islice(idautils.CodeRefsTo(ea, False), offset, offset + limit + 1))
+        info["code_references"] = []
+        for ref in refs[:limit]:
+            owner = ida_funcs.get_func(ref)
+            info["code_references"].append(
+                dict(ea=hex(ref), function=hex(owner.start_ea) if owner else None)
+            )
+        info["next_offset"] = offset + limit if len(refs) > limit else None
+        return info
     if ident[0] == "metrowerks":
         if kind == "type_descriptor":
             rows = parser.metrowerks.hierarchy(ea)
@@ -715,6 +727,52 @@ def _function_evidence(ea, parser, offset, limit):
         ident = _symbol(name)
         return (callee.obj_ea, name, ident[1] if ident else None)
 
+    def registration_args(call, name, role):
+        # A plain global pointer expression loads its contents. Only a fixed code
+        # entry, an address expression or a mapped pointer literal establishes a target.
+        api = (
+            name.lstrip(".")
+            .removeprefix("j_")
+            .removeprefix("__imp_")
+            .lstrip("_")
+            .split("@")[0]
+        )
+        fields = (
+            ("callback",)
+            if role == "exit_callback_registration"
+            else (
+                ("object_address", "callback", "dso_handle")
+                if api == "aeabi_atexit"
+                else ("callback", "object_address", "dso_handle")
+            )
+        )
+        result = dict(registration_api=api)
+        for key, arg in zip(fields, call.a):
+            expr = _bare(arg)
+            address = None
+            if expr.op == hx.cot_ref:
+                obj = _bare(expr.x)
+                if obj.op == hx.cot_obj:
+                    address = obj.obj_ea
+            elif expr.op == hx.cot_obj:
+                if expr.type.is_array() or (
+                    key == "callback" and ida_funcs.get_func(expr.obj_ea)
+                ):
+                    address = expr.obj_ea
+            elif expr.op == hx.cot_num:
+                address = _number(expr)
+            if address is None:
+                continue
+            if key == "callback":
+                if _arm32():
+                    address &= ~1
+                fn = ida_funcs.get_func(address)
+                if fn and fn.start_ea == address:
+                    result[key] = hex(address)
+            elif address == 0 or ida_segment.getseg(address):
+                result[key] = hex(address) if address else None
+        return result
+
     def slot_offset(target):
         if target.op in (hx.cot_memref, hx.cot_memptr):
             return target.m
@@ -815,6 +873,8 @@ def _function_evidence(ea, parser, offset, limit):
                     if not role and args.get("storage") == "new_result":
                         role = "call_on_new_result"
             if role:
+                if role in ("atexit_registration", "exit_callback_registration"):
+                    args.update(registration_args(e, name, role))
                 event(e, role, target=hex(dest), symbol=name, **args)
         elif target.op in (hx.cot_memptr, hx.cot_ptr, hx.cot_idx, hx.cot_memref):
             disp = slot_offset(target)
@@ -867,7 +927,7 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records and Itanium RTTI on MIPS32 and big-endian PowerPC32 ELF. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. ARM method slots expose the stored pointer and canonical code address. DOS small-model near tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records and Itanium RTTI on MIPS32 and big-endian PowerPC32 ELF. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. ARM method slots expose the stored pointer and canonical code address. Function observations resolve static destructor registrations to the callback, object and DSO when their addresses are known. DOS small-model near tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":

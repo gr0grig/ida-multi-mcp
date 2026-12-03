@@ -766,7 +766,7 @@
   },
   {
     "name": "cpp_evidence",
-    "description": "Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records and Itanium RTTI on MIPS32 and big-endian PowerPC32 ELF. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. ARM method slots expose the stored pointer and canonical code address. DOS small-model near tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout.",
+    "description": "Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records and Itanium RTTI on MIPS32 and big-endian PowerPC32 ELF. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. ARM method slots expose the stored pointer and canonical code address. Function observations resolve static destructor registrations to the callback, object and DSO when their addresses are known. DOS small-model near tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout.",
     "inputSchema": {
       "type": "object",
       "properties": {
