@@ -354,6 +354,22 @@ def test_gnu27_vtables(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.parametrize(
+    ("layout", "optimization"),
+    [("thunk", "-O0"), ("delta16", "-O0"), ("delta32", "-O0"), ("delta16", "-O2")],
+)
+def test_m68k_egcs103(layout, optimization, tmp_path, monkeypatch):
+    run_gnu2_layout(
+        "CPP_M68K_EGCS103_ROOT",
+        "m68k-linux/egcs-2.90.29",
+        "libstdc++.a",
+        layout,
+        tmp_path,
+        monkeypatch,
+        optimization=optimization,
+    )
+
+
 def run_gnu2_layout(
     setting,
     tool_dir,
@@ -366,9 +382,11 @@ def run_gnu2_layout(
     optimization="-O0",
 ):
     root = os.environ.get(setting)
-    qemu = os.environ.get("CPP_WSL_QEMU_I386")
+    m68k = setting == "CPP_M68K_EGCS103_ROOT"
+    emulator = "CPP_WSL_QEMU_M68K" if m68k else "CPP_WSL_QEMU_I386"
+    qemu = os.environ.get(emulator)
     if not root or not qemu or not os.environ.get("CPP_WSL_DISTRO"):
-        pytest.skip(f"set {setting}, CPP_WSL_QEMU_I386 and CPP_WSL_DISTRO")
+        pytest.skip(f"set {setting}, {emulator} and CPP_WSL_DISTRO")
     wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
     gcc = root + "/usr/lib/gcc-lib/" + tool_dir
     libs = root + "/usr/lib"
@@ -394,7 +412,17 @@ def run_gnu2_layout(
             "-T",
             root + "/usr/lib/ldscripts/elf_i386.x",
         ]
-    no_namespace = startup_rtti or setting == "CPP_EGCS103_ROOT"
+    if m68k:
+        assembler = [qemu, "-L", root, root + "/usr/bin/as"]
+        linker = [
+            qemu,
+            "-L",
+            root,
+            root + "/usr/bin/ld",
+            "-T",
+            root + "/usr/lib/ldscripts/m68kelf.x",
+        ]
+    no_namespace = startup_rtti or m68k or setting == "CPP_EGCS103_ROOT"
     if no_namespace:
         cpp_flags.append("-DLEGACY_NO_NAMESPACE")
     run(
@@ -441,7 +469,7 @@ def run_gnu2_layout(
         [
             *wsl,
             *linker,
-            "-melf_i386",
+            *([] if m68k else ["-melf_i386"]),
             "-static",
             "-o",
             "fixture",
@@ -467,6 +495,7 @@ def run_gnu2_layout(
         tmp_path,
         monkeypatch,
         startup_rtti=startup_rtti,
+        m68k=m68k,
         ns="" if no_namespace else "sample::",
         check_inlined=optimization == "-O2" and setting == "CPP_GNU295_ROOT",
     )
@@ -547,6 +576,7 @@ def check_gnu2_vtables(
     monkeypatch,
     *,
     startup_rtti=False,
+    m68k=False,
     ns="sample::",
     check_inlined=False,
 ):
@@ -600,6 +630,11 @@ def check_gnu2_vtables(
                     ns + "Left",
                     ns + "Right",
                 ]
+            if m68k and label == "primary":
+                assert [(b["offset"], b["access"]) for b in row["bases"][1:]] == [
+                    (0, "public"),
+                    (native["secondary"][1], "public"),
+                ]
             if label == "shared":
                 shared = [b for b in row["bases"] if b["name"] == ns + "Shared"]
                 assert len(shared) == 2 and all(b["virtual"] for b in shared)
@@ -628,7 +663,7 @@ def check_gnu2_vtables(
         words = native["object"]
         top = native["top"][0]
         words = [obj + w - top if top <= w < top + 4 * len(words) else w for w in words]
-        blob = b"".join(w.to_bytes(4, "little") for w in words)
+        blob = b"".join(w.to_bytes(4, "big" if m68k else "little") for w in words)
         c.python(
             f"import ida_segment,ida_bytes\nassert ida_segment.add_segm(0,{obj},{obj + 4096},'layout','DATA')\nida_bytes.put_bytes({obj},{blob!r})"
         )
@@ -640,10 +675,10 @@ def check_gnu2_vtables(
         assert c.call("cpp_evidence", start=hex(ea), count=1, scope="tables")["tables"][
             0
         ]["address"] == hex(ea)
-        check_recovery(c)
+        check_recovery(c, decompiler=not m68k)
         save_and_verify(c, tmp_path / "reopened.i64")
     with live_session(tmp_path / "reopened.i64", load_exports=False) as c:
-        check_recovery(c, reopen=True)
+        check_recovery(c, reopen=True, decompiler=not m68k)
         saved_row = c.call("cpp_evidence", addr=hex(ea))
         assert saved_row["evidence"] == "gnu2_rtti"
         if check_inlined:
@@ -666,6 +701,25 @@ def check_gnu2_vtables(
                     )
                     == b["type_descriptor"]
                 )
+        if m68k:
+            primary = hex(native["primary"][0])
+            getter = c.call("cpp_evidence", addr=primary)["type_getter"]
+            flags = int(
+                c.python(f"""import idautils, idc, ida_bytes
+call, = [e for e in idautils.FuncItems({getter}) if idc.print_insn_mnem(e).split('.')[0] in ('bsr','jsr') and idc.get_name(idc.get_operand_value(e,0))=='__rtti_class']
+pc=call
+for _ in range(3): pc=idc.prev_head(pc)
+print(idc.get_operand_value(pc,0)+4)""")
+            )
+            original = int(c.python(f"print(ida_bytes.get_dword({flags}))"))
+            assert original & 3 == 1
+            c.python(f"ida_bytes.patch_dword({flags},{original & ~3})")
+            damaged = c.call("cpp_evidence", addr=primary)
+            assert damaged.get("evidence") == "gnu2_symbol" and not damaged.get(
+                "bases"
+            ), damaged
+            c.python(f"ida_bytes.patch_dword({flags},{original})")
+            assert c.call("cpp_evidence", addr=primary)["evidence"] == "gnu2_rtti"
         if binary.suffix.lower() == ".exe" and layout == "delta16":
             addr = native["secondary"][0]
             c.python(

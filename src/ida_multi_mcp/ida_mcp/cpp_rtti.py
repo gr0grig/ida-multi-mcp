@@ -671,10 +671,11 @@ def _gnu_push_args(call, count, floor):
 
 
 class Gnu2Rtti:
-    """Pre-Itanium GNU x86 vtables with getter-based or startup-initialized RTTI."""
+    """Pre-Itanium GNU vtables with getter-based or startup-initialized RTTI."""
 
-    def __init__(self):
+    def __init__(self, m68k=False):
         self.nodes = {}
+        self.m68k = m68k
 
     def _getter(self, getter, inline_storage=None):
         import idautils
@@ -694,12 +695,18 @@ class Gnu2Rtti:
         raw = gnu2_name(ida_name.get_ea_name(storage))[4:]
         helpers = {"__rtti_user": 2, "__rtti_si": 3, "__rtti_class": 4}
         for pc in islice(idautils.FuncItems(getter), 256):
-            if idc.print_insn_mnem(pc) != "call":
+            mnemonic = idc.print_insn_mnem(pc).split(".")[0]
+            if mnemonic not in (("bsr", "jsr") if self.m68k else ("call",)):
                 continue
             helper = gnu2_name(ida_name.get_ea_name(idc.get_operand_value(pc, 0)))
             if helper not in helpers:
                 continue
-            args = _gnu_push_args(pc, helpers[helper], getter)
+            if self.m68k:
+                from .cpp_m68k import getter_arguments
+
+                args = getter_arguments(pc, helpers[helper], getter)
+            else:
+                args = _gnu_push_args(pc, helpers[helper], getter)
             if args[0] != storage:
                 # A derived getter may inline one or more base initializers.
                 continue
@@ -713,12 +720,21 @@ class Gnu2Rtti:
                     raise InvalidLayout("Invalid GNU v2 RTTI base count")
                 for i in range(args[3]):
                     child, word = read_record(args[2] + i * 8, "2I", 8)
-                    access = word >> 30
+                    if self.m68k:
+                        access, virtual, displacement = (
+                            word & 3,
+                            bool(word & 4),
+                            word >> 3,
+                        )
+                    else:
+                        access, virtual, displacement = (
+                            word >> 30,
+                            bool(word & 0x20000000),
+                            word & 0x1FFFFFFF,
+                        )
                     if not access:
                         raise InvalidLayout("Invalid GNU v2 base access")
-                    links.append(
-                        (child, word & 0x1FFFFFFF, bool(word & 0x20000000), access)
-                    )
+                    links.append((child, displacement, virtual, access))
             return (
                 dict(type_descriptor=hex(storage), type_initializer=hex(pc))
                 if inline_storage is not None
@@ -849,7 +865,7 @@ class Gnu2Rtti:
         target = code_target(ea + 2 * stride - 4, 4)
         if not target or self.is_type_reference(target):
             return None
-        top = signed_word(top_word & ((1 << (8 * delta_size)) - 1), delta_size)
+        top = signed_word(read_pointer(ea, delta_size), delta_size)
         return (
             getter,
             top,
@@ -970,8 +986,8 @@ class TableParser:
         self.msvc = MsvcRtti(width)
         self.itanium = ItaniumRtti(width, self.m68k)
         self.gnu2 = (
-            Gnu2Rtti()
-            if width == 4 and ida_ida.inf_get_procname() == "metapc"
+            Gnu2Rtti(self.m68k)
+            if width == 4 and (self.m68k or ida_ida.inf_get_procname() == "metapc")
             else None
         )
         self.metrowerks = (

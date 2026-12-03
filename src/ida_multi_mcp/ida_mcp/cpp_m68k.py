@@ -9,7 +9,7 @@ import ida_gdl
 import idautils
 import idc
 
-from .cpp_rtti import read_bytes, signed_word
+from .cpp_rtti import InvalidLayout, read_bytes, signed_word
 
 # IDA's 68K processor numbers d0..d7, a0..sp, (a0)..(sp),
 # (a0)+..(sp)+, then -(a0)..-(sp).
@@ -157,6 +157,69 @@ def dispatch(func):
             argument = None
             tail_argument = None
     return observations
+
+
+def _getter_constant(push, reg, floor):
+    # The 68K processor module has no register tracker. Follow unambiguous flow
+    # to an absolute LEA, preserving GNU callee-saved address registers over BSR.
+    cursor = push
+    for _ in range(32):
+        prev = ida_bytes.prev_head(cursor, floor)
+        if prev == ida_idaapi.BADADDR or list(idautils.CodeRefsTo(cursor, True)) != [
+            prev
+        ]:
+            break
+        insn = ida_ua.insn_t()
+        if not ida_ua.decode_insn(insn, prev):
+            break
+        mnemonic = insn.get_canon_mnem()
+        src, dst = insn.ops[0], insn.ops[1]
+        if (
+            mnemonic == "lea"
+            and dst.type == ida_ua.o_reg
+            and dst.reg == reg
+            and src.type == ida_ua.o_mem
+        ):
+            return src.addr
+        preserves_register = (
+            (mnemonic == "pea" and src.type == ida_ua.o_mem)
+            or (
+                mnemonic in ("jsr", "bsr")
+                and src.type == ida_ua.o_near
+                and 10 <= reg <= 14
+            )
+            or (mnemonic == "b" and src.type == ida_ua.o_near)
+            or (mnemonic == "tst" and _memory(src))
+        )
+        if not preserves_register:
+            break
+        cursor = prev
+    raise InvalidLayout("Unresolved 680x0 GNU RTTI register argument")
+
+
+def getter_arguments(call, count, floor):
+    args = []
+    pc = call
+    for _ in range(count):
+        pc = ida_bytes.prev_head(pc, floor)
+        insn = ida_ua.insn_t()
+        if pc == ida_idaapi.BADADDR or not ida_ua.decode_insn(insn, pc):
+            raise InvalidLayout("Missing 680x0 GNU RTTI initializer argument")
+        mnemonic = insn.get_canon_mnem()
+        src, dst = insn.ops[0], insn.ops[1]
+        if mnemonic == "pea" and src.type == ida_ua.o_mem:
+            args.append(src.addr)
+        elif (
+            mnemonic == "move"
+            and src.type == ida_ua.o_reg
+            and src.dtype == ida_ua.dt_dword
+            and dst.type == ida_ua.o_phrase
+            and dst.phrase == 39
+        ):
+            args.append(_getter_constant(pc, src.reg, floor))
+        else:
+            raise InvalidLayout("Unresolved 680x0 GNU RTTI initializer argument")
+    return args
 
 
 def copy_vtables():
