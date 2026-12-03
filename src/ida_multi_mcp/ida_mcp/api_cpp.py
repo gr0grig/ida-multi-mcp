@@ -33,7 +33,9 @@ def _code_target(table, width):
     seg = ida_segment.getseg(target)
     if not seg:
         return None
-    if seg.perm & ida_segment.SEGPERM_EXEC and ida_bytes.is_loaded(target):
+    if (
+        seg.perm & ida_segment.SEGPERM_EXEC or seg.type == ida_segment.SEG_CODE
+    ) and ida_bytes.is_loaded(target):
         return target
     if seg.type == ida_segment.SEG_XTRN and ida_name.get_ea_name(target):
         return target
@@ -76,6 +78,26 @@ def _internal_null(pos, width):
 
 
 def _identify(parser, ea, candidates):
+    if parser.gnu2 and ea % 4 == 0:
+        getter = read_pointer(ea + 4, 4)
+        if (
+            getter
+            and ida_name.get_ea_name(getter).startswith("__tf")
+            and _code_target(ea + 8, 4)
+        ):
+            try:
+                info, bases = parser.gnu2.table(ea)
+                return (dict(evidence="gnu2_rtti", **info), bases), None
+            except InvalidLayout as exc:
+                # The getter symbol establishes the ABI even if its body uses another codegen.
+                return (
+                    dict(
+                        evidence="gnu2_symbol",
+                        first_slot=hex(ea + 8),
+                        symbol=ida_name.get_ea_name(getter),
+                    ),
+                    [],
+                ), str(exc)
     code = _code_target(ea, parser.width)
     if ea % parser.width or (
         code is None
@@ -86,7 +108,7 @@ def _identify(parser, ea, candidates):
     ):
         return None, "No aligned table entry pointing to code or an external symbol"
     reasons = []
-    for abi, decoder in (("msvc", parser.msvc), ("itanium", parser.itanium)):
+    for abi, decoder in parser.decoders:
         try:
             info, bases = decoder.table(ea)
             return (dict(evidence=abi + "_rtti", **info), bases), None
@@ -164,9 +186,10 @@ def _details(ea, parser, info, bases, offset, limit, obj):
     end = offset + limit
     rows = []
     more_slots = False
+    slot_base = int(info["first_slot"], 16) if "first_slot" in info else ea
     seg_end = ida_segment.getseg(ea).end_ea
     for i in range(end + 1):
-        pos = ea + i * parser.width
+        pos = slot_base + i * parser.width
         if pos + parser.width > seg_end or (i and _table_symbol(pos)):
             break
         target = _code_target(pos, parser.width)
@@ -191,7 +214,22 @@ def _details(ea, parser, info, bases, offset, limit, obj):
             )
     base_page = [dict(b) for b in bases[offset:end]]
     if obj is not None:
-        if not bases or read_pointer(obj + info["vfptr_offset"], parser.width) != ea:
+        vfptr = obj + info.get("vfptr_offset", 0)
+        if info.get("construction_displacement"):
+            raise ValueError(
+                "This Watcom construction vfptr needs a runtime displacement"
+            )
+        if info["evidence"] == "digital_mars_rtti":
+            hits = {
+                b["offset"] for b in bases if read_pointer(obj + b["offset"], 4) == ea
+            }
+            if len(hits) != 1:
+                raise ValueError(
+                    "This object does not identify a unique Digital Mars vfptr"
+                )
+            info["vfptr_offset"] = hits.pop()
+            vfptr = obj + info["vfptr_offset"]
+        if not bases or read_pointer(vfptr, parser.width) != ea:
             raise ValueError(
                 "object_addr must point to a complete IDB object with this vfptr"
             )
@@ -212,9 +250,42 @@ def _details(ea, parser, info, bases, offset, limit, obj):
                 if b["index"] >= offset:
                     base_page[b["index"] - offset]["object_offset"] = parent + disp
                 continue
+            if info["evidence"] in ("borland_rtti", "gnu2_rtti"):
+                parent = resolved[b["parent"]] if b["parent"] is not None else 0
+                disp = parent + b["offset"]
+                if b["virtual"]:
+                    part = read_pointer(obj + disp, 4)
+                    if (
+                        part is None
+                        or part < obj
+                        or ("object_size" in info and part >= obj + info["object_size"])
+                    ):
+                        raise ValueError(
+                            "Invalid virtual base pointer in the supplied object"
+                        )
+                    disp = part - obj
+                resolved.append(disp)
+                if b["index"] >= offset:
+                    base_page[b["index"] - offset]["object_offset"] = disp
+                continue
             if b["index"] < offset:
                 continue
             b = base_page[b["index"] - offset]
+            if info["evidence"] == "digital_mars_rtti":
+                b["object_offset"] = b["offset"]
+                continue
+            if info["evidence"] == "watcom_rtti":
+                disp = b["offset"]
+                if b["virtual"]:
+                    vbptr = info["vbptr_offset"]
+                    table = read_pointer(obj + vbptr, 4)
+                    if not table:
+                        raise ValueError("Unavailable Watcom virtual base table")
+                    entry = table + b["vb_index"] * 4
+                    disp += vbptr + read_record(entry, "i", 4)[0]
+                    b.update(vbtable=hex(table), vbtable_entry=hex(entry))
+                b["object_offset"] = disp
+                continue
             disp = b["mdisp"]
             if b["pdisp"] >= 0:
                 table = read_pointer(obj + b["pdisp"], parser.width)
@@ -311,6 +382,13 @@ def _symbol(name):
     # MSVC embeds @@ in the mangled identifier. Import aliases retain the decorated name.
     if name.startswith("__imp_?"):
         raw = name[6:]
+    for prefix, kind in (
+        ("__vt_", "vtable_group"),
+        ("__tf", "type_getter"),
+        ("__ti", "type_storage"),
+    ):
+        if raw.startswith(prefix) and re.match(r"[0-9Qt]", raw[len(prefix) :]):
+            return "gnu2", kind
     for prefix, kind in _MS_SYMBOLS:
         if raw.startswith(prefix):
             return "msvc", kind
@@ -371,7 +449,26 @@ def _symbol_detail(ea, parser, ident, offset, limit):
     info = _symbol_row(ea, name, ident)
     kind = ident[1]
     w = parser.width
+    if ident[0] == "gnu2":
+        return info
     if kind == "type_info":
+        name, raw, type_kind = parser.itanium.type_header(ea)
+        info.update(type_name=name, raw_name=raw, type_kind=type_kind)
+        if type_kind not in ("class", "si", "vmi"):
+            if type_kind in ("pointer", "pointer_to_member", "pbase"):
+                pointee = read_pointer(ea + 3 * w, w)
+                if not pointee:
+                    raise InvalidLayout("Missing pointee type descriptor")
+                info.update(
+                    qualifier_flags=read_record(ea + 2 * w, "I", 4)[0],
+                    pointee=hex(pointee),
+                )
+                if type_kind == "pointer_to_member":
+                    owner = read_pointer(ea + 4 * w, w)
+                    if not owner:
+                        raise InvalidLayout("Missing member-pointer class descriptor")
+                    info["owner_type_descriptor"] = hex(owner)
+            return info
         bases = parser.itanium.hierarchy(ea)
         info.update(
             class_name=bases[0]["name"],
@@ -380,7 +477,12 @@ def _symbol_detail(ea, parser, ident, offset, limit):
             next_offset=offset + limit if len(bases) > offset + limit else None,
         )
     elif kind == "type_descriptor":
-        info["class_name"], info["raw_name"] = parser.msvc.type_name(ea)
+        raw = read_cstring(ea + 2 * w)
+        if not raw.startswith("."):
+            raise InvalidLayout("Missing decorated MSVC type name")
+        info["raw_name"] = raw
+        if raw.startswith((".?AV", ".?AU")):
+            info["class_name"], _ = parser.msvc.type_name(ea)
     elif kind == "base_descriptor":
         td, n, md, pd, vd, attrs = read_record(ea, "2I3iI", 24)
         td = parser.msvc.ref(td)
@@ -753,10 +855,20 @@ def cpp_evidence(
     scanned = 0
     for seg_ea in idautils.Segments():
         seg = ida_segment.getseg(seg_ea)
-        if seg.end_ea <= cursor or seg.type != ida_segment.SEG_DATA:
+        if seg.end_ea <= cursor or seg.type not in (
+            ida_segment.SEG_DATA,
+            ida_segment.SEG_BSS,
+        ):
             continue
         first = (max(cursor, seg.start_ea) + width - 1) // width * width
-        for ea in range(first, seg.end_ea - width + 1, width):
+        # LX and LE loaders place initialized RTTI at the beginning of a BSS segment.
+        last = seg.end_ea
+        if seg.type == ida_segment.SEG_BSS:
+            initialized = ida_bytes.prev_inited(seg.end_ea, seg.start_ea)
+            if initialized == ida_idaapi.BADADDR:
+                continue
+            last = initialized + 1
+        for ea in range(first, last - width + 1, width):
             if scanned == count or len(tables) == limit:
                 return dict(tables=tables, scanned=scanned, next_start=hex(ea))
             scanned += 1

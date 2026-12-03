@@ -1,4 +1,4 @@
-"""Decode little-endian MSVC and Itanium class metadata in the current IDB."""
+"""Decode little-endian C++ ABI metadata in the current IDB."""
 
 from struct import unpack
 
@@ -141,6 +141,9 @@ class MsvcRtti:
                     attributes=attrs,
                 )
             )
+            if attrs & 0x40:
+                link = self.ref(read_record(bcd + 24, "I", 4)[0])
+                bases[-1]["base_hierarchy"] = hex(link)
             ancestors.append((i, end))
         return bases
 
@@ -205,6 +208,19 @@ def signed_word(value, width):
     return (value ^ top) - top
 
 
+for _kind in (
+    "fundamental",
+    "array",
+    "function",
+    "enum",
+    "pointer",
+    "pointer_to_member",
+    "pbase",
+):
+    _abi_name = f"__{_kind}_type_info"
+    _ITANIUM_KINDS[f"N10__cxxabiv1{len(_abi_name)}{_abi_name}E"] = _kind
+
+
 class ItaniumRtti:
     def __init__(self, width):
         self.width = width
@@ -222,9 +238,7 @@ class ItaniumRtti:
             pointer &= (1 << 63) - 1
         return read_cstring(pointer)
 
-    def node(self, td):
-        if td in self.nodes:
-            return self.nodes[td]
+    def type_header(self, td):
         w = self.width
         vptr = read_pointer(td, w)
         if not vptr or vptr < 2 * w:
@@ -247,6 +261,15 @@ class ItaniumRtti:
         name = pretty.removeprefix("\x60typeinfo name for'").removeprefix(
             "typeinfo name for "
         )
+        return name, raw, kind
+
+    def node(self, td):
+        if td in self.nodes:
+            return self.nodes[td]
+        w = self.width
+        name, raw, kind = self.type_header(td)
+        if kind not in ("class", "si", "vmi"):
+            raise InvalidLayout("Vtable prefix refers to a non-class type")
         links = []
         flags = 0
         if kind == "si":
@@ -321,8 +344,353 @@ class ItaniumRtti:
         ), bases
 
 
+class WatcomRtti:
+    """Open Watcom flat x86 RTTI, as emitted by cgbkrtti.c and used by rttisupp.cpp."""
+
+    def __init__(self):
+        self.names = {}
+
+    def type_name(self, td):
+        if td not in self.names:
+            raw = read_cstring(td + 4)
+            if not (raw.startswith("$") and raw.endswith("$$") and raw.isprintable()):
+                raise InvalidLayout("Invalid Watcom class name")
+            mask = (ida_name.MNG_LONG_FORM & ~ida_name.M_COMPILER) | ida_name.MT_WATCOM
+            pretty = ida_name.demangle_name("W?probe$n" + raw, mask)
+            if pretty and pretty.endswith(" probe"):
+                name = pretty[:-6]
+            else:
+                # The selected program loader may disable Watcom demangling.
+                pieces = raw[1:-2].split("$:")
+                name = (
+                    "::".join(reversed(pieces))
+                    if all(p.isidentifier() for p in pieces)
+                    else raw
+                )
+            self.names[td] = name, raw
+        return self.names[td]
+
+    def table(self, address):
+        adjust = read_pointer(address - 4, 4)
+        if not adjust:
+            raise InvalidLayout("Missing Watcom RTTI adjustor")
+        relative, delta = read_record(adjust, "2I", 8)
+        distance = relative & ~1
+        if not distance or distance % 8 or distance > 1024 * 8:
+            raise InvalidLayout("Invalid Watcom class descriptor displacement")
+        descriptor = adjust + distance
+        td, vbptr = read_record(descriptor, "2I", 8)
+        name, raw = self.type_name(td)
+        bases = [
+            dict(
+                index=0,
+                name=name,
+                raw_name=raw,
+                type_descriptor=hex(td),
+                offset=0,
+                virtual=False,
+            )
+        ]
+        has_virtual = False
+        if vbptr != 0xFFFFFFFF:
+            for index in range(1, 1025):
+                pos = descriptor + 8 + (index - 1) * 12
+                vb_index, flags, offset, base = read_record(pos, "HHII", 12)
+                if flags & ~15 or (index != 1 and flags & 8):
+                    raise InvalidLayout("Invalid Watcom base flags")
+                if index == 1:
+                    has_virtual = bool(flags & 8)
+                if bool(flags & 1) != bool(vb_index) or (vb_index and not has_virtual):
+                    raise InvalidLayout("Inconsistent Watcom virtual-base index")
+                base_name, base_raw = self.type_name(base)
+                bases.append(
+                    dict(
+                        index=index,
+                        name=base_name,
+                        raw_name=base_raw,
+                        type_descriptor=hex(base),
+                        descriptor=hex(pos),
+                        offset=offset,
+                        virtual=bool(flags & 1),
+                        vb_index=vb_index,
+                        inaccessible_or_ambiguous=bool(flags & 2),
+                        attributes=flags,
+                    )
+                )
+                if flags & 4:
+                    break
+            else:
+                raise InvalidLayout("Unterminated Watcom base list")
+        return dict(
+            class_name=name,
+            raw_name=raw,
+            type_descriptor=hex(td),
+            adjustor=hex(adjust),
+            class_descriptor=hex(descriptor),
+            vfptr_offset=delta,
+            construction_displacement=bool(relative & 1),
+            vbptr_offset=vbptr if has_virtual else None,
+            virtual=has_virtual,
+        ), bases
+
+
+def _display_name(ea):
+    name = read_cstring(ea)
+    if (
+        not name
+        or not name[0].isalpha()
+        and name[0] != "_"
+        or not name.isprintable()
+        or "\ufffd" in name
+    ):
+        raise InvalidLayout("Invalid C++ type display name")
+    return name
+
+
+class BorlandRtti:
+    """Classic BCC32 TPID and primary/secondary vtable group headers."""
+
+    def __init__(self):
+        self.nodes = {}
+
+    def node(self, td):
+        if td not in self.nodes:
+            size, mask, name_off, vfptr, flags, ordinary, virtual = read_record(
+                td, "IHHiiHH", 20
+            )
+            if (
+                not size
+                or mask != 3
+                or not 20 <= name_off <= 4096
+                or vfptr < -1
+                or vfptr >= size
+            ):
+                raise InvalidLayout("Invalid Borland class TPID")
+            name = _display_name(td + name_off)
+            edges = []
+            for table, is_virtual in ((ordinary, False), (virtual, True)):
+                if not table:
+                    continue
+                if table < name_off + len(name.encode("utf-8")) + 1:
+                    raise InvalidLayout("Overlapping Borland base list")
+                for i in range(1024):
+                    pos = td + table + i * 12
+                    child = read_pointer(pos, 4)
+                    if child == 0:
+                        break
+                    child, offset, attrs = read_record(pos, "IiI", 12)
+                    if attrs & ~31 or offset < 0 or offset >= size:
+                        raise InvalidLayout("Invalid Borland base entry")
+                    edges.append((child, offset, attrs, is_virtual))
+                else:
+                    raise InvalidLayout("Unterminated Borland base list")
+            self.nodes[td] = name, size, vfptr, flags, edges
+        return self.nodes[td]
+
+    def table(self, address):
+        subobject, group_back = read_record(address - 8, "2I", 8)
+        if group_back % 4 or group_back > 65536:
+            raise InvalidLayout("Invalid Borland vtable group offset")
+        primary = address - group_back
+        td, zero, back = read_record(primary - 12, "3I", 12)
+        if not td or zero or back:
+            raise InvalidLayout("Missing Borland primary vtable header")
+        name, size, root_vfptr, flags, _ = self.node(td)
+        if subobject >= size or root_vfptr < 0:
+            raise InvalidLayout("Invalid Borland vfptr offset")
+        bases = []
+        pending = [(td, None, 0, 0, False, frozenset())]
+        while pending:
+            child, parent, offset, attrs, virtual, path = pending.pop()
+            if child in path or len(bases) + len(pending) >= 1024:
+                raise InvalidLayout("Cyclic or oversized Borland hierarchy")
+            cname, _, _, _, edges = self.node(child)
+            i = len(bases)
+            bases.append(
+                dict(
+                    index=i,
+                    parent=parent,
+                    name=cname,
+                    type_descriptor=hex(child),
+                    offset=offset,
+                    virtual=virtual,
+                    attributes=attrs,
+                    indirect_virtual=virtual and bool(attrs & 8),
+                )
+            )
+            pending.extend(
+                (node, i, disp, control, v, path | {child})
+                for node, disp, control, v in reversed(edges)
+            )
+        return dict(
+            class_name=name,
+            type_descriptor=hex(td),
+            primary_table=hex(primary),
+            object_size=size,
+            vfptr_offset=subobject or root_vfptr,
+            attributes=flags,
+        ), bases
+
+
+class DigitalMarsRtti:
+    """Digital Mars Win32 type_info and its packed list of base offsets."""
+
+    def descriptor(self, td):
+        kind, count = read_record(td, "BH", 3)
+        if kind != 2 or count > 1024:
+            raise InvalidLayout("Invalid Digital Mars class descriptor")
+        return _display_name(td + 3 + count * 8), count
+
+    def table(self, address):
+        obj = read_pointer(address - 4, 4)
+        if not obj:
+            raise InvalidLayout("Missing Digital Mars type_info pointer")
+        vptr, td = read_record(obj, "2I", 8)
+        # Type_info describes itself through a two-way link to its runtime vtable.
+        meta = read_pointer(vptr, 4)
+        if not meta or read_pointer(meta, 4) != vptr:
+            raise InvalidLayout("Invalid Digital Mars type_info runtime vtable")
+        meta_td = read_pointer(meta + 4, 4)
+        if not meta_td or self.descriptor(meta_td)[0] not in (
+            "Type_info",
+            "std::type_info",
+        ):
+            raise InvalidLayout("Unknown Digital Mars type_info implementation")
+        name, count = self.descriptor(td)
+        bases = [dict(index=0, name=name, type_descriptor=hex(td), offset=0)]
+        for i in range(count):
+            pos = td + 3 + 8 * i
+            offset, child = read_record(pos, "iI", 8)
+            cname, _ = self.descriptor(child)
+            bases.append(
+                dict(index=i + 1, name=cname, offset=offset, type_descriptor=hex(child))
+            )
+        # Every table in a group can point to the exact same type_info object.
+        return dict(
+            class_name=name, type_descriptor=hex(td), type_info_object=hex(obj)
+        ), bases
+
+
+class Gnu2Rtti:
+    """Pre-Itanium GNU x86 thunk vtables. RTTI is initialized by a getter at runtime."""
+
+    def __init__(self):
+        self.nodes = {}
+
+    def node(self, getter):
+        if getter in self.nodes:
+            return self.nodes[getter]
+        import idautils
+        import idc
+        from itertools import islice
+
+        symbol = ida_name.get_ea_name(getter)
+        if not symbol.startswith("__tf"):
+            raise InvalidLayout("Missing GNU v2 type_info getter symbol")
+        raw = symbol[4:]
+        storage = ida_name.get_name_ea(ida_idaapi.BADADDR, "__ti" + raw)
+        if storage == ida_idaapi.BADADDR:
+            raise InvalidLayout("Missing GNU v2 type_info storage")
+        mask = (ida_name.MNG_LONG_FORM & ~ida_name.M_COMPILER) | ida_name.MT_GNU
+        pretty = ida_name.demangle_name("__vt_" + raw, mask) or raw
+        name = pretty.removesuffix("::`vtbl'")
+        helpers = {"__rtti_user": 2, "__rtti_si": 3, "__rtti_class": 4}
+        for pc in islice(idautils.FuncItems(getter), 256):
+            if idc.print_insn_mnem(pc) != "call":
+                continue
+            helper = ida_name.get_ea_name(idc.get_operand_value(pc, 0))
+            if helper not in helpers:
+                continue
+            args = []
+            cursor = pc
+            for _ in range(helpers[helper]):
+                cursor = idc.prev_head(cursor, getter)
+                if (
+                    cursor == ida_idaapi.BADADDR
+                    or idc.print_insn_mnem(cursor) != "push"
+                    or idc.get_operand_type(cursor, 0) != idc.o_imm
+                ):
+                    raise InvalidLayout("Unresolved GNU v2 RTTI constructor arguments")
+                args.append(idc.get_operand_value(cursor, 0))
+            if args[0] != storage or read_cstring(args[1]) != raw:
+                raise InvalidLayout("Inconsistent GNU v2 type_info initializer")
+            links = []
+            if helper == "__rtti_si":
+                links.append((args[2], 0, False, 1))
+            elif helper == "__rtti_class":
+                if not 1 <= args[3] <= 1024:
+                    raise InvalidLayout("Invalid GNU v2 RTTI base count")
+                for i in range(args[3]):
+                    child, word = read_record(args[2] + i * 8, "2I", 8)
+                    access = word >> 30
+                    if not access:
+                        raise InvalidLayout("Invalid GNU v2 base access")
+                    links.append(
+                        (child, word & 0x1FFFFFFF, bool(word & 0x20000000), access)
+                    )
+            self.nodes[getter] = (name, raw, storage, links)
+            return self.nodes[getter]
+        raise InvalidLayout("Missing GNU v2 RTTI initialization call")
+
+    def table(self, address):
+        top, getter = read_record(address, "iI", 8)
+        name, raw, storage, _ = self.node(getter)
+        pending = [(getter, None, 0, False, 1, frozenset())]
+        bases = []
+        while pending:
+            current, parent, offset, virtual, access, path = pending.pop()
+            if current in path or len(bases) + len(pending) >= 1024:
+                raise InvalidLayout("Cyclic or oversized GNU v2 hierarchy")
+            cname, craw, cell, edges = self.node(current)
+            index = len(bases)
+            bases.append(
+                dict(
+                    index=index,
+                    parent=parent,
+                    name=cname,
+                    raw_name=craw,
+                    type_descriptor=hex(cell),
+                    type_getter=hex(current),
+                    offset=offset,
+                    virtual=virtual,
+                    access=("public", "protected", "private")[access - 1],
+                )
+            )
+            for child, disp, v, a in reversed(edges):
+                csym = ida_name.get_ea_name(child)
+                if not csym.startswith("__ti"):
+                    raise InvalidLayout("Invalid GNU v2 base type link")
+                fn = ida_name.get_name_ea(ida_idaapi.BADADDR, "__tf" + csym[4:])
+                if fn == ida_idaapi.BADADDR:
+                    raise InvalidLayout("Missing GNU v2 base type getter")
+                pending.append((fn, index, disp, v, a, path | {current}))
+        return dict(
+            class_name=name,
+            raw_name=raw,
+            type_descriptor=hex(storage),
+            type_getter=hex(getter),
+            offset_to_top=top,
+            vfptr_offset=-top,
+            first_slot=hex(address + 8),
+        ), bases
+
+
 class TableParser:
     def __init__(self, width):
         self.width = width
         self.msvc = MsvcRtti(width)
         self.itanium = ItaniumRtti(width)
+        self.gnu2 = (
+            Gnu2Rtti()
+            if width == 4 and ida_ida.inf_get_procname() == "metapc"
+            else None
+        )
+        self.decoders = [("msvc", self.msvc), ("itanium", self.itanium)]
+        if width == 4 and ida_ida.inf_get_procname() == "metapc":
+            self.decoders.extend(
+                [
+                    ("watcom", WatcomRtti()),
+                    ("borland", BorlandRtti()),
+                    ("digital_mars", DigitalMarsRtti()),
+                ]
+            )

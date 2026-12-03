@@ -18,6 +18,7 @@ CASES = (
     "vc2005-x86",
     "vc2005-x64",
     "gcc9-elf",
+    "gcc48-elf",
     "musl32-elf",
     "arm64-elf",
     "clang-cl-x64",
@@ -52,11 +53,12 @@ def compile_fixture(case, folder):
         src_path = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
         compiler = "clang++" if case.startswith("clang") else "g++"
         cross = case in ("musl32-elf", "arm64-elf")
-        if cross or case.startswith("gcc9"):
+        if cross or case.startswith(("gcc9", "gcc48")):
             setting = {
                 "musl32-elf": "CPP_WSL_MUSL32_CXX",
                 "arm64-elf": "CPP_WSL_ARM64_CXX",
                 "gcc9-elf": "CPP_WSL_LEGACY_CXX",
+                "gcc48-elf": "CPP_WSL_GCC48",
             }[case]
             compiler = os.environ.get(setting)
             if not compiler:
@@ -549,3 +551,45 @@ def test_cpp_symbol_pages_and_invalid_links(case, tmp_path, monkeypatch):
         ), bad
         c.python(f"import ida_bytes\nida_bytes.put_bytes({damage},{old!r})")
         assert c.call("cpp_evidence", addr=hex(ea))["bases"] == table["bases"]
+
+
+def test_historical_gnu_runtime(tmp_path, monkeypatch):
+    """Use ELF dynamic symbols in the original Ubuntu libstdc++ 6.0.18 as an oracle."""
+    if not os.environ.get("CPP_WSL_HISTORIC_LIB") or not os.environ.get(
+        "CPP_WSL_DISTRO"
+    ):
+        pytest.skip(
+            "set CPP_WSL_HISTORIC_LIB to the historic libstdc++.so and CPP_WSL_DISTRO"
+        )
+    wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
+    binary = tmp_path / "runtime.so"
+    run([*wsl, "cp", os.environ["CPP_WSL_HISTORIC_LIB"], binary.name], tmp_path)
+    names = {}
+    for line in run(
+        [*wsl, "nm", "-D", "--defined-only", binary.name], tmp_path
+    ).splitlines():
+        fields = line.split()
+        if len(fields) == 3:
+            names[fields[2].split("@")[0]] = int(fields[0], 16)
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    with gui(binary, load_exports=False) as c:
+        base = int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
+        row = c.call("cpp_evidence", addr=hex(base + names["_ZTVSt8bad_cast"] + 16))
+        assert (
+            row["class_name"] == "std::bad_cast" and row["evidence"] == "itanium_rtti"
+        ), row
+        assert [(b["name"], b["parent"]) for b in row["bases"]] == [
+            ("std::bad_cast", None),
+            ("std::exception", 0),
+        ]
+        integer = c.call(
+            "cpp_evidence", addr=hex(base + names["_ZTIi"]), scope="symbols"
+        )
+        assert integer["type_kind"] == "fundamental" and integer["raw_name"] == "i", (
+            integer
+        )
+        pointer = c.call(
+            "cpp_evidence", addr=hex(base + names["_ZTIPKi"]), scope="symbols"
+        )
+        assert pointer["type_kind"] == "pointer" and pointer["qualifier_flags"] & 1
+        assert int(pointer["pointee"], 16) == base + names["_ZTIi"]
