@@ -118,8 +118,8 @@ IDALIB_TOOL_SCHEMAS: list[dict] = [
     {
         "name": "idalib_close",
         "description": (
-            "Close a headless idalib session and terminate its worker process. "
-            "The instance is removed from the registry."
+            "Close a headless session owned by this manager. Normal shutdown saves the IDB. "
+            "An unresponsive worker can be terminated after a timeout. The manager removes the instance after it exits."
         ),
         "inputSchema": {
             "type": "object",
