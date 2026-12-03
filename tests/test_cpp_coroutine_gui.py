@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(
 COMPILERS = ["CPP_WSL_CLANG22", "CPP_WSL_CLANG23", "CPP_WSL_GCC15", "CPP_WSL_GCC16"]
 
 
-def build(compiler, tmp_path, pie=False):
+def build(compiler, tmp_path, pie=False, optimization="-O2"):
     if not os.environ.get(compiler):
         pytest.skip("set " + compiler)
     wsl = ["wsl", "-d", os.environ.get("CPP_WSL_DISTRO", "Ubuntu"), "--exec"]
@@ -26,7 +26,7 @@ def build(compiler, tmp_path, pie=False):
             *wsl,
             os.environ[compiler],
             "-std=c++20",
-            "-O2",
+            optimization,
             *(["-fPIE", "-pie"] if pie else ["-fno-pie", "-no-pie"]),
             src,
             "-o",
@@ -135,8 +135,9 @@ def test_coroutine_entries(compiler, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("compiler", COMPILERS)
 @pytest.mark.parametrize("pie", [False, True], ids=["exec", "pie"])
-def test_stripped_coroutine(compiler, pie, tmp_path, monkeypatch):
-    wsl, states, symbols = build(compiler, tmp_path, pie)
+@pytest.mark.parametrize("optimization", ["-O2", "-O3", "-Os"])
+def test_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch):
+    wsl, states, symbols = build(compiler, tmp_path, pie, optimization)
     bias = states["factory"][0] - symbols["_Z8sequencei"]
     assert bool(bias) == pie
     states = {
@@ -179,7 +180,17 @@ def test_stripped_coroutine(compiler, pie, tmp_path, monkeypatch):
                     row,
                 )
                 assert expected.items() <= row["coroutine"].items()
-                assert row["coroutine"]["evidence"] == "coroutine_instructions"
+                details = row["coroutine"]
+                assert details["evidence"] == "coroutine_instructions"
+                if compiler.startswith("CPP_WSL_GCC"):
+                    expected_destroy = (
+                        "state_bit_and_sized_delete"
+                        if optimization == "-O3"
+                        else "state_bit_and_actor"
+                    )
+                else:
+                    expected_destroy = "sized_delete"
+                assert details["destroy_evidence"] == expected_destroy
         assert (
             not client.call("cpp_evidence", addr=hex(snapshot))
             .get("kind", "")
@@ -210,9 +221,34 @@ def test_stripped_coroutine(compiler, pie, tmp_path, monkeypatch):
         save_and_verify(client, saved)
     with live_session(saved, load_exports=False) as client:
         store = verify(client)
-        # Change the immediate in the completion store from zero to one.
+        # Corrupt the delete size or the state bit in the destroy helper.
+        operand = int(
+            client.python(
+                f"import ida_ua,idautils\ni=idautils.DecodeInstruction({destroy})\n"
+                "if i.ops[1].type != ida_ua.o_imm: i=idautils.DecodeInstruction(i.ea+i.size)\n"
+                "assert i.ops[1].type == ida_ua.o_imm and i.ops[1].offb\nprint(i.ea+i.ops[1].offb)"
+            )
+        )
         client.python(
-            f"import ida_bytes,idautils\ni=idautils.DecodeInstruction({store})\nassert i.ops[1].offb and i.ops[1].value == 0\nida_bytes.patch_byte({store}+i.ops[1].offb,1)"
+            f"import ida_bytes\nida_bytes.patch_byte({operand},ida_bytes.get_byte({operand})^2)"
+        )
+        assert (
+            client.call(
+                "cpp_evidence", addr=hex(snapshot), include_candidates=True
+            ).get("kind")
+            != "coroutine_frame_candidate"
+        )
+        client.python(f"import ida_bytes\nida_bytes.revert_byte({operand})")
+        assert (
+            client.call(
+                "cpp_evidence", addr=hex(snapshot), include_candidates=True
+            ).get("kind")
+            == "coroutine_frame_candidate"
+        )
+        # Redirect the store from [rdi] to [rsi]. This also covers GCC -Os,
+        # which clears a register and stores it in the frame.
+        client.python(
+            f"import ida_bytes,idautils\ni=idautils.DecodeInstruction({store})\nassert i.ops[0].reg == 7 and ida_bytes.get_byte({store}+2) & 0xC7 == 7\nida_bytes.patch_byte({store}+2,ida_bytes.get_byte({store}+2)-1)"
         )
         for ea, scope in (
             (snapshot, "auto"),

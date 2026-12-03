@@ -14,6 +14,8 @@ from .cpp_rtti import read_pointer
 
 # Processor-module numbers for the SysV argument and return registers.
 RAX, RSP, RSI, RDI = 0, 4, 6, 7
+_FRAME = object()
+_CALLEE_SAVED = (3, 5, 12, 13, 14, 15)  # RBX, RBP and R12--R15
 
 
 def _insn(ea):
@@ -37,11 +39,37 @@ def _runtime(op, symbol):
     return op.type == ua.o_near and ida_name.get_ea_name(op.addr).lstrip(".") == symbol
 
 
+def _after_initial_suspend(pc, regs, size):
+    # GCC -Os releases the factory's temporary reference after the initial
+    # resume. Follow the branch that returns the still-live handle.
+    dec = _insn(pc)
+    if not dec or dec.get_canon_mnem() != "dec":
+        return None
+    field = dec.ops[0]
+    offset = _field(field, field.reg)
+    if (
+        regs.get(field.reg) is not _FRAME
+        or field.dtype != ua.dt_word
+        or offset is None
+        or not 16 <= offset <= size - 2
+    ):
+        return None
+    branch = _insn(pc + dec.size)
+    if (
+        branch
+        and branch.get_canon_mnem() == "jnz"
+        and branch.ops[0].type == ua.o_near
+        and pc < branch.ops[0].addr < pc + 128
+    ):
+        return branch.ops[0].addr
+
+
 def _factory(ea):
-    """Trace the two header words from operator new to a straight-line return."""
+    """Trace the two header words from operator new to the returned frame."""
     regs = {}
     slots = [None, None]
     size = None
+    started = False
     pc = ea
     for _ in range(48):
         insn = _insn(pc)
@@ -51,15 +79,32 @@ def _factory(ea):
         m = insn.get_canon_mnem()
         dst, src = insn.ops[0], insn.ops[1]
         if m == "call":
-            if size is not None or not _runtime(dst, "_Znwm"):
+            if size is not None:
+                if (
+                    started
+                    or dst.type != ua.o_near
+                    or slots[0] != dst.addr
+                    or not slots[1]
+                    or regs.get(RDI) is not _FRAME
+                ):
+                    return None
+                regs = {r: v for r, v in regs.items() if r in _CALLEE_SAVED}
+                pc = _after_initial_suspend(pc, regs, size)
+                if pc is None:
+                    return None
+                started = True
+                continue
+            if not _runtime(dst, "_Znwm"):
                 return None
             size = regs.get(RDI)
             if not isinstance(size, int) or size < 16:
                 return None
             regs.clear()
+            regs[RAX] = _FRAME
         elif m in ("ret", "retn"):
             if (
                 size
+                and regs.get(RAX) is _FRAME
                 and all(isinstance(s, int) and s and _insn(s) for s in slots)
                 and len({ea, *slots}) == 3
             ):
@@ -76,8 +121,6 @@ def _factory(ea):
             if m != "endbr64" and dst.type != ua.o_reg:
                 return None
             if m == "pop":
-                if size and dst.reg == RAX:
-                    return None
                 regs.pop(dst.reg, None)
         elif m in ("mov", "lea", "movq", "movhps", "punpcklqdq", "movups", "movaps"):
             if src.type == ua.o_imm:
@@ -95,8 +138,10 @@ def _factory(ea):
             else:
                 value = None
             if dst.type == ua.o_reg:
-                if size and dst.reg == RAX:
-                    return None
+                if value is _FRAME and (
+                    m != "mov" or dst.dtype != ua.dt_qword or src.dtype != ua.dt_qword
+                ):
+                    value = None
                 if m in ("movhps", "punpcklqdq"):
                     value = (regs.get(dst.reg), value)
                 if ua.get_dtype_size(dst.dtype) not in (4, 8, 16):
@@ -105,7 +150,9 @@ def _factory(ea):
                     value &= 0xFFFFFFFF
                 regs[dst.reg] = value
             elif size:
-                offset = _field(dst, RAX)
+                if regs.get(dst.reg) is not _FRAME:
+                    return None
+                offset = _field(dst, dst.reg)
                 width = ua.get_dtype_size(dst.dtype)
                 if offset is None or offset + width > size:
                     return None
@@ -120,25 +167,120 @@ def _factory(ea):
     return None
 
 
+def _reachable(entry, pending):
+    """Walk known code paths while RDI still holds the incoming frame."""
+    owner = ida_funcs.get_func(entry)
+    seen = set()
+    while pending and len(seen) < 128:
+        pc = pending.pop()
+        if pc in seen or not entry <= pc < entry + 1024:
+            continue
+        seen.add(pc)
+        target_owner = ida_funcs.get_func(pc)
+        if target_owner and (not owner or owner.start_ea != target_owner.start_ea):
+            continue
+        insn = _insn(pc)
+        if not insn:
+            continue
+        m = insn.get_canon_mnem()
+        dst = insn.ops[0]
+        yield insn
+        if m.startswith("j"):
+            if dst.type == ua.o_near:
+                pending.append(dst.addr)
+            if m == "jmp":
+                continue
+        elif m not in (
+            "mov",
+            "movzx",
+            "cmp",
+            "test",
+            "inc",
+            "add",
+            "sub",
+            "nop",
+            "lea",
+            "xor",
+            "and",
+            "or",
+        ):
+            continue
+        elif (
+            dst.type == ua.o_reg
+            and m not in ("cmp", "test")
+            and dst.reg in (RDI, ida_idp.str2reg("dil"))
+        ):
+            # A write to any alias of RDI loses the original frame argument.
+            continue
+        pending.append(pc + insn.size)
+
+
+def _sized_delete(insn, size):
+    if not insn or insn.get_canon_mnem() != "mov":
+        return False
+    dst, src = insn.ops[0], insn.ops[1]
+    if (
+        dst.type != ua.o_reg
+        or dst.reg != RSI
+        or dst.dtype != ua.dt_dword
+        or src.type != ua.o_imm
+        or src.value != size
+    ):
+        return False
+    jump = _insn(insn.ea + insn.size)
+    return bool(
+        jump and jump.get_canon_mnem() == "jmp" and _runtime(jump.ops[0], "_ZdlPvm")
+    )
+
+
 def _destroy(resume, destroy, size):
     insn = _insn(destroy)
     if not insn:
         return None
     dst, src = insn.ops[0], insn.ops[1]
-    jump = _insn(destroy + insn.size)
-    if not jump or jump.get_canon_mnem() != "jmp":
-        return None
-    target = jump.ops[0]
-    if (
-        insn.get_canon_mnem() == "mov"
-        and dst.type == ua.o_reg
-        and dst.reg == RSI
-        and dst.dtype == ua.dt_dword
-        and src.type == ua.o_imm
-        and src.value == size
-        and _runtime(target, "_ZdlPvm")
-    ):
+    if _sized_delete(insn, size):
         return "sized_delete", None
+    following = _insn(destroy + insn.size)
+    if not following:
+        return None
+    if (
+        insn.get_canon_mnem() == "movzx"
+        and dst.type == ua.o_reg
+        and dst.reg == RAX
+        and src.dtype == ua.dt_word
+    ):
+        state = _field(src, RDI)
+        if state is None or not 16 <= state <= size - 2:
+            return None
+        bit, one = following.ops[0], following.ops[1]
+        if (
+            following.get_canon_mnem() != "or"
+            or bit.type != ua.o_reg
+            or bit.reg != RAX
+            or bit.dtype != ua.dt_dword
+            or one.type != ua.o_imm
+            or one.value != 1
+        ):
+            return None
+        write = _insn(following.ea + following.size)
+        if not (
+            write
+            and write.get_canon_mnem() == "mov"
+            and _field(write.ops[0], RDI) == state
+            and write.ops[0].dtype == ua.dt_word
+            and write.ops[1].type == ua.o_reg
+            and write.ops[1].reg == RAX
+        ):
+            return None
+        if any(
+            _sized_delete(step, size)
+            for step in _reachable(destroy, [write.ea + write.size])
+        ):
+            return "state_bit_and_sized_delete", state
+        return None
+    if following.get_canon_mnem() != "jmp":
+        return None
+    target = following.ops[0]
     state = _field(dst, RDI)
     if (
         insn.get_canon_mnem() == "or"
@@ -178,15 +320,26 @@ def _completion(resume, state, size):
         ):
             pc += move.size
     elif (
-        first.get_canon_mnem() != "movzx"
+        (first.get_canon_mnem(), src.dtype)
+        not in (("movzx", ua.dt_word), ("mov", ua.dt_dword))
         or dst.type != ua.o_reg
         or dst.reg != RAX
-        or src.dtype != ua.dt_word
         or _field(src, RDI) != state
     ):
         return None
     else:
         test = _insn(pc)
+        if (
+            test
+            and test.get_canon_mnem() == "mov"
+            and test.ops[0].type == ua.o_reg
+            and test.ops[0].reg not in (RAX, RDI)
+            and test.ops[0].dtype == ua.dt_qword
+            and test.ops[1].type == ua.o_reg
+            and test.ops[1].reg == RDI
+        ):
+            pc += test.size
+            test = _insn(pc)
         if not (
             test
             and test.get_canon_mnem() == "test"
@@ -205,19 +358,8 @@ def _completion(resume, state, size):
     ):
         return None
     pending = [branch.ops[0].addr, pc + branch.size]
-    owner = ida_funcs.get_func(resume)
-    seen = set()
-    while pending and len(seen) < 128:
-        pc = pending.pop()
-        if pc in seen or not resume <= pc < resume + 1024:
-            continue
-        seen.add(pc)
-        target_owner = ida_funcs.get_func(pc)
-        if target_owner and (not owner or owner.start_ea != target_owner.start_ea):
-            continue
-        insn = _insn(pc)
-        if not insn:
-            continue
+    for insn in _reachable(resume, pending):
+        pc = insn.ea
         m = insn.get_canon_mnem()
         dst, src = insn.ops[0], insn.ops[1]
         if (
@@ -228,34 +370,23 @@ def _completion(resume, state, size):
             and src.value == 0
         ):
             return pc
-        if m.startswith("j"):
-            if dst.type == ua.o_near:
-                pending.append(dst.addr)
-            if m == "jmp":
-                continue
-        elif m not in (
-            "mov",
-            "movzx",
-            "cmp",
-            "test",
-            "inc",
-            "add",
-            "sub",
-            "nop",
-            "lea",
-            "xor",
-            "and",
-            "or",
+        if (
+            m == "xor"
+            and dst.type == src.type == ua.o_reg
+            and dst.reg == src.reg
+            and dst.dtype in (ua.dt_dword, ua.dt_qword)
         ):
-            continue
-        elif (
-            dst.type == ua.o_reg
-            and m not in ("cmp", "test")
-            and dst.reg in (RDI, ida_idp.str2reg("dil"))
-        ):
-            # A write to any alias of RDI loses the original frame argument.
-            continue
-        pending.append(pc + insn.size)
+            store = _insn(pc + insn.size)
+            if (
+                store
+                and store.get_canon_mnem() == "mov"
+                and _field(store.ops[0], RDI) == 0
+                and store.ops[0].dtype == ua.dt_qword
+                and store.ops[1].type == ua.o_reg
+                and store.ops[1].reg == dst.reg
+                and dst.reg != RDI
+            ):
+                return pc + insn.size
     return None
 
 
