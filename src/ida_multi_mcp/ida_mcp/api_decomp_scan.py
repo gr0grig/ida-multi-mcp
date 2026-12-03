@@ -39,6 +39,8 @@ GROUPS = {
     ),
     "data": ("global_name", "absolute_memory", "untyped_constant"),
     "prototypes": (
+        "function_prototype",
+        "callback_prototype",
         "return_cast",
         "call_signature",
         "argument_type",
@@ -271,6 +273,22 @@ def _target_type(t):
     return t.get_ptrarr_object() if t.is_ptr_or_array() else t
 
 
+def _function_details(tif):
+    func = tif.get_pointed_object() if tif.is_funcptr() else tif
+    details = ida_typeinf.func_type_data_t()
+    if func.is_func() and func.get_func_details(details, ida_typeinf.GTD_NO_ARGLOCS):
+        return details
+    return None
+
+
+def _declared_type(ea):
+    tif = ida_typeinf.tinfo_t()
+    # IDA also caches guesses in the IDB. USERTI covers both user and library declarations.
+    if ida_nalt.is_userti(ea):
+        ida_nalt.get_tinfo(tif, ea)
+    return tif
+
+
 def _accessed_bitfield(e):
     """Match the exact declared bit range of a masked access to a typed record."""
     bits = e.type.get_size() * 8
@@ -462,6 +480,7 @@ class Inspection:
         self.mutable = set()
         self.parents = {}
         self.jump_warnings = set()
+        self.callback_subjects = set()
 
     def add(self, rule, ea, evidence, *, status="review", subject=""):
         if rule not in self.selected or (
@@ -519,6 +538,19 @@ class Inspection:
                     pos = ida_problems.get_problem(kind, pos + 1)
 
     def inspect(self):
+        if self.selected & {"function_prototype", "callback_prototype"}:
+            entry_type = _declared_type(self.ea)
+            self.prototype = (
+                _function_details(entry_type) if entry_type.is_func() else None
+            )
+            if not entry_type.is_func():
+                self.add(
+                    "function_prototype",
+                    self.ea,
+                    "No applied function prototype at the function entry",
+                )
+        if self.selected == {"function_prototype"}:
+            return None
         if "ida_problem" in self.selected:
             self.problem_list()
         name = ida_funcs.get_func_name(self.ea)
@@ -553,6 +585,11 @@ class Inspection:
             return reason
         self.cf.get_pseudocode()  # materializes item indexes and late warnings
         self.locals = self.cf.get_lvars()
+        if "callback_prototype" in self.selected:
+            self.argument_types = {
+                idx: ida_typeinf.tinfo_t(arg.type)
+                for idx, arg in zip(self.cf.argidx, self.prototype or ())
+            }
         for w in self.cf.get_warnings():
             if w.id == hx.WARN_JUMPOUT:
                 rule = "jumpout"
@@ -820,6 +857,18 @@ class Inspection:
                     )
         elif op == hx.cot_asg:
             left, right = _bare(e.x), _bare(e.y)
+            if "callback_prototype" in self.selected and (
+                e.y.type.is_funcptr() or right.type.is_funcptr() or right.type.is_func()
+            ):
+                target = _bare(right.x) if right.op == hx.cot_ref else right
+                expected = (
+                    _declared_type(target.obj_ea) if target.op == hx.cot_obj else None
+                )
+                if expected is not None and not (
+                    expected.is_func() or expected.is_funcptr()
+                ):
+                    expected = None
+                self.check_callback(left, e, expected)
             if left.op == hx.cot_var:
                 self.writes.add(left.v.idx)
                 if right.op in (hx.cot_call, hx.cot_ref):
@@ -971,6 +1020,8 @@ class Inspection:
 
     def cast(self, e):
         source = _bare(e.x)
+        if "callback_prototype" in self.selected and e.type.is_funcptr():
+            self.check_callback(source, e)
         if e.type.is_ptr() and _target_type(e.type).is_udt():
             if (
                 source.op == hx.cot_call
@@ -1001,6 +1052,78 @@ class Inspection:
                         self.anchor(e),
                         f"Object typed {source.type} used as {e.type}; neither record contains the other at offset zero: {_text(e, self.cf)}",
                     )
+
+    def callback_storage(self, expr):
+        source = _bare(expr)
+        if source.op == hx.cot_ref:
+            source = _bare(source.x)
+        if source.op == hx.cot_var:
+            idx = source.v.idx
+            var = self.locals[idx]
+            declared = var.type() if var.has_user_type else self.argument_types.get(idx)
+            subject = f"{'argument' if var.is_arg_var else 'local'} {var.name or idx}"
+        elif source.op == hx.cot_obj:
+            func = ida_funcs.get_func(source.obj_ea)
+            code = func is not None and func.start_ea == source.obj_ea
+            declared = _declared_type(source.obj_ea)
+            name = ida_name.get_ea_name(source.obj_ea) or hex(source.obj_ea)
+            subject = f"{'function' if code else 'global'} {name}"
+        elif source.op == hx.cot_call:
+            callee = _bare(source.x)
+            if callee.op != hx.cot_obj:
+                return "", None
+            details = _function_details(_declared_type(callee.obj_ea))
+            declared = details.rettype if details is not None else None
+            name = ida_name.get_ea_name(callee.obj_ea) or hex(callee.obj_ea)
+            subject = f"return of {name}"
+        elif source.op in (hx.cot_memptr, hx.cot_memref):
+            owner = _target_type(source.x.type)
+            if not owner.is_udt():
+                return "", None
+            _, member = (
+                owner.get_udm(source.m)
+                if owner.is_union()
+                else owner.get_udm_by_offset(source.m * 8)
+            )
+            if not member:
+                return "", None
+            declared = member.type
+            subject = f"field {owner.get_final_type_name() or owner}.{member.name}"
+        elif source.op in (hx.cot_ptr, hx.cot_idx):
+            _, base = self.callback_storage(source.x)
+            declared = (
+                _target_type(base)
+                if base is not None and base.is_ptr_or_array()
+                else None
+            )
+            subject = f"slot {_text(source, self.cf)}"
+        else:
+            return "", None
+        # The member or function-detail wrapper owns its tinfo_t.
+        if declared is None or declared.empty():
+            return subject, None
+        return subject, ida_typeinf.tinfo_t(declared)
+
+    def check_callback(self, expr, use, expected=None):
+        subject, declared = self.callback_storage(expr)
+        if not subject:
+            return
+        if declared is not None and (declared.is_funcptr() or declared.is_func()):
+            if expected is None or _target_type(declared).equals_to(
+                _target_type(expected)
+            ):
+                return
+            evidence = (
+                f"{subject} declared as {declared}; callback use requires {expected}"
+            )
+        else:
+            evidence = (
+                f"{subject} used as a callback without an applied callable prototype"
+            )
+        key = subject, evidence
+        if key not in self.callback_subjects:
+            self.callback_subjects.add(key)
+            self.add("callback_prototype", self.anchor(use), evidence, subject=subject)
 
     def call(self, e):
         target = _bare(e.x)
@@ -1042,6 +1165,18 @@ class Inspection:
                 ):
                     self.writes.add(arg.v.idx)
             return
+        if "callback_prototype" in self.selected:
+            func = (
+                ida_funcs.get_func(target.obj_ea) if target.op == hx.cot_obj else None
+            )
+            if func is None or func.start_ea != target.obj_ea:
+                self.check_callback(target, e)
+            _, callee_type = self.callback_storage(target)
+            params = _function_details(callee_type) if callee_type is not None else None
+            if params is not None:
+                for arg, param in zip(e.a, params):
+                    if param.type.is_funcptr():
+                        self.check_callback(arg, e, param.type)
         if target.op == hx.cot_ptr:
             addr = _bare(target.x)
             base = _bare(addr.x) if addr.op in (hx.cot_add, hx.cot_idx) else addr

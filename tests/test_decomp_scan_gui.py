@@ -25,6 +25,47 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+# Each mapping is asserted against findings from a native fixture at the indicated repair stage.
+RECOVERY_CASES = {
+    "record": {
+        "raw_record": "raw_fields argument_name",
+        "dispatch": "virtual_slot",
+        "init_object": "method_table object_type global_name",
+        "flags": "untyped_constant local_name partial_value",
+        "byte_slice": "packed_bits",
+        "read_global": "global_name warning",
+        "array_sum": "pointer_stride",
+    },
+    "abi": {
+        "consume": "field_type",
+        "fetch": "absolute_memory",
+        "field_array": "pointer_stride",
+        "single_field": "raw_fields",
+        "forwarded": "argument_type",
+        "returned": "return_cast",
+        "read_word": "table_element",
+        "plus_reg": "uninitialized_local",
+        "pop_two": "call_signature",
+        "narrow_result": "return_width",
+        "do_x87": "noreturn",
+    },
+    "conflicting_types": {
+        "forwarded": "type_conflict",
+        "get_pair": "register_argument",
+    },
+    "boundaries": {"branch": "jumpout ida_problem"},
+    "codegen": {
+        "from_words": "bit_coercion",
+        "inspect_bcd": "inline_assembly",
+        "inspect_segment": "inline_assembly",
+        "mixed_halves": "partial_value",
+    },
+    "renamed": {"typed_record": "function_name"},
+    "callbacks": {"via_argument": "function_prototype callback_prototype"},
+    "failure": {"long_body": "decompile_failed"},
+}
+
+
 class Client:
     def __init__(self, instance):
         self.instance = instance
@@ -57,7 +98,7 @@ class Client:
 
     def scan(self, **args):
         result = self.call("decomp_scan", count=100, **args)
-        assert not result["errors"], result
+        assert not result["errors"], result["errors"]
         return result
 
     def declare(self, *decls):
@@ -82,7 +123,8 @@ class Client:
         return self.call("decompile", addr=self.exports[name])["code"]
 
     def verify_findings(self, expected, **kwargs):
-        result = self.scan(include_remnants=True, **kwargs)
+        result = self.scan(include_remnants=True, limit=500, **kwargs)
+        assert result["next_finding_offset"] is None and result["next_offset"] is None
         for func, rules in expected.items():
             found = {
                 f["rule"]
@@ -713,17 +755,7 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
     src = build("decomp_scan")
     saved = tmp_path / "restored.i64"
     with gui(src) as c:
-        before = c.verify_findings(
-            {
-                "raw_record": "raw_fields argument_name",
-                "dispatch": "virtual_slot",
-                "init_object": "method_table object_type global_name",
-                "flags": "untyped_constant local_name partial_value",
-                "byte_slice": "packed_bits",
-                "read_global": "global_name warning",
-                "array_sum": "pointer_stride",
-            }
-        )
+        before = c.verify_findings(RECOVERY_CASES["record"])
         names = c.scan(kinds="names", addrs=c.exports["read_global"])
         (global_row,) = [f for f in names["findings"] if f["rule"] == "global_name"]
         assert (
@@ -737,16 +769,35 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
         )
         schema = next(
             t
-            for t in c.server.server.registry.methods["tools/list"]()["tools"]
+            for t in c.server._discover_ida_tools(
+                InstanceRegistry().get_instance(c.instance)
+            )
             if t["name"] == "decomp_scan"
         )
         jsonschema.validate(before, schema["outputSchema"])
+        selectors = schema["inputSchema"]["properties"]["kinds"]["description"]
+        advertised = {
+            r
+            for group in re.findall(r"\w+: ([a-z_, ]+)", selectors)
+            for r in group.split(", ")
+        }
+        exercised = {
+            rule
+            for case in RECOVERY_CASES.values()
+            for rules in case.values()
+            for rule in rules.split()
+        }
+        assert exercised == advertised
         for name in ("get_dword_4_fixture", "raw_record"):
             result = c.call(
                 "rename",
                 batch={"func": {"addr": c.exports["raw_record"], "name": name}},
             )
             assert result["func"][0]["ok"]
+            if name == "get_dword_4_fixture":
+                c.verify_findings(
+                    RECOVERY_CASES["renamed"], addrs=c.exports["typed_record"]
+                )
             names = c.scan(addrs=c.exports["typed_record"], kinds="function_name")
             assert bool(names["findings"]) == (name == "get_dword_4_fixture")
         assert c.scan(addrs=[])["functions_total"] == 0
@@ -763,22 +814,26 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
             "decomp_scan", addrs=["no_such_scan_symbol", c.exports["raw_record"]]
         )
         assert len(missing["errors"]) == 1 and missing["counts"]["raw_fields"] == 1
-        first = c.call("decomp_scan", count=1)
-        assert (
-            first["next_offset"] == 1
-            and c.call("decomp_scan", offset=1, count=1)["next_offset"] == 2
-        )
-
-        page = c.scan(addrs=[c.exports["raw_record"], c.exports["flags"]], limit=1)
-        next_page = c.scan(
-            addrs=[c.exports["raw_record"], c.exports["flags"]],
-            limit=1,
-            finding_offset=page["next_finding_offset"],
-        )
-        assert (
-            next_page["counts"] == page["counts"]
-            and next_page["findings"] != page["findings"]
-        )
+        # Reconstruct the unpaginated scan, including function pages with no matching findings.
+        full = c.scan(kinds="data", limit=500)
+        rows = []
+        offset = 0
+        while offset is not None:
+            finding_offset = 0
+            while finding_offset is not None:
+                page = c.call(
+                    "decomp_scan",
+                    kinds="data",
+                    offset=offset,
+                    count=2,
+                    finding_offset=finding_offset,
+                    limit=1,
+                )
+                assert not page["errors"]
+                rows.extend(page["findings"])
+                finding_offset = page["next_finding_offset"]
+            offset = page["next_offset"]
+        assert rows == full["findings"] and len(rows) == full["findings_total"]
         c.declare(
             "struct Record { int tag; int left; short key; short delta; int spare; int right; };",
             "struct Object; struct MethodTable { int (__cdecl *inc)(Object *, int); int (__cdecl *dec)(Object *, int); }; struct Object { MethodTable *methods; };",
@@ -833,19 +888,32 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
                 }
             },
         )["local"][0]["ok"]
-        assert c.scan()["findings_total"] == 0
-        assert "record->left" in c.code(
-            "raw_record"
-        ) and "self->methods->dec" in c.code("dispatch")
+
+        def verify_record(client):
+            for name, fragments in {
+                "raw_record": ("record->left", "record->delta"),
+                "dispatch": ("self->methods->dec",),
+                "init_object": ("self->methods = &arithmetic_methods",),
+                "read_global": ("return current_state",),
+                "flags": ("SecondKind", "kind_index"),
+                "array_sum": ("values[index + 2]",),
+            }.items():
+                body = client.code(name)
+                assert all(fragment in body for fragment in fragments), (name, body)
+            result = client.scan()
+            assert (
+                result["functions_scanned"] == before["functions_total"]
+                and result["findings_total"] == 0
+            )
+            assert client.scan(include_remnants=True)["counts"] == {
+                "packed_bits": 1,
+                "partial_value": 1,
+            }
+
+        verify_record(c)
         save_and_verify(c, saved)
     with gui(saved) as c:
-        assert c.scan()["findings_total"] == 0
-        assert "record->delta" in c.code("raw_record")
-        assert "SecondKind" in c.code("flags")
-        assert c.scan(include_remnants=True)["counts"] == {
-            "packed_bits": 1,
-            "partial_value": 1,
-        }
+        verify_record(c)
 
 
 def test_unnamed_database_globals(build, tmp_path):
@@ -854,6 +922,8 @@ def test_unnamed_database_globals(build, tmp_path):
     base = 0x30000000
     with gui(src) as c:
         assert not c.scan(kinds="names", addrs=c.exports["fetch"])["findings"]
+        absolute = c.scan(kinds="absolute_memory", addrs=c.exports["fetch_limit"])
+        assert [f["status"] for f in absolute["findings"]] == ["review"], absolute
         c.python(f"""import ida_segment, ida_bytes, ida_name, ida_nalt, idautils
 ea = {base}
 assert ida_segment.add_segm(0, ea, ea + 0x100, "test_globals", "DATA")
@@ -861,7 +931,7 @@ assert ida_bytes.create_dword(ea, 4)
 assert ida_bytes.create_dword(ea+4, 4)
 assert ida_bytes.create_dword(ea+8, 4)
 assert ida_name.set_name(ea+8, "existing_total")
-assert not ida_name.get_ea_name(ea) and not list(idautils.DataRefsTo(ea))
+assert not ida_name.get_ea_name(ea+4) and not list(idautils.DataRefsTo(ea+4))
 assert ida_segment.add_segm(0, 0x300, 0x400, "test_bss", "BSS")
 assert ida_bytes.create_dword(0x3fc, 4)
 ida_bytes.put_bytes(ea+16, b"example\\0")
@@ -871,15 +941,20 @@ assert ida_bytes.create_strlit(ea+16, 8, ida_nalt.STRTYPE_C)
         assert [
             f["global_ea"] for f in scoped["findings"] if f["rule"] == "global_name"
         ] == ["0x3fc"]
+
         # The default database pass reaches objects which have no ctree or xref.
-        cursor = ""
-        all_globals = set()
-        while True:
-            page = c.scan(kinds="globals", global_start=cursor, limit=500)
-            all_globals.update(row["global_ea"] for row in page["findings"])
-            cursor = page["next_global_start"]
-            if cursor is None:
-                break
+        def globals_in_db(client):
+            cursor = ""
+            found = set()
+            while True:
+                page = client.scan(kinds="globals", global_start=cursor, limit=500)
+                assert page["next_finding_offset"] is None
+                found.update(row["global_ea"] for row in page["findings"])
+                cursor = page["next_global_start"]
+                if cursor is None:
+                    return found
+
+        all_globals = globals_in_db(c)
         assert {hex(base), hex(base + 4), "0x3fc"} <= all_globals
         assert not ({hex(base + 8), hex(base + 16)} & all_globals)
         args = dict(kinds="globals", global_start=hex(base), count=2, limit=1)
@@ -900,24 +975,57 @@ assert ida_bytes.create_strlit(ea+16, 8, ida_nalt.STRTYPE_C)
             "rename",
             batch={
                 "data": [
-                    {"old": hex(base), "new": "pending_total"},
+                    {"old": hex(base), "new": "sample_limit"},
                     {"old": hex(base + 4), "new": "completed_total"},
                     {"old": "0x3fc", "new": "sample_counter"},
                 ]
             },
         )
         assert all(row["ok"] for row in changed["data"]), changed
-        assert not c.scan(kinds="names", addrs=c.exports["fetch"])["findings"]
-        assert c.call("decomp_scan", **args)["findings"] == []
+        c.edit(
+            "set_type",
+            edits={"kind": "global", "addr": "sample_counter", "ty": "volatile int"},
+        )
+
+        def verify_names(client):
+            assert not client.scan(
+                kinds=["global_name", "absolute_memory"], addrs=client.exports["fetch"]
+            )["findings"]
+            assert "sample_counter" in client.code("fetch")
+            assert "sample_limit" in client.code("fetch_limit")
+            assert not client.scan(
+                kinds="absolute_memory", addrs=client.exports["fetch_limit"]
+            )["findings"]
+            assert globals_in_db(client) == all_globals - {
+                hex(base),
+                hex(base + 4),
+                "0x3fc",
+            }
+            assert client.call("decomp_scan", **args)["findings"] == []
+            result = client.python(
+                f"import ida_name\nprint([ida_name.get_ea_name(x) for x in ({base}, {base + 4}, 0x3fc)])"
+            )
+            assert ast.literal_eval(result) == [
+                "sample_limit",
+                "completed_total",
+                "sample_counter",
+            ]
+
+        verify_names(c)
         save_and_verify(c, saved)
     with gui(saved) as c:
-        assert c.call("decomp_scan", **args)["findings"] == []
+        verify_names(c)
 
 
 def test_restore_abi_data_and_bounds(build, tmp_path):
     src = build("decomp_evidence")
     saved = tmp_path / "restored.i64"
     with gui(src) as c:
+        c.python("""import ida_segment, ida_bytes, ida_name
+assert ida_segment.add_segm(0, 0x30000000, 0x30000100, "limits", "DATA")
+assert ida_bytes.create_dword(0x30000000, 4)
+assert ida_name.set_name(0x30000000, "sample_limit")
+""")
         c.declare("struct Pair { int field_0; int denominator; };")
         c.types(
             consume="int __cdecl f(Pair *value)",
@@ -937,21 +1045,7 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
             edits={"kind": "global", "addr": "storage", "ty": "unsigned char[32]"},
         )
         assert "&storage[" in c.code("read_word")
-        c.verify_findings(
-            {
-                "consume": "field_type",
-                "fetch": "absolute_memory",
-                "field_array": "pointer_stride",
-                "single_field": "raw_fields",
-                "forwarded": "argument_type",
-                "returned": "return_cast",
-                "read_word": "table_element",
-                "plus_reg": "uninitialized_local",
-                "pop_two": "call_signature",
-                "narrow_result": "return_width",
-                "do_x87": "noreturn",
-            }
-        )
+        c.verify_findings(RECOVERY_CASES["abi"])
         findings = c.scan(kinds="call_signature")["findings"]
         assert any(
             "RET pops 8" in row["evidence"] and row["status"] == "defect"
@@ -963,7 +1057,7 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
             get_pair="void *__usercall f@<eax>(int fake@<eax>)",
         )
         c.verify_findings(
-            {"forwarded": "type_conflict", "get_pair": "register_argument"},
+            RECOVERY_CASES["conflicting_types"],
             kinds=["type_conflict", "register_argument"],
         )
 
@@ -972,7 +1066,7 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
         c.python(
             f"import ida_funcs as f, ida_problems as p\nassert f.set_func_end({ea},{ea + 9})\nassert f.add_func({ea + 9},{ea + 12})\np.remember_problem(p.PR_ILLADDR,{ea},'test operand')"
         )
-        c.verify_findings({"branch": "jumpout ida_problem"}, addrs=c.exports["branch"])
+        c.verify_findings(RECOVERY_CASES["boundaries"], addrs=c.exports["branch"])
         for name in ("get_word_12_sample", "Handler_02", "get_byte_count", "do_x87"):
             result = c.call(
                 "rename", batch={"func": {"addr": c.exports["do_x87"], "name": name}}
@@ -998,6 +1092,7 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
             read_word="int __cdecl f(unsigned int index)",
             branch="int __cdecl f(int value)",
             fetch="int __cdecl f(void)",
+            fetch_limit="int __cdecl f(void)",
             do_x87="void __cdecl f(void)",
             narrow_result="unsigned char __cdecl f(unsigned char value)",
         )
@@ -1006,18 +1101,38 @@ def test_restore_abi_data_and_bounds(build, tmp_path):
             edits=[
                 {"kind": "global", "addr": "storage", "ty": "unsigned short[16]"},
                 {"kind": "global", "addr": "data_pair", "ty": "Pair"},
+                {"kind": "global", "addr": "sample_limit", "ty": "volatile int"},
             ],
         )
-        assert "value->numerator" in c.code("consume")
-        assert "storage[index]" in c.code("read_word")
-        assert "first, 7" in c.code("reg_caller") and "value + 1" in c.code("branch")
-        assert c.scan()["findings"] == []
+
+        def verify_abi(client):
+            for name, fragments in {
+                "consume": ("value->numerator / value->denominator",),
+                "forwarded": ("consume(value)",),
+                "single_field": ("value->denominator",),
+                "returned": ("get_pair()", "consume(pair)"),
+                "get_pair": ("return &data_pair",),
+                "read_word": ("storage[index]",),
+                "field_array": ("values[index + 8]",),
+                "plus_reg": ("__fastcall", "second + first"),
+                "pop_two": ("__stdcall", "int second"),
+                "narrow_result": ("unsigned __int8", "return value"),
+                "branch": ("value + 1", "return -1"),
+                "reg_caller": ("plus_reg(first, 7)",),
+            }.items():
+                body = client.code(name)
+                assert all(fragment in body for fragment in fragments), (name, body)
+            client.python(f"""import ida_funcs as f, ida_problems as p
+assert f.get_func({ea}).end_ea == {ea + 12} and p.get_problem(p.PR_ILLADDR,{ea}) != {ea}
+assert not (f.get_func({client.exports["do_x87"]}).flags & f.FUNC_NORET)
+""")
+            final = client.scan()
+            assert final["findings_total"] == 0, final["findings"]
+
+        verify_abi(c)
         save_and_verify(c, saved)
     with gui(saved) as c:
-        assert c.scan()["findings"] == []
-        assert "value->numerator" in c.code("consume") and "first, 7" in c.code(
-            "reg_caller"
-        )
+        verify_abi(c)
 
 
 def test_restore_decompiler_failure_and_explain_codegen(build, tmp_path):
@@ -1025,34 +1140,54 @@ def test_restore_decompiler_failure_and_explain_codegen(build, tmp_path):
     saved = tmp_path / "restored.i64"
     with gui(src) as c:
         c.types(
+            long_body="int __cdecl f(void)",
             from_words="double __cdecl f(unsigned low, unsigned high)",
             mixed_halves="unsigned __int64 __cdecl f(unsigned low, unsigned high)",
             inspect_bcd="void __cdecl f(long double *source)",
             inspect_segment="void __cdecl f(void)",
         )
-        c.python(
-            'import ida_hexrays as h\nassert h.change_hexrays_config("MAX_FUNCSIZE = 1")'
+        ea = c.exports["long_body"]
+        frame = f"""import ida_frame, ida_funcs, ida_hexrays as h
+g = ida_funcs.get_func({ea})
+"""
+        original = int(c.python(frame + "print(g.frsize)"))
+
+        def set_frame(size):
+            c.python(
+                frame
+                + f"assert ida_frame.set_frame_size(g, {size}, g.frregs, g.argsize)\nh.mark_cfunc_dirty({ea})"
+            )
+
+        set_frame(0x200000)
+        assert not c.scan(kinds="function_prototype", addrs=ea)["findings"]
+        bad = c.call("decomp_scan", addrs=ea, kinds="decompile_failed")
+        assert len(bad["errors"]) == 1 and bad["counts"] == {
+            RECOVERY_CASES["failure"]["long_body"]: 1
+        }
+        assert (
+            bad["findings"][0]["function"] == ea
+            and bad["findings"][0]["status"] == "defect"
         )
-        bad = c.call(
-            "decomp_scan", addrs=c.exports["long_body"], kinds="decompile_failed"
-        )
-        assert len(bad["errors"]) == 1 and bad["counts"] == {"decompile_failed": 1}
-        assert "big" in bad["findings"][0]["evidence"].lower()
-        c.python(
-            'import ida_hexrays as h\nassert h.change_hexrays_config("MAX_FUNCSIZE = 64")'
-        )
-        c.verify_findings(
-            {
-                "from_words": "bit_coercion",
-                "inspect_bcd": "inline_assembly",
-                "inspect_segment": "inline_assembly",
-                "mixed_halves": "partial_value",
-            }
-        )
+        assert "stack frame is too big" in bad["findings"][0]["evidence"].lower()
+        set_frame(original)
+        c.verify_findings(RECOVERY_CASES["codegen"])
         assert c.scan()["findings"] == [] and "return 0" in c.code("long_body")
         save_and_verify(c, saved)
     with gui(saved) as c:
         assert c.scan()["findings"] == [] and "COERCE_DOUBLE" in c.code("from_words")
+        assert int(c.python(frame + "print(g.frsize)")) == original
+        assert "return 0" in c.code("long_body")
+        traces = c.scan(include_remnants=True)["findings"]
+        assert all(row["status"] == "remnant" for row in traces)
+        assert {(row["function"], row["rule"]) for row in traces} == {
+            (c.exports[name], rule)
+            for name, rule in (
+                ("inspect_bcd", "inline_assembly"),
+                ("inspect_segment", "inline_assembly"),
+                ("mixed_halves", "partial_value"),
+                ("from_words", "bit_coercion"),
+            )
+        }
 
 
 @pytest.mark.parametrize("optimization", ["/O1", "/O2"])
@@ -1108,3 +1243,243 @@ def test_restore_record_above_4gb(build, tmp_path, optimization):
         assert c.scan()["findings"] == [] and "histogram[index]" in c.code(
             "read_histogram"
         )
+
+
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+@pytest.mark.parametrize("optimization", ["/O1", "/O2"])
+def test_restore_callback_prototypes(build, tmp_path, architecture, optimization):
+    src = build(
+        "decomp_callbacks", architecture, optimization, native_entry="check_fixture"
+    )
+    saved = tmp_path / "callbacks.i64"
+    cb_cc = "__stdcall" if architecture == "x86" else "__fastcall"
+    impl = f"int {cb_cc} f(const Job *job, int value)"
+    typed_arg = "int __cdecl f(Callback cb, const Job *job, int value)"
+    opaque_arg = typed_arg.replace("Callback cb", "void *cb")
+    signatures = dict(
+        accumulate=impl,
+        subtract=impl,
+        via_argument=opaque_arg,
+        pass_argument=opaque_arg,
+        via_global="int __cdecl f(const Job *job, int value)",
+        via_member="int __cdecl f(const Hooks *hooks, const Job *job, int value)",
+        via_local="int __cdecl f(unsigned choose, const Job *job, int value)",
+        via_array="int __cdecl f(void *const *slots, unsigned index, const Job *job, int value)",
+        wire_default="void __cdecl f(Hooks *hooks)",
+        choose_callback="void *__cdecl f(unsigned choose)",
+        via_factory="int __cdecl f(unsigned choose, const Job *job, int value)",
+        ordinary_scalar="int __cdecl f(int n)",
+        direct_call="int __cdecl f(const Job *job, int value)",
+        read_tag="int __cdecl f(const Hooks *hooks)",
+    )
+
+    def subjects(c, name):
+        rows = c.scan(addrs=c.exports[name], kinds="callback_prototype")["findings"]
+        assert all(r["status"] == "review" for r in rows)
+        return {r["subject"] for r in rows}
+
+    with gui(src) as c:
+        entries = [c.exports[name] for name in signatures]
+        c.verify_findings(RECOVERY_CASES["callbacks"], addrs=c.exports["via_argument"])
+        for _ in range(2):
+            rows = c.scan(addrs=entries, kinds="function_prototype")["findings"]
+            assert {r["function"] for r in rows} == set(entries)
+        c.declare(
+            "struct Job { int base; };",
+            f"typedef int ({cb_cc} *Callback)(const Job *job, int value);",
+            "struct Hooks { unsigned tag; void *run; };",
+        )
+
+        def set_hook_type(previous, current):
+            c.edit(
+                "set_type",
+                edits={
+                    "kind": "field",
+                    "struct": "Hooks",
+                    "field": "run",
+                    "expected_type": previous,
+                    "ty": current,
+                },
+            )
+
+        c.types(**signatures)
+        c.edit(
+            "set_type",
+            edits={
+                "kind": "global",
+                "addr": c.exports["active_callback"],
+                "ty": "void *volatile",
+            },
+        )
+        assert c.scan(addrs=entries, kinds="function_prototype")["findings"] == []
+        for name, subject in (
+            ("via_argument", "argument cb"),
+            ("via_global", "global active_callback"),
+            ("via_member", "field Hooks.run"),
+            ("wire_default", "field Hooks.run"),
+            ("via_factory", "return of choose_callback"),
+        ):
+            assert subject in subjects(c, name), (name, subjects(c, name), c.code(name))
+        assert any(s.startswith("slot ") for s in subjects(c, "via_array"))
+        assert any(subject.startswith("local ") for subject in subjects(c, "via_local"))
+        for control in ("ordinary_scalar", "direct_call", "read_tag"):
+            assert subjects(c, control) == set()
+
+        c.types(
+            via_array="int __cdecl f(const Callback *slots, unsigned index, const Job *job, int value)"
+        )
+        assert not subjects(c, "via_array")
+        c.types(via_argument=typed_arg)
+        assert not subjects(c, "via_argument")
+        assert "argument cb" in subjects(c, "pass_argument")
+        c.types(
+            pass_argument=typed_arg,
+            choose_callback="Callback __cdecl f(unsigned choose)",
+        )
+        c.edit(
+            "set_type",
+            edits={
+                "kind": "global",
+                "addr": c.exports["active_callback"],
+                "ty": "Callback volatile",
+            },
+        )
+        set_hook_type("void *", "Callback")
+        # Registration has two independent declarations, including on x64 where an indirect
+        # call alone often leaves the argument and return widths ambiguous.
+        invalid_signatures = [
+            f"int ({cb_cc} *BadArity)(const Job *)",
+            f"__int64 ({cb_cc} *BadReturn)(const Job *, int)",
+        ]
+        if architecture == "x86":
+            invalid_signatures.append("int (__cdecl *BadConvention)(const Job *, int)")
+        for declaration in invalid_signatures:
+            bad_type = re.search(r"\*(Bad\w+)\)", declaration)[1]
+            c.declare("typedef " + declaration + ";")
+            set_hook_type("Callback", bad_type)
+            mismatch = c.scan(
+                addrs=c.exports["wire_default"], kinds="callback_prototype"
+            )["findings"]
+            assert any(
+                r["subject"] == "field Hooks.run"
+                and "callback use requires" in r["evidence"]
+                for r in mismatch
+            ), mismatch
+            set_hook_type(bad_type, "Callback")
+            assert not subjects(c, "wire_default")
+        for name, new_name in (
+            ("via_local", "selected"),
+            ("choose_callback", "result"),
+            ("via_factory", "chosen_callback"),
+            ("via_global", "current_callback"),
+        ):
+            ea = c.exports[name]
+            found = subjects(c, name)
+            (row,) = [
+                v
+                for v in c.call("list_locals", addr=ea)["locals"]
+                if not v["argument"] and "local " + v["name"] in found
+            ]
+            c.edit(
+                "set_type",
+                edits={
+                    "kind": "local",
+                    "addr": ea,
+                    "local_id": row["local_id"],
+                    "ty": "Callback",
+                },
+            )
+            if row["name"] != new_name:
+                changed = c.call(
+                    "rename",
+                    batch={
+                        "local": {"func_addr": ea, "old": row["name"], "new": new_name}
+                    },
+                )
+                assert changed["local"][0]["ok"], changed
+        if architecture == "x64":
+            for name in (
+                "via_argument",
+                "via_local",
+                "via_factory",
+                "via_member",
+                "via_array",
+            ):
+                c.python(f"""import ida_typeinf as t, ida_hexrays as h, ida_nalt as n, ida_ua, idautils
+ty = t.tinfo_t()
+assert ty.get_named_type(None, 'Callback')
+for ea in idautils.FuncItems({c.exports[name]}):
+    ins = ida_ua.insn_t()
+    if ida_ua.decode_insn(ins, ea) and ins.get_canon_mnem() == 'call' and ins.ops[0].type not in (ida_ua.o_near, ida_ua.o_far):
+        assert n.set_op_tinfo(ea, 0, ty.get_pointed_object())
+h.mark_cfunc_dirty({c.exports[name]})
+""")
+        verify_callbacks(c, entries, architecture)
+        set_hook_type("Callback", "void *")
+        assert "field Hooks.run" in subjects(c, "via_member")
+        assert not subjects(c, "via_argument")
+        set_hook_type("void *", "Callback")
+        save_and_verify(c, saved)
+    with gui(saved) as c:
+        verify_callbacks(c, entries, architecture)
+
+
+def verify_callbacks(c, entries, architecture):
+    for name, fragment in (
+        ("via_argument", "cb(job, value)"),
+        ("via_global", "current_callback = active_callback"),
+        ("via_global", "current_callback(job, value)"),
+        ("via_member", "hooks->run(job, value)"),
+        ("via_array", "slots["),
+        ("via_local", "selected(job, value)"),
+        ("via_factory", "chosen_callback(job, value)"),
+        ("pass_argument", "via_argument(cb, job, value)"),
+        ("wire_default", "hooks->run = accumulate"),
+    ):
+        assert fragment in c.code(name), (name, c.code(name))
+    # Read the saved declarations directly from IDA, independently of the scanner.
+    c.python(f"""import ida_typeinf as t, ida_nalt as n, ida_hexrays as h
+def at(ea):
+    ty = t.tinfo_t()
+    assert n.is_userti(ea) and n.get_tinfo(ty, ea)
+    return ty
+def details(ty):
+    d = t.func_type_data_t()
+    assert ty.get_func_details(d)
+    return d
+def callback(ty):
+    assert ty.is_funcptr(), str(ty)
+    signature(ty.get_pointed_object())
+def signature(ty):
+    d = details(ty)
+    assert d.get_explicit_cc() == t.CM_CC_{"STDCALL" if architecture == "x86" else "FASTCALL"}, str(ty)
+    assert d.rettype.is_signed() and d.rettype.get_size() == 4 and len(d) == 2, str(ty)
+    job = d[0].type.get_pointed_object()
+    assert job.get_final_type_name() == 'Job' and job.is_const() and d[1].type.is_signed() and d[1].type.get_size() == 4, str(ty)
+for ea in {[int(ea, 16) for ea in entries]}:
+    assert at(ea).is_func()
+for ea in ({c.exports["accumulate"]}, {c.exports["subtract"]}):
+    signature(at(ea))
+for ea in ({c.exports["via_argument"]}, {c.exports["pass_argument"]}):
+    fn = details(at(ea))
+    callback(fn[0].type)
+array_call = details(at({c.exports["via_array"]}))
+callback(array_call[0].type.get_pointed_object())
+factory = details(at({c.exports["choose_callback"]}))
+callback(factory.rettype)
+callback(at({c.exports["active_callback"]}))
+hooks = t.tinfo_t()
+assert hooks.get_named_type(None, 'Hooks')
+_, member = hooks.get_udm('run')
+callback(member.type)
+for ea, name in (({c.exports["via_local"]}, 'selected'), ({c.exports["via_factory"]}, 'chosen_callback'), ({c.exports["via_global"]}, 'current_callback')):
+    cf = h.decompile(ea)
+    cf.get_pseudocode()
+    local, = [v for v in cf.get_lvars() if v.name == name]
+    assert local.has_user_type, name
+    callback(local.type())
+""")
+    result = c.scan(addrs=entries)
+    assert (
+        result["functions_scanned"] == len(entries) and result["findings_total"] == 0
+    ), result

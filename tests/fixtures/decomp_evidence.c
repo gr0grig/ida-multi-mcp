@@ -8,6 +8,7 @@ API int consume(Pair *p) { return p->numerator / p->denominator; }
 API int returned(void) { return consume(get_pair()); }
 API int forwarded(void *p) { return consume((Pair *)p); }
 API int read_word(unsigned int i) { return ((unsigned short *)storage)[i]; }
+API int fetch_limit(void) { return *(volatile int *)0x30000000; }
 API int fetch(void) { return *(volatile int *)0x3fc; }
 API __declspec(naked) int __stdcall pop_two(int a, int b) {
     __asm { mov eax, [esp+4] }
