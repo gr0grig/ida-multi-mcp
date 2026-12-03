@@ -884,6 +884,17 @@ def _function_evidence(ea, parser, offset, limit):
             event(
                 e, "indirect_member_call", target_expression=_text(target, cf), **args
             )
+    if (
+        ida_ida.inf_get_filetype() == ida_ida.f_PE
+        and ida_ida.inf_get_procname().lower() == "metapc"
+        and (
+            any(item.op == getattr(hx, "cit_throw", -1) for item in cf.treeitems)
+            or any(o["kind"] == "throw" for o in observations)
+        )
+    ):
+        from .cpp_msvc_throw import references
+
+        observations.extend(references(parser, func.start_ea))
     ident = _symbol(ida_funcs.get_func_name(func.start_ea))
     return dict(
         address=hex(requested),
@@ -905,12 +916,12 @@ def _function_evidence(ea, parser, offset, limit):
 def cpp_evidence(
     addr: Annotated[
         str,
-        "Table address point, ABI symbol, function entry, or ARM unwind record/covered instruction. Cfront, GNU 2 and Metrowerks use the table header. Omit for discovery.",
+        "Table address point, ABI symbol, function entry, unwind record/covered instruction, or Microsoft ThrowInfo address. Cfront, GNU 2 and Metrowerks use the table header. Omit for discovery.",
     ] = "",
     start: Annotated[str, "Inclusive discovery cursor from next_start"] = "",
     count: Annotated[
         int,
-        "Discovery budget per page (1..16384 words, names, DOS store targets or ARM unwind records)",
+        "Discovery budget per page (1..16384 words, names, DOS store targets or unwind records)",
     ] = 4096,
     limit: Annotated[int, "Maximum rows per result list (1..100)"] = 20,
     offset: Annotated[int, "First row in each detail list for an exact address"] = 0,
@@ -920,14 +931,14 @@ def cpp_evidence(
     ] = False,
     scope: Annotated[
         str,
-        "auto (tables, symbols, then ARM unwind records), tables, symbols, function (requires addr), or unwind (AArch32 ELF)",
+        "auto (tables, symbols, then unwind records), tables, symbols, function (requires addr), unwind (AArch32 ELF or x64 PE), or throw (exact x86/x64 PE ThrowInfo)",
     ] = "auto",
     object_addr: Annotated[
         str,
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records and Itanium RTTI on MIPS32 and big-endian PowerPC32 ELF. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. ARM method slots expose the stored pointer and canonical code address. Function observations resolve static destructor registrations to the callback, object and DSO when their addresses are known. DOS near and relocated far method tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records and Itanium RTTI on MIPS32 and big-endian PowerPC32 ELF. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. x64 PE unwind queries decode Microsoft FH3 and FH4 catch handlers, cleanup actions and instruction states. ThrowInfo queries on Windows x86/x64 expose catchable conversions and copy and destruction functions. ARM method slots expose the stored pointer and canonical code address. Function observations resolve static destructor registrations to the callback, object and DSO when their addresses are known. DOS near and relocated far method tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
@@ -1012,14 +1023,36 @@ def cpp_evidence(
         }
     width = 8 if ida_ida.inf_is_64bit() else 4
     parser = TableParser(width)
-    arm_ehabi = _arm32() and ida_ida.inf_get_filetype() == ida_ida.f_ELF
+    unwind = None
+    if _arm32() and ida_ida.inf_get_filetype() == ida_ida.f_ELF:
+        from . import cpp_arm_eh as unwind
+    elif proc == "metapc" and width == 8 and ida_ida.inf_get_filetype() == ida_ida.f_PE:
+        from . import cpp_win_eh as unwind
+    if scope == "throw":
+        if not (
+            proc == "metapc"
+            and ida_ida.inf_get_filetype() == ida_ida.f_PE
+            and addr
+            and not start
+            and not object_addr
+        ):
+            raise ValueError(
+                "ThrowInfo inspection requires an exact address in an x86 or x64 PE"
+            )
+        from .cpp_msvc_throw import detail
+
+        ea = parse_address(addr)
+        try:
+            return dict(recognized=True, **detail(parser, ea, offset, limit))
+        except InvalidLayout as exc:
+            return dict(recognized=False, address=hex(ea), reason=str(exc))
     if scope not in ("auto", "tables", "symbols", "function", "unwind"):
         raise ValueError("Unknown scope")
     automatic = scope == "auto"
     if scope == "unwind" or start.startswith("unwind:"):
-        if not arm_ehabi or scope not in ("auto", "unwind"):
+        if unwind is None or scope not in ("auto", "unwind"):
             raise ValueError(
-                "Unwind queries require an AArch32 ELF database and an unwind cursor"
+                "Unwind queries require AArch32 ELF or x64 PE and a compatible scope"
             )
         if (
             (addr and start)
@@ -1028,10 +1061,8 @@ def cpp_evidence(
             or start.startswith("symbols:")
         ):
             raise ValueError("Invalid address, object or cursor for an unwind query")
-        from .cpp_arm_eh import evidence
-
         cursor = start.removeprefix("unwind:")
-        return evidence(
+        return unwind.evidence(
             parser,
             parse_address(addr) if addr else None,
             parse_address(cursor) if cursor else 0,
@@ -1060,11 +1091,8 @@ def cpp_evidence(
                     )
                 except InvalidLayout as exc:
                     return dict(recognized=False, address=hex(ea), reason=str(exc))
-        if not identified and automatic and arm_ehabi:
-            from .cpp_arm_eh import evidence, is_index_address
-
-            if is_index_address(ea):
-                return evidence(parser, ea, 0, count, limit, offset)
+        if not identified and automatic and unwind and unwind.is_index_address(ea):
+            return unwind.evidence(parser, ea, 0, count, limit, offset)
         if not identified:
             return dict(address=hex(ea), recognized=False, reason=reason)
         info, bases = identified
@@ -1091,7 +1119,7 @@ def cpp_evidence(
     cursor = parse_address(start) if start else 0
     if scope == "symbols":
         page = _symbol_page(cursor, count, limit)
-        if automatic and arm_ehabi and page["next_start"] is None:
+        if automatic and unwind and page["next_start"] is None:
             page["next_start"] = "unwind:0x0"
         return page
     tables = []

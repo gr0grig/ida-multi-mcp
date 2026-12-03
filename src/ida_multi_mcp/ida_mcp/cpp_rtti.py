@@ -92,6 +92,20 @@ class MsvcRtti:
             self.names[ea] = _type_name(ea, self.width)
         return self.names[ea]
 
+    def exception_type(self, ea):
+        raw = read_cstring(ea + self.width * 2)
+        if not raw.startswith(".") or not raw.isprintable() or "\ufffd" in raw:
+            raise InvalidLayout("Invalid Microsoft exception type descriptor")
+        if raw.startswith((".?AV", ".?AU")):
+            name = self.type_name(ea)[0]
+        else:
+            decorated = "??_R0" + raw[1:] + "@8"
+            pretty = ida_name.demangle_name(decorated, ida_name.MNG_SHORT_FORM)
+            if not pretty:
+                raise InvalidLayout("Invalid Microsoft exception type name")
+            name = pretty.removesuffix(" `RTTI Type Descriptor'")
+        return dict(type_descriptor=hex(ea), raw_name=raw, type_name=name)
+
     def hierarchy(self, ea, root):
         if (ea, root) in self.hierarchies:
             return self.hierarchies[ea, root]

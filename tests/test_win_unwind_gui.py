@@ -1,0 +1,286 @@
+"""Cross-check PE64 C++ metadata against Windows, the linker and a running program."""
+
+import os
+import re
+
+import pytest
+
+from test_cpp_artifacts_gui import compile_fixture
+from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
+
+
+def link_symbols(folder):
+    link_map = (folder / "fixture.map").read_text()
+    symbols = {
+        m[1]: int(m[2], 16)
+        for m in re.finditer(
+            r"^\s*[0-9a-fA-F]+:[0-9a-fA-F]+\s+(\S+)\s+([0-9a-fA-F]{8,16})\s",
+            link_map,
+            re.M,
+        )
+    }
+    image = int(re.search(r"Preferred load address is ([0-9a-fA-F]+)", link_map)[1], 16)
+    return image, symbols
+
+
+@pytest.mark.parametrize(
+    "case,flags,model",
+    [
+        ("vc2005-x64", (), "msvc_fh3"),
+        ("clang-cl39-x64", (), "msvc_fh3"),
+        ("msvc141-x64", (), "msvc_fh3"),
+        ("clang-cl-x64", (), "msvc_fh3"),
+        ("msvc-x64", ("/d2FH4-",), "msvc_fh3"),
+        ("msvc-x64", (), "msvc_fh4"),
+    ],
+)
+def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
+    if not os.environ.get("IDA_GUI"):
+        pytest.skip("set IDA_GUI")
+    binary, native = compile_fixture(
+        case,
+        tmp_path,
+        src=FIXTURES / "windows_exceptions.cpp",
+        compiler_flags=("/EHsc", *flags),
+        linker_flags=("/map:fixture.map", "kernel32.lib"),
+    )
+    assert native["results"] == [7, 13, 17, 19, 23, 5]
+    image, symbols = link_symbols(tmp_path)
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    saved = tmp_path / "exceptions.i64"
+
+    def verify(client):
+        def read(key):
+            begin, end, unwind, language_data = native[key]
+            row = client.call(
+                "cpp_evidence", scope="unwind", addr=hex(image + begin + 1)
+            )
+            assert row["recognized"] and "metadata_error" not in row, row
+            assert row["range_start"] == hex(image + begin)
+            assert row["range_end"] == hex(image + end)
+            assert row["unwind_info"] == hex(image + unwind)
+            if key != "seh":
+                assert row["func_info"] == hex(image + language_data)
+            return row
+
+        body, cleanup, nested = (read(key) for key in ("catch", "cleanup", "nested"))
+        assert body["model"] == cleanup["model"] == nested["model"] == model
+        if case != "vc2005-x64":
+            assert (
+                int(body["func_info"], 16) == symbols["$cppxdata$?catch_case@@YAHH@Z"]
+            )
+        assert int(body["personality"], 16) == symbols["__CxxFrameHandler" + model[-1]]
+        handlers = body["handlers"]
+        assert [h.get("type_name") for h in handlers] == [
+            "FirstError",
+            "SecondError",
+            "int",
+            None,
+        ]
+        assert [h["by_reference"] for h in handlers] == [True, True, False, False]
+        assert [h.get("type_descriptor") for h in handlers[:3]] == [
+            hex(symbols[n])
+            for n in ("??_R0?AUFirstError@@@8", "??_R0?AUSecondError@@@8", "??_R0H@8")
+        ]
+        targets = {
+            v
+            for k, v in symbols.items()
+            if k.startswith("?catch$") and "??catch_case@@" in k
+        }
+        assert {int(h["target"], 16) for h in handlers} == targets
+        if model == "msvc_fh4":
+            assert all(h["continuations"] for h in handlers)
+            assert all(
+                image + native["catch"][0] <= int(ea, 16) < image + native["catch"][1]
+                for h in handlers
+                for ea in h["continuations"]
+            )
+        assert body["ip_states"] and any(ip["state"] == 0 for ip in body["ip_states"])
+        assert cleanup["handlers"] == []
+        actions = {
+            int(a["target"], 16) for a in cleanup["unwind_actions"] if a.get("target")
+        }
+        assert actions and actions <= {
+            v
+            for k, v in symbols.items()
+            if ("?dtor$" in k and "cleanup_case" in k) or k.startswith("??1Guard@@")
+        }
+        assert {h["try_index"] for h in nested["handlers"]} == {0, 1}
+        assert len({(h["try_low"], h["try_high"]) for h in nested["handlers"]}) == 2
+
+        row = read("seh")
+        assert row["model"] == "language_handler" and "handlers" not in row
+        addr = body["address"]
+        assert client.call("cpp_evidence", addr=addr) == body
+        page = client.call("cpp_evidence", scope="unwind", start=addr, count=1, limit=1)
+        assert page["unwind"][0]["address"] == addr and page["next_start"].startswith(
+            "unwind:"
+        )
+        assert (
+            int(
+                client.call("cpp_evidence", start=page["next_start"], limit=1)[
+                    "unwind"
+                ][0]["address"],
+                16,
+            )
+            == int(addr, 16) + 12
+        )
+        assert (
+            client.call("cpp_evidence", start="symbols:0xffffffffffffffff", count=1)[
+                "next_start"
+            ]
+            == "unwind:0x0"
+        )
+        assert not client.call(
+            "cpp_evidence", scope="unwind", addr=hex(int(addr, 16) + 4)
+        )["recognized"]
+        assert not client.call(
+            "cpp_evidence", scope="unwind", addr=handlers[0]["type_descriptor"]
+        )["recognized"]
+        for key in ("handlers", "unwind_actions", "ip_states"):
+            pieces = []
+            offset = 0
+            while offset is not None:
+                paged = client.call(
+                    "cpp_evidence", scope="unwind", addr=addr, offset=offset, limit=1
+                )
+                pieces.extend(paged[key])
+                offset = paged["next_offset"]
+            assert pieces == body[key]
+        return body
+
+    with gui(binary, load_exports=False) as client:
+        verify(client)
+        save_and_verify(client, saved)
+    with gui(saved, load_exports=False) as client:
+        row = verify(client)
+        if model == "msvc_fh4":
+            address = int(row["address"], 16)
+            temporary = image + 0x200000
+            client.python(
+                "import ida_segment, ida_bytes\n"
+                f"assert ida_segment.set_segm_name(ida_segment.getseg({address}), 'except_idx')\n"
+                f"assert ida_segment.add_segm(0,{temporary},{temporary + 4096},'test_chain','DATA')\n"
+                f"ida_bytes.put_bytes({temporary}, bytes([0x21,0,0,0]) + ida_bytes.get_bytes({address}, 12))\n"
+                f"ida_bytes.patch_dword({address}+8,0x200000)"
+            )
+            chained = client.call(
+                "cpp_evidence", scope="unwind", addr=row["range_start"]
+            )
+            assert chained["primary_range_start"] == row["range_start"]
+            assert (
+                chained["handlers"] == row["handlers"]
+                and chained["unwind_info"] == row["unwind_info"]
+            )
+            client.python(f"ida_bytes.patch_dword({temporary}+12,0x200000)")
+            loop = client.call("cpp_evidence", scope="unwind", addr=row["range_start"])
+            assert not loop["recognized"] and "chain" in loop["reason"]
+            client.python(
+                f"ida_bytes.patch_dword({address}+8,{int(row['unwind_info'], 16) - image})"
+            )
+        field = row["func_info"]
+        if model == "msvc_fh3":
+            client.python(
+                f"import ida_bytes\nida_bytes.patch_dword({field}+4,0xffffffff)"
+            )
+        else:
+            client.python(f"import ida_bytes\nida_bytes.patch_byte({field},0x80)")
+        damaged = client.call("cpp_evidence", scope="unwind", addr=row["address"])
+        assert "metadata_error" in damaged and "handlers" not in damaged
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "vc6-x86",
+        "vc2003-x86",
+        "vc2005-x86",
+        "vc2005-x64",
+        "msvc141-x86",
+        "msvc141-x64",
+        "clang-cl39-x64",
+        "clang-cl-x64",
+        "msvc-x86",
+        "msvc-x64",
+    ],
+)
+def test_windows_throw_info(case, tmp_path, monkeypatch):
+    if not os.environ.get("IDA_GUI"):
+        pytest.skip("set IDA_GUI")
+    binary, native = compile_fixture(
+        case,
+        tmp_path,
+        src=FIXTURES / "msvc_throw.cpp",
+        compiler_flags=("/GX" if case.startswith(("vc6-", "vc2003-")) else "/EHsc",),
+        linker_flags=("/map:fixture.map",),
+    )
+    assert native["results"] == [41, 43, 31, 47, 4, 4]
+    _, symbols = link_symbols(tmp_path)
+    throw = next(v for k, v in symbols.items() if k.lstrip("_") == "TI4?AUEvent@@")
+    raiser = next(v for k, v in symbols.items() if k.startswith("?raise_event@@"))
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    saved = tmp_path / "throw.i64"
+
+    def verify(client):
+        row = client.call("cpp_evidence", scope="throw", addr=hex(throw))
+        assert row["recognized"], row
+        assert row["catchable_count"] == 4 and row["next_offset"] is None
+        assert row["thrown_type"]["type_name"] == "Event"
+        assert not row["forward_compatibility"]
+        assert int(row["destructor"], 16) in {
+            v for k, v in symbols.items() if k.startswith(("??1Event@@", "??_DEvent@@"))
+        }
+        types = {t["type_name"]: t for t in row["catchable_types"]}
+        assert list(types) == ["Event", "Left", "Shared", "Right"]
+        for name, size in zip(("Event", "Left", "Right", "Shared"), native["sizes"]):
+            t = types[name]
+            assert t["type_descriptor"] == hex(symbols[f"??_R0?AU{name}@@@8"])
+            assert t["size_or_offset"] == size
+            if name == "Shared":
+                assert t["copy_function"] is None
+            else:
+                assert int(t["copy_function"], 16) in {
+                    v
+                    for k, v in symbols.items()
+                    if k.startswith(f"??0{name}@@") and "BU0@@Z" in k
+                }
+        for name, displacement in zip(("Left", "Right"), native["offsets"]):
+            assert types[name]["mdisp"] == displacement and types[name]["pdisp"] == -1
+        shared = types["Shared"]
+        assert shared["pdisp"] == 0 and shared["vdisp"] == 4
+        assert (
+            shared["mdisp"] + shared["pdisp"] + native["vbtables"][shared["vdisp"] // 4]
+            == native["offsets"][2]
+        )
+        paged = client.call("cpp_evidence", scope="throw", addr=hex(throw), limit=2)
+        assert paged["next_offset"] == 2
+        second = client.call(
+            "cpp_evidence", scope="throw", addr=hex(throw), limit=2, offset=2
+        )
+        assert second["next_offset"] is None
+        assert (
+            paged["catchable_types"] + second["catchable_types"]
+            == row["catchable_types"]
+        )
+        function = client.call("cpp_evidence", scope="function", addr=hex(raiser))
+        refs = [
+            r for r in function["observations"] if r["kind"] == "throw_info_reference"
+        ]
+        assert len(refs) == 1 and refs[0]["throw_info"] == hex(throw)
+        assert refs[0]["type_name"] == "Event" and refs[0]["catchable_count"] == 4
+        assert not client.call(
+            "cpp_evidence", scope="throw", addr=shared["type_descriptor"]
+        )["recognized"]
+        return row
+
+    with gui(binary, load_exports=False) as client:
+        verify(client)
+        save_and_verify(client, saved)
+    with gui(saved, load_exports=False) as client:
+        row = verify(client)
+        client.python(
+            f"import ida_bytes\nida_bytes.patch_dword({row['catchable_array']}, 0x10000)"
+        )
+        assert not client.call("cpp_evidence", scope="throw", addr=hex(throw))[
+            "recognized"
+        ]

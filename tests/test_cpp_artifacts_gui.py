@@ -47,6 +47,9 @@ CASES = (
     "musl32-elf",
     "arm64-elf",
     "clang-cl-x64",
+    "clang-cl39-x64",
+    "msvc141-x86",
+    "msvc141-x64",
     "zig-msvc-x64",
     "msvc-x64-no-rtti",
     "gcc-elf",
@@ -147,8 +150,8 @@ def compile_atfe(src, folder):
     return folder / "fixture.elf", oracle
 
 
-def compile_fixture(case, folder):
-    src = FIXTURES / "cpp_artifacts.cpp"
+def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=()):
+    src = src or FIXTURES / "cpp_artifacts.cpp"
     no_rtti = "no-rtti" in case
     if case == "atfe-thumb-elf":
         binary, oracle = compile_atfe(src, folder)
@@ -326,6 +329,39 @@ with tempfile.TemporaryDirectory() as work:
         if "stripped" in case:
             run([*wsl, "strip", "--strip-all", "fixture"], folder)
         binary = folder / "fixture"
+    elif case in ("vc6-x86", "vc2003-x86"):
+        key = "CPP_" + case.split("-")[0].upper()
+        if not os.environ.get(key):
+            pytest.skip(f"set {key} to the compiler root")
+        vc = Path(os.environ[key])
+        env = dict(
+            os.environ,
+            PATH=os.pathsep.join(
+                map(
+                    str, (vc / "bin", vc.parent / "Common7" / "IDE", os.environ["PATH"])
+                )
+            ),
+            LIB=os.pathsep.join(map(str, (vc / "lib", vc / "PlatformSDK" / "lib"))),
+        )
+        run(
+            [
+                vc / "bin" / "cl.exe",
+                "/nologo",
+                "/GR",
+                "/MT",
+                "/O1",
+                "/Ob0",
+                *compiler_flags,
+                "/Fefixture.exe",
+                src,
+                "/link",
+                *linker_flags,
+            ],
+            folder,
+            env=env,
+        )
+        binary = folder / "fixture.exe"
+        oracle = run([binary], folder, env=env)
     elif case.startswith("vc2005"):
         if not os.environ.get("CPP_VC2005"):
             pytest.skip("set CPP_VC2005 to the Visual Studio 2005 VC directory")
@@ -345,6 +381,7 @@ with tempfile.TemporaryDirectory() as work:
                 tools / "cl.exe",
                 "/nologo",
                 "/MT",
+                *compiler_flags,
                 "/GR",
                 "/GS-",
                 "/O1",
@@ -361,6 +398,7 @@ with tempfile.TemporaryDirectory() as work:
                 tools / "link.exe",
                 "/nologo",
                 "/manifest:no",
+                *linker_flags,
                 "/out:fixture.exe",
                 "/subsystem:console",
                 "/opt:noicf",
@@ -395,10 +433,15 @@ with tempfile.TemporaryDirectory() as work:
         tools = Path(os.environ["MSVC_X86_BIN"])
         if arch == "x64":
             tools = Path(os.environ.get("MSVC_X64_BIN", tools.parent / arch))
+        if case.startswith("msvc141"):
+            if not os.environ.get("CPP_MSVC141"):
+                pytest.skip("set CPP_MSVC141 to the installed v141 toolset root")
+            tools = Path(os.environ["CPP_MSVC141"]) / "bin" / ("Host" + arch) / arch
         if case.startswith("clang-cl"):
-            compiler = os.environ.get("CPP_CLANG_CL")
+            key = "CPP_CLANG_CL39" if case.startswith("clang-cl39") else "CPP_CLANG_CL"
+            compiler = os.environ.get(key)
             if not compiler:
-                pytest.skip("set CPP_CLANG_CL to clang-cl.exe")
+                pytest.skip(f"set {key} to clang-cl.exe")
         else:
             compiler = tools / "cl.exe"
         if case.startswith("zig"):
@@ -429,6 +472,7 @@ with tempfile.TemporaryDirectory() as work:
                     "/GR-" if no_rtti else "/GR",
                     "/GS-",
                     "/MD",
+                    *compiler_flags,
                     "/O1",
                     "/Ob0",
                     "/Fofixture.obj",
@@ -454,6 +498,7 @@ with tempfile.TemporaryDirectory() as work:
                 "/out:fixture.exe",
                 "/subsystem:console",
                 "/opt:noicf",
+                *linker_flags,
                 "/libpath:" + str(tools.parents[2] / "lib" / arch),
                 "/libpath:" + str(libs / "um" / arch),
                 "/libpath:" + str(libs / "ucrt" / arch),
