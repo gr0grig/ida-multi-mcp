@@ -203,3 +203,20 @@ class TestSchemaPreservingPreview:
         elapsed = time.monotonic() - start
         assert elapsed < 1.0
         assert len(result) < len(value)
+
+
+def test_routed_output_limit_is_discoverable(server):
+    tools = {t["name"]: t for t in _call(server, "tools/list")["result"]["tools"]}
+    props = tools["decompile"]["inputSchema"]["properties"]
+    assert props["max_output_chars"]["minimum"] == 0
+    assert "max_output_chars" not in tools["get_cached_output"]["inputSchema"]["properties"]
+
+
+@pytest.mark.parametrize("limit", [True, -1, "1000", 2.5, None])
+def test_bad_limit_rejected_before_forwarding(server, limit):
+    iid = server.registry.register(pid=1, port=9999, idb_path="/audit.i64")
+    with patch.object(server.router, "route_request") as route:
+        result = _call(server, "tools/call", {"name": "set_type",
+            "arguments": {"instance_id": iid, "edits": [], "max_output_chars": limit}})["result"]
+        assert result["isError"] and "max_output_chars" in result["content"][0]["text"]
+        route.assert_not_called()

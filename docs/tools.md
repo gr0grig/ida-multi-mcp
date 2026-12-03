@@ -15,7 +15,7 @@ Lists all registered instances with metadata (binary name, path, architecture, p
 Re-discovers extension tools from IDA instances. Bundled descriptions and schemas come from the installed catalogue, so an older peer cannot remove current parameters. Reconnect the MCP client after updating the central package to reload its advertised catalogue.
 
 ### get_cached_output(cache_id, offset, size)
-Use the cache ID and offset from the truncation notice. Append each returned chunk to the text preceding the notice, then parse the completed JSON. To fetch the whole result in one call, use `offset=0, size=0`. [Tool Federation Contract v1.1](.ssot/contracts/tool_contract.md#output-rules)
+For a routed IDA call, set `max_output_chars` to a nonnegative integer to size its first JSON page (default 10,000 characters, zero for the full result). Use the cache ID and offset from the truncation notice. Append each returned chunk to the text preceding the notice, then parse the completed JSON. To fetch the whole result in one call, use `offset=0, size=0`. [Tool Federation Contract v1.1](.ssot/contracts/tool_contract.md#output-rules)
 
 ### decompile_to_file(...)
 Decompile functions and save results directly to files on disk. Requires `instance_id`.

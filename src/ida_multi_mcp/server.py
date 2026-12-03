@@ -369,7 +369,14 @@ class IdaMultiMcpServer:
                     }
 
                 # Extract max_output_chars if provided (0 = unlimited)
+                arguments = arguments.copy()
                 max_output = arguments.pop("max_output_chars", DEFAULT_MAX_OUTPUT_CHARS)
+
+                if type(max_output) is not int or max_output < 0:
+                    return {
+                        "content": [{"type": "text", "text": "max_output_chars must be a nonnegative integer"}],
+                        "isError": True,
+                    }
 
                 ida_response = self.router.route_request("tools/call", {
                     "name": name,
@@ -871,6 +878,10 @@ class IdaMultiMcpServer:
 
         # Always load static IDA tool schemas so tools are visible even
         # when no IDA instance is connected.
+        output_limit_schema = {
+            "type": "integer", "minimum": 0, "default": DEFAULT_MAX_OUTPUT_CHARS,
+            "description": "Maximum characters in the first JSON page; 0 returns the full result.",
+        }
         bundled_tools = _load_static_ida_tools()
         bundled_names = {schema["name"] for schema in bundled_tools}
         for tool_schema in bundled_tools:
@@ -880,6 +891,7 @@ class IdaMultiMcpServer:
             input_schema = schema.get("inputSchema", {}) or {}
             properties = input_schema.get("properties", {}) or {}
             required = input_schema.get("required", []) or []
+            properties["max_output_chars"] = output_limit_schema.copy()
             properties["instance_id"] = {
                 "type": "string",
                 "description": "Target IDA instance ID (required)"
@@ -943,6 +955,7 @@ class IdaMultiMcpServer:
                 required = input_schema.get("required", []) or []
 
                 # Add instance_id parameter (required)
+                properties["max_output_chars"] = output_limit_schema.copy()
                 properties["instance_id"] = {
                     "type": "string",
                     "description": "Target IDA instance ID (required)"
