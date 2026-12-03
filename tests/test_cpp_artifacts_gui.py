@@ -881,3 +881,117 @@ def test_historical_gnu_runtime(tmp_path, monkeypatch):
         )
         assert pointer["type_kind"] == "pointer" and pointer["qualifier_flags"] & 1
         assert int(pointer["pointee"], 16) == base + names["_ZTIi"]
+
+
+@pytest.mark.parametrize("endian", ["little", "big"])
+def test_ti_c6000_elf(endian, tmp_path, monkeypatch):
+    """Compare TI's linked method pointers and secondary thunk with ELF symbols."""
+    root = os.environ.get("CPP_WSL_TI_C6000")
+    if not root or not os.environ.get("CPP_WSL_DISTRO"):
+        pytest.skip("set CPP_WSL_TI_C6000 and CPP_WSL_DISTRO")
+    wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
+    cl = wsl + [root + "/bin/cl6x", "--silicon_version=6600", "--abi=eabi"]
+    cl.append("--endian=" + endian)
+    runtime = "rts6600e_elf.lib" if endian == "big" else "rts6600_elf.lib"
+    for name in ("ti_c6000.cpp", "corpus.h"):
+        (tmp_path / name).write_bytes((FIXTURES / name).read_bytes())
+    (tmp_path / "layout.cmd").write_text(
+        "MEMORY { RAM: o=0x10000 l=0x200000 }\nSECTIONS { .text > RAM }\n"
+    )
+    run(cl + ["--rtti", "--compile_only", "ti_c6000.cpp"], tmp_path)
+    run(
+        cl
+        + [
+            "--run_linker",
+            "ti_c6000.obj",
+            "layout.cmd",
+            "--ram_model",
+            "--entry_point=main",
+            "--disable_auto_rts",
+            "--unused_section_elimination=off",
+            "--library=" + root + "/lib/" + runtime,
+            "--output_file=fixture.out",
+        ],
+        tmp_path,
+    )
+    symbols = {}
+    for line in run(
+        wsl + ["readelf", "--wide", "--syms", "fixture.out"], tmp_path
+    ).splitlines():
+        fields = line.split()
+        if len(fields) == 8 and fields[0].removesuffix(":").isdigit():
+            symbols[fields[-1]] = int(fields[1], 16)
+    group = symbols["_ZTV4Both"]
+    td = symbols["_ZTI4Both"]
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+
+    def verify(c):
+        cursor = ""
+        discovered = set()
+        while True:
+            page = c.call(
+                "cpp_evidence", scope="tables", start=cursor, count=4096, limit=100
+            )
+            discovered.update(
+                int(r["address"], 16)
+                for r in page["tables"]
+                if r.get("class_name") == "Both"
+            )
+            following = page["next_start"]
+            if not following:
+                break
+            assert int(following, 16) > int(cursor or "0", 16)
+            cursor = following
+        assert {group + 8, group + 24} <= discovered
+        for offset, vfptr, targets in [
+            (8, 0, ["_ZN4Both1fEv", "_ZN4Both1gEv"]),
+            (24, 4, ["_ZThn4_N4Both1gEv"]),
+        ]:
+            row = c.call("cpp_evidence", addr=hex(group + offset), scope="tables")
+            assert row["evidence"] == "itanium_rtti" and row["class_name"] == "Both", (
+                row
+            )
+            assert (
+                row["vfptr_offset"] == vfptr and int(row["type_descriptor"], 16) == td
+            )
+            assert [(b["name"], b["offset"]) for b in row["bases"][1:]] == [
+                ("Left", 0),
+                ("Right", 4),
+            ]
+            assert [int(s["target"], 16) for s in row["slots"][: len(targets)]] == [
+                symbols[n] for n in targets
+            ]
+        assert not c.call(
+            "cpp_evidence", addr=hex(symbols["dispatch"]), scope="tables"
+        ).get("recognized")
+
+    with live_session(tmp_path / "ti_c6000.obj", load_exports=False) as c:
+        group_ea = int(
+            c.python("import ida_name\nprint(ida_name.get_name_ea(0, '_ZTV4Both'))")
+        )
+        assert (
+            c.call("cpp_evidence", addr=hex(group_ea), scope="symbols").get("kind")
+            == "vtable_group"
+        )
+        assert not c.call("cpp_evidence", addr=hex(group_ea + 8), scope="tables").get(
+            "bases"
+        )
+
+    saved = tmp_path / "ti.i64"
+    with live_session(tmp_path / "fixture.out", load_exports=False) as c:
+        verify(c)
+        check_recovery(c, decompiler=False)
+        save_and_verify(c, saved)
+    with live_session(saved, load_exports=False) as c:
+        verify(c)
+        check_recovery(c, reopen=True, decompiler=False)
+        asm = c.call("disasm", addr=hex(symbols["corpus_read"]), max_instructions=1)[
+            "asm"
+        ]
+        assert asm.get("return_type") == "int" and len(asm.get("arguments", [])) == 2, (
+            asm
+        )
+        assert "McpPacket" in asm["arguments"][0]["type"]
+        c.python(f"import ida_bytes\nida_bytes.put_dword({td + 16}, {td})")
+        bad = c.call("cpp_evidence", addr=hex(group + 8), scope="tables")
+        assert bad.get("evidence") != "itanium_rtti" and not bad.get("bases"), bad

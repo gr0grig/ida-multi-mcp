@@ -227,7 +227,7 @@ def disasm(
         bool, "Compute total instruction count (default: false)"
     ] = False,
 ) -> dict:
-    """Disassemble function to assembly instructions"""
+    """Disassemble a function. Include its declared argument and return types when available, even if IDA cannot calculate argument locations."""
 
     # Enforce max limit
     if max_instructions <= 0 or max_instructions > 50000:
@@ -319,7 +319,7 @@ def disasm(
             tif = ida_typeinf.tinfo_t()
             if ida_nalt.get_tinfo(tif, func.start_ea) and tif.is_func():
                 ftd = ida_typeinf.func_type_data_t()
-                if tif.get_func_details(ftd):
+                if tif.get_func_details(ftd, ida_typeinf.GTD_NO_ARGLOCS):
                     rettype = str(ftd.rettype)
                     args = [
                         Argument(name=(a.name or f"arg{i}"), type=str(a.type))

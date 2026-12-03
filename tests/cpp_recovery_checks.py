@@ -3,7 +3,7 @@
 import ast
 
 
-def check_recovery(c, *, reopen=False):
+def check_recovery(c, *, reopen=False, decompiler=True):
     ((match,),) = [
         r["matches"] for r in c.call("find_bytes", patterns='"MCP-layout-v1!"', limit=2)
     ]
@@ -104,7 +104,7 @@ for ea in sorted({[reader, target]}):
                 ),
             ],
         )
-        if not dos:
+        if not dos and decompiler:
 
             def change_callback(ty):
                 previous = c.python("""import ida_typeinf as t
@@ -187,11 +187,11 @@ assert packet.find_udm(member,t.STRMEM_NAME)>=0
 assert member.type.is_funcptr() and member.type.get_size()=={fn_width}
 for fn in [member.type.get_pointed_object(),at({reader}),at({target})]:
     args=t.func_type_data_t()
-    assert fn.get_func_details(args) and len(args)==2
+    assert fn.get_func_details(args,t.GTD_NO_ARGLOCS) and len(args)==2
     assert args[0].type.is_ptr() and args[0].type.get_size()=={width} and args[1].type.is_unsigned()
     assert args.rettype.is_signed()
 """)
-    if not dos:
+    if not dos and decompiler:
         # Run every scanner rule against the repaired functions on this actual ISA.
         scan = c.call(
             "decomp_scan",

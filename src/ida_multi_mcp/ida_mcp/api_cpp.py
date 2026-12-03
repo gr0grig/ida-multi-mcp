@@ -1007,7 +1007,7 @@ def cpp_evidence(
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. GNU 2 x86 ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Linked TI C6000 ELF tables expose Itanium RTTI and method slots. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86/x64 ThrowInfo exposes catchable types, copy routines and the destructor. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
@@ -1071,7 +1071,7 @@ def cpp_evidence(
             next_start="symbols:0x0" if scope == "auto" else None,
         )
     proc = ida_ida.inf_get_procname().lower()
-    if proc in ("mipsb", "mipsl"):
+    if proc in ("mipsb", "mipsl", "tms320c6"):
         supported = (
             ida_ida.inf_is_32bit_exactly()
             and ida_ida.inf_get_filetype() == ida_ida.f_ELF
@@ -1088,7 +1088,7 @@ def cpp_evidence(
         )
     if not supported:
         return {
-            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64, MIPS32 ELF in either byte order, PowerPC64 ELFv2, and big-endian PowerPC32"
+            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64, MIPS32 ELF in either byte order, TI C6000 ELF in either byte order, PowerPC64 ELFv2, and big-endian PowerPC32"
         }
     width = 8 if ida_ida.inf_is_64bit() else 4
     parser = TableParser(width)
