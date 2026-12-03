@@ -26,10 +26,18 @@ from .sync import idasync
 from .utils import parse_address
 
 
+def _arm32():
+    return (
+        ida_ida.inf_is_32bit_exactly() and ida_ida.inf_get_procname().lower() == "arm"
+    )
+
+
 def _code_target(table, width):
     target = read_pointer(table, width)
     if not target:
         return None
+    if width == 4 and target & 1 and _arm32():
+        target &= ~1
     seg = ida_segment.getseg(target)
     if not seg:
         return None
@@ -43,7 +51,7 @@ def _code_target(table, width):
 
 
 def _function(table, width):
-    ea = read_pointer(table, width)
+    ea = _code_target(table, width)
     if ea:
         func = ida_funcs.get_func(ea)
         if func and func.start_ea == ea:
@@ -163,7 +171,7 @@ def _identify(parser, ea, candidates):
     return None, reason
 
 
-def _slot_row(index, pos, target):
+def _slot_row(index, pos, target, pointer_ea=None):
     func = ida_funcs.get_func(target)
     entry = func is not None and func.start_ea == target
     row = dict(
@@ -173,6 +181,11 @@ def _slot_row(index, pos, target):
         name=ida_name.get_ea_name(target),
         function_start=entry,
     )
+    if _arm32():
+        encoded = read_pointer(pos if pointer_ea is None else pointer_ea, 4)
+        row.update(
+            raw_target=hex(encoded), instruction_set="thumb" if encoded & 1 else "arm"
+        )
     ident = _symbol(row["name"])
     if ident:
         row["role"] = ident[1]
@@ -215,7 +228,7 @@ def _details(ea, parser, info, bases, offset, limit, obj):
         ):
             rows.append(
                 dict(
-                    _slot_row(i, pos, target),
+                    _slot_row(i, pos, target, pos + parser.width),
                     this_adjustment=delta,
                     method_index=method_index,
                     pointer_ea=hex(pos + parser.width),
@@ -833,11 +846,11 @@ def _function_evidence(ea, parser, offset, limit):
 def cpp_evidence(
     addr: Annotated[
         str,
-        "Table address point, ABI symbol, or function entry for the selected scope. Cfront, GNU 2 and Metrowerks use the table header. Omit for discovery.",
+        "Table address point, ABI symbol, function entry, or ARM unwind record/covered instruction. Cfront, GNU 2 and Metrowerks use the table header. Omit for discovery.",
     ] = "",
     start: Annotated[str, "Inclusive discovery cursor from next_start"] = "",
     count: Annotated[
-        int, "Discovery budget per page (1..16384 words, names, or DOS store targets)"
+        int, "Discovery budget per page (1..16384 words, names, DOS store targets or ARM unwind records)"
     ] = 4096,
     limit: Annotated[int, "Maximum rows per result list (1..100)"] = 20,
     offset: Annotated[int, "First row in each detail list for an exact address"] = 0,
@@ -847,14 +860,14 @@ def cpp_evidence(
     ] = False,
     scope: Annotated[
         str,
-        "auto (tables then named artifacts), tables, symbols, or function (requires addr)",
+        "auto (tables, symbols, then ARM unwind records), tables, symbols, function (requires addr), or unwind (AArch32 ELF)",
     ] = "auto",
     object_addr: Annotated[
         str,
         "Optional complete object in the IDB for resolving virtual-base displacements",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records. DOS small-model near tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, inheritance, thunks and function observations. Decode Microsoft, Itanium, GNU 2, Watcom, Borland, Digital Mars and Metrowerks PowerPC layouts. Read named Cfront method records. AArch32 ELF unwind queries decode compact scopes and supported GNU C++ catch tables. ARM method slots expose the stored pointer and canonical code address. DOS small-model near tables require include_candidates. Call analysis_wait first. Follow next_start through empty discovery pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if not 1 <= count <= 16384 or not 1 <= limit <= 100 or not 0 <= offset <= 65536:
         raise ValueError("Expected count 1..16384, limit 1..100 and offset 0..65536")
     if ida_ida.inf_is_16bit() and ida_ida.inf_get_procname() == "metapc":
@@ -925,17 +938,43 @@ def cpp_evidence(
         supported = (
             proc == "metapc"
             and (ida_ida.inf_is_32bit_exactly() or ida_ida.inf_is_64bit())
+            or _arm32()
             or proc in ("arm", "ppcl")
             and ida_ida.inf_is_64bit()
         )
     if not supported:
         return {
-            "error": "Supported databases are x86, x86-64, little-endian AArch64 and PowerPC64 ELFv2, and big-endian PowerPC32 Metrowerks EABI"
+            "error": "Supported databases are x86, x86-64, little-endian AArch32, AArch64 and PowerPC64 ELFv2, and big-endian PowerPC32 Metrowerks EABI"
         }
     width = 8 if ida_ida.inf_is_64bit() else 4
     parser = TableParser(width)
-    if scope not in ("auto", "tables", "symbols", "function"):
+    arm_ehabi = _arm32() and ida_ida.inf_get_filetype() == ida_ida.f_ELF
+    if scope not in ("auto", "tables", "symbols", "function", "unwind"):
         raise ValueError("Unknown scope")
+    automatic = scope == "auto"
+    if scope == "unwind" or start.startswith("unwind:"):
+        if not arm_ehabi or scope not in ("auto", "unwind"):
+            raise ValueError(
+                "Unwind queries require an AArch32 ELF database and an unwind cursor"
+            )
+        if (
+            (addr and start)
+            or object_addr
+            or (offset and not addr)
+            or start.startswith("symbols:")
+        ):
+            raise ValueError("Invalid address, object or cursor for an unwind query")
+        from .cpp_arm_eh import evidence
+
+        cursor = start.removeprefix("unwind:")
+        return evidence(
+            parser,
+            parse_address(addr) if addr else None,
+            parse_address(cursor) if cursor else 0,
+            count,
+            limit,
+            offset,
+        )
     if addr:
         if start:
             raise ValueError("start only applies to discovery")
@@ -957,6 +996,11 @@ def cpp_evidence(
                     )
                 except InvalidLayout as exc:
                     return dict(recognized=False, address=hex(ea), reason=str(exc))
+        if not identified and automatic and arm_ehabi:
+            from .cpp_arm_eh import evidence, is_index_address
+
+            if is_index_address(ea):
+                return evidence(parser, ea, 0, count, limit, offset)
         if not identified:
             return dict(address=hex(ea), recognized=False, reason=reason)
         info, bases = identified
@@ -982,7 +1026,10 @@ def cpp_evidence(
         scope, start = "symbols", start[8:]
     cursor = parse_address(start) if start else 0
     if scope == "symbols":
-        return _symbol_page(cursor, count, limit)
+        page = _symbol_page(cursor, count, limit)
+        if automatic and arm_ehabi and page["next_start"] is None:
+            page["next_start"] = "unwind:0x0"
+        return page
     tables = []
     scanned = 0
     for seg_ea in idautils.Segments():

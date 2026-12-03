@@ -16,6 +16,8 @@ order='big' if ida_ida.inf_is_be() else 'little'
 pointers=[int.from_bytes(ida_bytes.get_bytes({index + 32}+i*width,width),order) for i in range(7)]
 layout[5:9]=[v-pointers[0] for v in pointers[3:]]
 pointers=pointers[:3]
+if width==4 and ida_ida.inf_get_procname().lower()=="arm":
+    pointers[1:]=[address & ~1 for address in pointers[1:]]
 if width==2:
     dat=ida_segment.get_segm_base(ida_segment.getseg({index}))
     cs=[ida_segment.get_segm_base(ida_segment.getseg(i)) for i in idautils.Segments() if ida_segment.getseg(i).type==ida_segment.SEG_CODE]

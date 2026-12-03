@@ -42,6 +42,7 @@ def test_cpp_evidence_is_available_offline():
         "addr", "scope", "object_addr", "start", "count", "offset", "limit", "include_candidates"
     }
     assert properties["include_candidates"]["type"] == "boolean"
+    assert "unwind" in properties["scope"]["description"] and "AArch32" in schema["description"]
     assert "next_start" in schema["description"] and "next_offset" in schema["description"]
 
 

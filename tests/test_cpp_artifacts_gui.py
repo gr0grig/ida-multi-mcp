@@ -13,7 +13,16 @@ from test_decomp_scan_gui import FIXTURES, gui, save_and_verify
 pytestmark = pytest.mark.skipif(
     not os.environ.get("IDA_GUI"), reason="requires IDA_GUI"
 )
+ARM32 = {
+    "atfe-thumb-elf": ("CPP_WSL_ATFE", "-mthumb"),
+    "gcc-arm32-elf": ("CPP_WSL_ARM32_GXX", "-marm"),
+    "gcc-thumb-elf": ("CPP_WSL_ARM32_GXX", "-mthumb"),
+    "clang-arm32-elf": ("CPP_WSL_ARM32_CLANG", "-marm"),
+    "clang-thumb-elf": ("CPP_WSL_ARM32_CLANG", "-mthumb"),
+}
+
 CASES = (
+    *ARM32,
     "msvc-x86",
     "msvc-x64",
     "vc2005-x86",
@@ -47,26 +56,108 @@ def run(args, cwd, **kwargs):
     return proc.stdout
 
 
+def compile_atfe(src, folder):
+    """Use Arm's shipped runtime and micro:bit memory map on an emulated Cortex-M0."""
+    for key in ("CPP_WSL_DISTRO", "CPP_WSL_ATFE", "CPP_WSL_QEMU_SYSTEM_ARM"):
+        if not os.environ.get(key):
+            pytest.skip("set " + key)
+    wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
+    root = os.environ["CPP_WSL_ATFE"]
+    clang = root + "/bin/clang++"
+    linker_script = root + "/samples/ldscripts/microbit.ld.in"
+    run(
+        [
+            *wsl,
+            clang,
+            "-E",
+            "-P",
+            "-x",
+            "c",
+            "-DLIBC_LD_FILE=picolibcpp.ld",
+            linker_script,
+            "-o",
+            "microbit.ld",
+        ],
+        folder,
+    )
+    source = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
+    run(
+        [
+            *wsl,
+            clang,
+            "--target=armv6m-none-eabi",
+            "-march=armv6m",
+            "-mfpu=none",
+            "-mfloat-abi=soft",
+            "--config=Osize.cfg",
+            "-fexceptions",
+            "-frtti",
+            "-fno-inline",
+            "-O1",
+            "-nostartfiles",
+            "-lcrt0-semihost",
+            "-lsemihost",
+            "-T",
+            "microbit.ld",
+            source,
+            "-o",
+            "fixture.elf",
+        ],
+        folder,
+    )
+    run(
+        [*wsl, root + "/bin/llvm-objcopy", "-O", "ihex", "fixture.elf", "fixture.hex"],
+        folder,
+    )
+    oracle = run(
+        [
+            *wsl,
+            os.environ["CPP_WSL_QEMU_SYSTEM_ARM"],
+            "-M",
+            "microbit",
+            "-nographic",
+            "-chardev",
+            "stdio,mux=on,id=stdio0",
+            "-semihosting-config",
+            "enable=on,chardev=stdio0",
+            "-monitor",
+            "none",
+            "-serial",
+            "none",
+            "-device",
+            "loader,file=fixture.hex",
+        ],
+        folder,
+    )
+    return folder / "fixture.elf", oracle
+
+
 def compile_fixture(case, folder):
     src = FIXTURES / "cpp_artifacts.cpp"
     no_rtti = "no-rtti" in case
-    if "elf" in case:
+    if case == "atfe-thumb-elf":
+        binary, oracle = compile_atfe(src, folder)
+    elif "elf" in case:
         if not os.environ.get("CPP_WSL_DISTRO"):
             pytest.skip("set CPP_WSL_DISTRO to a WSL distribution with g++ and clang++")
         wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
         src_path = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
         compiler = "clang++" if case.startswith("clang") else "g++"
-        cross = case in ("musl32-elf", "arm64-elf", "ibm-xl-elf")
+        cross = case in ARM32 or case in ("musl32-elf", "arm64-elf", "ibm-xl-elf")
         if cross or case.startswith(("gcc9", "gcc48", "icc-", "icx-")):
-            setting = {
-                "musl32-elf": "CPP_WSL_MUSL32_CXX",
-                "arm64-elf": "CPP_WSL_ARM64_CXX",
-                "gcc9-elf": "CPP_WSL_LEGACY_CXX",
-                "gcc48-elf": "CPP_WSL_GCC48",
-                "ibm-xl-elf": "CPP_WSL_XLC",
-                "icc-elf": "CPP_WSL_ICPC",
-                "icx-elf": "CPP_WSL_ICPX",
-            }[case]
+            setting = (
+                ARM32[case][0]
+                if case in ARM32
+                else {
+                    "musl32-elf": "CPP_WSL_MUSL32_CXX",
+                    "arm64-elf": "CPP_WSL_ARM64_CXX",
+                    "gcc9-elf": "CPP_WSL_LEGACY_CXX",
+                    "gcc48-elf": "CPP_WSL_GCC48",
+                    "ibm-xl-elf": "CPP_WSL_XLC",
+                    "icc-elf": "CPP_WSL_ICPC",
+                    "icx-elf": "CPP_WSL_ICPX",
+                }[case]
+            )
             compiler = os.environ.get(setting)
             if not compiler:
                 pytest.skip("set " + setting)
@@ -80,6 +171,11 @@ def compile_fixture(case, folder):
                 compiler,
                 "-O1",
                 "-fno-inline",
+                *(
+                    ["-march=armv7-a", "-mfpu=vfpv3-d16", ARM32[case][1]]
+                    if case in ARM32
+                    else []
+                ),
                 *(["-fPIE", "-DORACLE_PIE"] if "pie" in case else ["-fno-pie"]),
                 *(["-fno-rtti"] if no_rtti else []),
                 "-c",
@@ -109,7 +205,17 @@ def compile_fixture(case, folder):
             folder,
         )
         runner = []
-        if case == "ibm-xl-elf":
+        if case in ARM32:
+            if not os.environ.get("CPP_WSL_QEMU_ARM32") or not os.environ.get(
+                "CPP_WSL_ARM32_SYSROOT"
+            ):
+                pytest.skip("set CPP_WSL_QEMU_ARM32 and CPP_WSL_ARM32_SYSROOT")
+            runner = [
+                os.environ["CPP_WSL_QEMU_ARM32"],
+                "-L",
+                os.environ["CPP_WSL_ARM32_SYSROOT"],
+            ]
+        elif case == "ibm-xl-elf":
             runner = [
                 os.environ["CPP_WSL_QEMU_PPC64"],
                 "-L",
@@ -280,6 +386,7 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
     saved = tmp_path / "cpp.i64"
     windows = "elf" not in case
     msabi = windows and not case.startswith("mingw")
+    code_mask = ~1 if case in ARM32 else -1
     with gui(binary, load_exports=False) as c:
         image = (
             int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
@@ -291,7 +398,9 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
             row = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
             assert row["recognized"] and "rtti" not in row["evidence"], row
             assert not row["bases"] and "class_name" not in row
-            assert int(row["slots"][0]["target"], 16) == image + native["primary"][2]
+            assert int(row["slots"][0]["target"], 16) == image + (
+                native["primary"][2] & code_mask
+            )
         else:
             for label, expected in (
                 ("primary", "Gadget"),
@@ -307,7 +416,15 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
                     label,
                     row,
                 )
-                assert int(row["slots"][0]["target"], 16) == image + target
+                assert int(row["slots"][0]["target"], 16) == image + (
+                    target & code_mask
+                )
+                if case in ARM32:
+                    slot = row["slots"][0]
+                    assert int(slot["raw_target"], 16) == target
+                    assert slot["instruction_set"] == ("thumb" if target & 1 else "arm")
+                    if label == "primary":
+                        assert bool(target & 1) == (ARM32[case][1] == "-mthumb")
                 assert row["vfptr_offset"] == disp
                 assert row["base_count"] == len(row["bases"])
                 if label == "primary":
@@ -330,7 +447,11 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
                 )
             assert len(abstract["slots"]) >= 2, abstract
             # Reconstruct the native complete object's pointer-sized words at an isolated IDB address.
-            width = 4 if case.endswith("x86") or case == "musl32-elf" else 8
+            width = (
+                4
+                if case in ARM32 or case.endswith("x86") or case == "musl32-elf"
+                else 8
+            )
             obj = 0x30000000
             words = [(image + value) % (1 << (width * 8)) for value in native["object"]]
             blob = b"".join(v.to_bytes(width, "little") for v in words)
@@ -352,7 +473,7 @@ ida_bytes.put_bytes({obj}, {blob!r})
                     int(b["vbtable_entry"], 16) == int(b["vbtable"], 16) + b["vdisp"]
                     for b in shared
                 )
-            first_target = image + native["primary"][2]
+            first_target = image + (native["primary"][2] & code_mask)
             c.python(f"""import ida_name
 assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOWARN)
 """)
@@ -383,9 +504,8 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
     with gui(saved, load_exports=False) as c:
         check_recovery(c, reopen=True)
         after = c.call("cpp_evidence", addr=hex(ea), include_candidates=True)
-        assert (
-            after["recognized"]
-            and int(after["slots"][0]["target"], 16) == image + native["primary"][2]
+        assert after["recognized"] and int(after["slots"][0]["target"], 16) == image + (
+            native["primary"][2] & code_mask
         )
         if "no-rtti" not in case:
             assert after["slots"][0]["name"] == "restored_sample_left"
