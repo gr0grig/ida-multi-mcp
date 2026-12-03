@@ -2,7 +2,7 @@
 
 Tests ran on December 3, 2026 with IDA Pro 9.2 and Hex-Rays 9.2.0.250908 on Windows. The headless suite opens each disposable database in an IDA Library worker and routes requests through the MCP server to that specific instance. Earlier runs also exercised the installed GUI plugin. Each synthetic target below includes a saved-IDB check in a fresh IDA process.
 
-The Windows run passed **782 tests**. Of these, **230** ran against live headless IDA workers, including **207 compiler and artifact tests** across the 54 compiler/target entries below. The remaining 552 cover the server and other plugin behavior. Three Unix process-health tests skipped on Windows and passed under WSL, bringing the total to **785 distinct passing tests**. The offline catalogue matched all **67** IDA tool schemas served by a fresh headless worker.
+On Windows, **825 tests** passed. Of these, **273** ran against live headless IDA workers, including **250 compiler and artifact tests** across the 55 compiler/target entries below. The remaining 552 cover the server and other plugin behavior. Three Unix process-health tests skipped on Windows and passed under WSL, bringing the total to **828 distinct passing tests**. The offline catalogue matched all **67** IDA tool schemas served by a fresh headless worker.
 
 ## What the tests check
 
@@ -52,6 +52,7 @@ The Windows run passed **782 tests**. Of these, **230** ran against live headles
 | MinGW-w64 GCC 16.1.0, MSYS2 UCRT64 | Windows PE32+ x64, runtime | Itanium RTTI inside PE, secondary/virtual bases, abstract and template classes, dispatch | Types + scan |
 | LLVM Clang 18.1.3, RISC-V target | Linux little-endian ELF64 LP64D under QEMU, named executable and stripped PIE | Same C++ layouts and dispatch targets as GNU RISC-V. The virtual thunk uses a different scratch register. After relocation and reopening, the slot and the final method match addresses recorded by the running program. Two additional non-PIE builds, named and stripped, exercise 32-bit relative slots and virtual adjusting entries that load a signed 32-bit displacement. | Types + scan in all four builds |
 | LLVM Clang 18.1.3, Motorola 680x0 target | Linux big-endian ELF32 with the GNU target runtime, QEMU m68k 8.2.2 | Named and stripped `-O0` builds cover the same Itanium class layouts, concrete virtual-base offset and both indirect method slots. A callback member in a plain record is excluded from the virtual-call results. | Types and entry-prototype scan in both builds. |
+| LLVM Clang 3.5.0, Debian Jessie 1:3.5-10 | Linux x86-64 ELF. Original Clang frontend, LLVM 3.5 libraries and GCC 4.9 C++ headers. Host G++ links the resulting objects. | Named and stripped class layouts, stored member pointers, destructor registration and thrown types. Named covariant thunks cover all four receiver/result combinations. | Types + scan, runtime dispatch and saved-IDB readback |
 | LLVM Clang 18.1.3 | Linux ELF x86-64 under WSL and ELF AArch64 under QEMU | Itanium RTTI and dispatch on both ISAs. A stripped x86-64 PIE also checks relocated pointers. Named and stripped x86-64 executables check throw arguments and a merged throw site. Relative-vtable coverage includes named and stripped builds on x86-64 (stripped PIE) and AArch64 (non-PIE). | Types + scan on both architectures |
 | LLVM Clang 18.1.3, ARM hard-float target | Linux ELF Armv7-A, ARM and Thumb code, QEMU user mode | Same object layout, dispatch and mode-bit checks as GNU Armv7-A. Named and stripped Thumb exception fixtures check typed handlers, cleanups and throw arguments. | Types + scan in ARM and Thumb builds |
 | Arm Toolchain for Embedded 22.1.0 | Bare-metal Armv6-M ELF, Thumb on a Cortex-M0, QEMU micro:bit with semihosting | Object layout, dispatch, tagged method pointers and the picolibc exception index with its alignment padding. Named ELF checks GNU C++ action chains. Stripped ELF checks the generic personality address and range. | Types + scan on Cortex-M0 |
@@ -72,13 +73,29 @@ The Windows run passed **782 tests**. Of these, **230** ran against live headles
 
 Cfront runs used a Linux port of the historical translator and modern C backends. Watcom 11.0c's public package omits third-party OS import libraries, so the Win32 and OS/2 links use the corresponding Open Watcom 1.9 import libraries. The IBM fixture links the XL runtime archive. The CodeWarrior test uses its own compiled C++ object and a freestanding harness linked by LLD. [Cfront port](https://github.com/descent/cfront-3/tree/can_build_in_linux) · [Open Watcom archive](https://openwatcom.org/ftp/archive/11.0c/)
 
+## Pointers to data members and member functions
+
+The native fixture calls a direct method, two virtual slots and a method converted back to a secondary base. It reads ordinary and const data members and records addresses, nulls, byte offsets and the actual receiver. The MCP tests discover pointer-to-member RTTI, decode the stored values, reconstruct the two vptrs in a disposable IDB, and compare the resolved targets with the program. They run again after reopening. [C++ fixture](../tests/fixtures/cpp_member_pointer.cpp) · [Headless tests](../tests/test_cpp_member_pointer_gui.py)
+
+| Compiler and target | Additional evidence |
+| --- | --- |
+| GCC 13.3.0 and Clang 3.5.0 on x86-64. Clang 18.1.3 on x86-64 and AArch64. | Named and stripped ordinary GCC and Clang 3.5 executables. Clang 18 x86-64 stripped PIE and AArch64 named executables cover four-byte relative slots. AArch64 also covers ordinary eight-byte slots. |
+| GCC 13.3.0 ARM and Thumb, Clang 18.1.3 Thumb, GCC 12.4.0 MIPS32 in both byte orders | The low bit of the adjustment word selects the virtual path. Slot zero is callable with a zero pointer word. Thumb direct targets retain the instruction-set information. |
+| GCC 13.3.0 and Clang 18.1.3 RISC-V64, GCC 13.3.0 Motorola 680x0 | The tag is in the pointer word. GCC RISC-V64 used a stripped image. Clang RISC-V64 used relative slots. |
+| GNU C++ 3.3.5, 3.4.4 and 13.3.0 PowerPC32. GNU C++ 4.1.2 and 13.3.0 and Clang 19.1.1 PowerPC64 ELFv1. | Big-endian data and method values. Stripped builds cover GCC 3.3.5, GCC 4.1.2 and the GCC 13.3.0 ELFv1 PIE. ELFv1 direct targets resolve through the stored function descriptor. A PowerPC32 regression changes the copy relocation for the fundamental pointee type and verifies that the dependent finding disappears. |
+| IBM XL 16.1.1.3, PowerPC64LE ELFv2 | The inverse-converted method stores −16. The generated caller passes the secondary base unchanged, and the override reads 73. The complete object’s field holds 47. In a separate aligned empty-base conversion, the source field is at −7 from the base. XL emits −9 and computes that address at runtime. The tests compare the decoded bytes with the compiled program and record both discrepancies. |
+
+The tests also cover a field at offset zero, the distinct null data-member representation, signed field offsets, a null method with a nonzero adjustment word, and a damaged RTTI owner or pointee. Stored-value decoding requires the user to pair a value address with an RTTI descriptor. Microsoft member-pointer representations and automatic discovery of untyped value locations remain outside this reader.
+
+On Windows, twelve builds cover Visual C++ 6.0 and .NET 2003 on x86, Visual C++ 2005 on x64, MSVC 19.50 on x86 and x64, and clang-cl 22.1.8 on x64. Each compiler/target pair runs once with `/vmb` and once with `/vmg`. Each executable invokes three method pointers. The tests follow throw-site references to the Microsoft catchable-type records and check the owner, method signature and stored size against the program’s `sizeof`. On modern MSVC x64 and clang-cl x64, the observed sizes for single, multiple and virtual inheritance were 8, 16 and 16 bytes with `/vmb`, and 24 bytes each with `/vmg`. A 16-byte size alone cannot distinguish the two inheritance cases. [Windows fixture](../tests/fixtures/msvc_member_pointer.cpp) · [Headless tests](../tests/test_win_unwind_gui.py)
+
 ## Covariant return thunks
 
 The fixture dispatches through a base-class pointer, records the receiver seen by the override, and compares the returned pointer with a base subobject of a separate object. It exercises all four combinations of fixed and virtual receiver and result adjustment. The override's code address, both vtables and both byte displacements come from the executing program. The tests compare these with MCP output and repeat the checks after reopening the IDB. [Fixture](../tests/fixtures/cpp_covariant.cpp) · [MCP checks](../tests/test_cpp_covariant_gui.py)
 
 | Compiler and target | Evidence checked |
 | --- | --- |
-| GCC 13.3.0 on x86-64, PowerPC32 and RISC-V64. Clang 18.1.3 on x86-64 and AArch64. | Both offsets from the named slot and from a direct symbol query. The Clang x86-64 test also uses four-byte relative vtable components. |
+| GCC 13.3.0 on x86-64, PowerPC32 and RISC-V64. Clang 3.5.0 on x86-64. Clang 18.1.3 on x86-64 and AArch64. | Both offsets from the named slot and from a direct symbol query. The Clang x86-64 test also uses four-byte relative vtable components. |
 | GCC 4.1.2 and 13.3.0, Clang 19.1.1 on PowerPC64 ELFv1 | Named and stripped. GCC splits the receiver and result adjustments between two entries. Clang emits a framed call and adjusts the result in the same entry. All three preserve null and resolve to the observed override. The GCC 13.3.0 stripped PIE also rejects a branch that tests a different condition-register field. |
 | GCC 3.4.4 on PowerPC32 | All four named thunks and non-null results. On the fixed-result cases, this build adds 16 to a null pointer and returns 0x10. The isolated virtual-result null probe faulted under QEMU. The regression records fixed-result null values and exercises virtual results with a live object. |
 | GCC 3.3.5 on PowerPC32 | The frontend rejected this fixture with a diagnostic that adjusting pointers for covariant returns was unimplemented. Its separate RTTI and type-recovery fixtures ran successfully. |
@@ -146,6 +163,7 @@ Use a local Windows temporary directory for the registry lock and DOSBox fixture
 | Linux AArch64 and IBM PowerPC64LE | `CPP_WSL_ARM64_CXX`, `CPP_WSL_QEMU_ARM64`, `CPP_WSL_ARM64_SYSROOT`, `CPP_WSL_XLC`, `CPP_WSL_QEMU_PPC64`, `CPP_WSL_PPC64_SYSROOT`. For XL, the compiler driver uses the native XL frontend, `-qrtti`, `-qnoinline` and the target XL runtime. |
 | Linux AArch32 | `CPP_WSL_ARM32_GXX`, `CPP_WSL_ARM32_CLANG`, `CPP_WSL_ARM32_SYSROOT`, `CPP_WSL_QEMU_ARM32`. The GCC driver also builds the compact assembly fixtures. |
 | Bare-metal Armv6-M | `CPP_WSL_ATFE` points to the Arm toolchain root with its bundled linker scripts. `CPP_WSL_QEMU_SYSTEM_ARM` selects a full-system emulator with the micro:bit machine. |
+| Historical Linux Clang | Set `CPP_WSL_CLANG35` to the Jessie 3.5.0 C++ driver or a wrapper that provides its matching LLVM libraries and GCC 4.9 C++ headers. The harness compiles to an object and links with host G++. [Debian LLVM archive](https://archive.debian.org/debian/pool/main/l/llvm-toolchain-3.5/) |
 | Clang relative vtables | Use `-fexperimental-relative-c++-abi-vtables`. Set `CPP_WSL_LLD` for LLVM 18 on x86-64/RISC-V and `CPP_WSL_CLANG19` and `CPP_WSL_LLD19` for 19.1.1. The AArch64 driver uses its target linker and the stripped AArch64 test uses WSL `llvm-strip-18`. |
 | Linux RISC-V ELF64 | Set `CPP_WSL_RISCV64_GXX`, `CPP_WSL_RISCV64_CLANG`, `CPP_WSL_RISCV64_SYSROOT` and `CPP_WSL_QEMU_RISCV64`. The tests pass `--target=riscv64-linux-gnu` to Clang and use the matching target C++ runtime. |
 | Motorola 680x0 | Set `CPP_WSL_M68K_GXX`, `CPP_WSL_M68K_CLANG`, `CPP_WSL_M68K_SYSROOT` and `CPP_WSL_QEMU_M68K`. Use a big-endian m68k Linux sysroot, GNU target binutils and LLVM objcopy for the stripped fixtures. Set `CPP_M68K_EGCS103_ROOT` to an extracted Debian 2.0 m68k toolchain with EGCS, binutils, libc and libstdc++ 2.8 for the historical cases. |
@@ -157,7 +175,7 @@ Use a local Windows temporary directory for the registry lock and DOSBox fixture
 
 ```sh
 python -m pytest -q -rs
-python -m pytest -q -rs tests/test_cpp_artifacts_gui.py tests/test_cpp_covariant_gui.py tests/test_legacy_cpp_gui.py tests/test_metrowerks_gui.py tests/test_arm_unwind_gui.py tests/test_cpp_lifetime_gui.py tests/test_win_unwind_gui.py
+python -m pytest -q -rs tests/test_cpp_artifacts_gui.py tests/test_cpp_covariant_gui.py tests/test_cpp_member_pointer_gui.py tests/test_legacy_cpp_gui.py tests/test_metrowerks_gui.py tests/test_arm_unwind_gui.py tests/test_cpp_lifetime_gui.py tests/test_win_unwind_gui.py
 python -m pytest -q -rs tests/test_decomp_scan_gui.py
 ```
 
