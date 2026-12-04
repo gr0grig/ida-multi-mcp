@@ -690,6 +690,50 @@ def _set_field_type(edit):
                 error=None if verified else "Saved layout differs from preview; inspect the current type")
 
 
+def _global_resize_preview(ea, tif, offset):
+    """Describe the metadata in the old and proposed extents without applying a type."""
+    import idautils
+
+    size = tif.get_size()
+    physical = ida_bytes.get_item_size(ea)
+    seg = idaapi.getseg(ea)
+    if not 0 < size <= seg.end_ea - ea:
+        raise ValueError("The proposed type has no fixed size within this segment")
+    declared = ida_typeinf.tinfo_t()
+    has_type = ida_nalt.get_tinfo(declared, ea)
+    extent = max(size, physical)
+    if not 0 <= offset < extent:
+        raise ValueError("Preview offset must be within the affected range")
+    stop = min(offset + 1024, extent)
+    items = []
+    for pos in range(ea + offset, ea + stop):
+        flags = ida_bytes.get_flags(pos)
+        head = ida_bytes.get_item_head(pos)
+        label = idc.get_name(pos)
+        comments = [s for repeat in (False, True) if (s := ida_bytes.get_cmt(pos, repeat))]
+        incoming = [{"from": hex(x.frm), "type": x.type} for x in idautils.XrefsTo(pos)]
+        outgoing = [{"to": hex(x.to), "type": x.type} for x in idautils.XrefsFrom(pos)]
+        if not (ida_bytes.is_head(flags) or label or comments or incoming or outgoing):
+            continue
+        row = {"addr": hex(pos), "item_head": hex(head), "item_size": ida_bytes.get_item_size(head)}
+        if label:
+            row["name"] = label
+        if comments:
+            row["comments"] = comments
+        if incoming:
+            row["incoming"] = incoming
+        if outgoing:
+            row["outgoing"] = outgoing
+        if ea < pos < ea + size:
+            row["proposed_item_head"] = hex(ea)
+            if outgoing and pos == head:
+                row["outgoing_owner_after_merge"] = hex(ea)
+        items.append(row)
+    return {"ok": True, "applied": False, "addr": hex(ea), "physical_size": physical,
+            "declared_size": declared.get_size() if has_type else None, "requested_size": size,
+            "items": items, "next_offset": stop if stop < extent else None}
+
+
 def _function_signature(signature):
     try:
         return ida_typeinf.tinfo_t(signature, None, ida_typeinf.PT_SIL)
@@ -830,12 +874,17 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
                     raise ValueError(f"{ea:#x} has a function declaration; use kind=function")
 
                 tif = get_type_by_name(edit["ty"])
+                if edit.get("preview"):
+                    results.append(_global_resize_preview(ea, tif, edit.get("offset", 0)))
+                    continue
                 success = ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE)
                 results.append(
                     {
                         "edit": edit,
                         "addr": hex(ea),
                         "name": idc.get_name(ea),
+                        "declared_size": tif.get_size() if success else None,
+                        "physical_size": ida_bytes.get_item_size(ea),
                         "ok": success,
                         "error": None if success else "Failed to apply type",
                     }

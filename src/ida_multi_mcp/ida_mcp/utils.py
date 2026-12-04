@@ -248,7 +248,8 @@ class TypeEdit(TypedDict, total=False):
     struct: Annotated[str, "Named structure for kind=field"]
     field: Annotated[str, "Direct member name for kind=field"]
     expected_type: Annotated[str, "Expected current member type as printed by ida://struct/{name}"]
-    preview: Annotated[bool, "Preview the field edit without modifying the IDB"]
+    preview: Annotated[bool, "Preview a field layout or global resize without modifying the IDB"]
+    offset: Annotated[int, "Global preview byte offset from the data item start; follow next_offset"]
     allow_resize: Annotated[bool, "Explicitly allow a change of member width or layout"]
 
 
