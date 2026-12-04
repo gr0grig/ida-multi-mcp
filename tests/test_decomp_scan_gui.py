@@ -414,6 +414,54 @@ assert x.add_dref(slot, {terminal + 6}, x.dr_O | x.XREF_USER), (hex(slot), idc.g
         assert not any("RET pops" in f["evidence"] for f in mismatches())
 
 
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+def test_return_cast_ucrt_heap_signatures(build, architecture):
+    with live_session(build("decomp_ucrt_heap", architecture)) as c:
+        c.declare("struct Product { unsigned width, height; };")
+        signatures = {
+            "malloc_base": "size_t n",
+            "calloc_base": "size_t n, size_t size",
+            "realloc_base": "void *block, size_t n",
+            "recalloc_base": "void *block, size_t n, size_t size",
+            "aligned_malloc_base": "size_t n, size_t alignment",
+            "aligned_offset_malloc_base": "size_t n, size_t alignment, size_t offset",
+            "aligned_realloc_base": "void *block, size_t n, size_t alignment",
+            "aligned_recalloc_base": "void *block, size_t n, size_t size, size_t alignment",
+            "aligned_offset_realloc_base": "void *block, size_t n, size_t alignment, size_t offset",
+            "aligned_offset_recalloc_base": "void *block, size_t n, size_t size, size_t alignment, size_t offset",
+            "malloc_base_probe": "size_t n",
+        }
+        prototypes = {}
+        for name, args in signatures.items():
+            prototypes[name] = f"void *__cdecl f({args})"
+            prototypes["use_" + name] = f"Product *__cdecl f({args})"
+        c.types(**prototypes)
+
+        def findings(name):
+            return c.scan(addrs=c.exports["use_" + name], kinds="return_cast")["findings"]
+
+        assert findings("malloc_base_probe")
+        for name in signatures.keys() - {"malloc_base_probe"}:
+            assert not findings(name), (name, c.code("use_" + name))
+        c.types(malloc_base="void *__cdecl f(unsigned short size)",
+                realloc_base="void *__cdecl f(size_t value, size_t size)",
+                calloc_base="void *__cdecl f(size_t size)")
+        for name in ("malloc_base", "calloc_base", "realloc_base"):
+            assert findings(name), (name, c.code("use_" + name))
+        if architecture == "x64":
+            c.types(malloc_base="void *__cdecl f(size_t size, ...)")
+            assert findings("malloc_base")
+        else:
+            c.types(stdcall_provider="void *__stdcall f(size_t size)",
+                    use_stdcall_provider="Product *__cdecl f(size_t size)")
+            c.python(f"""
+import ida_name
+assert ida_name.set_name({c.exports['malloc_base']}, "original_heap_provider")
+assert ida_name.set_name({c.exports['stdcall_provider']}, "__malloc_base")
+""")
+            assert findings("stdcall_provider")
+
+
 def test_record_pointer_return_on_a_null_path(build):
     with live_session(build("decomp_null_return")) as c:
         c.declare("struct Allocation { unsigned marker; unsigned words[8]; };",

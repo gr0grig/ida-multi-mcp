@@ -531,21 +531,62 @@ def _record_prefix(tif):
     return seen
 
 
+# Number of arguments in the UCRT heap implementation entry points.
+_UCRT_HEAP_ARITY = {
+    "malloc_base": 1,
+    "calloc_base": 2,
+    "realloc_base": 2,
+    "recalloc_base": 3,
+    "aligned_malloc_base": 2,
+    "aligned_offset_malloc_base": 3,
+    "aligned_realloc_base": 3,
+    "aligned_recalloc_base": 4,
+    "aligned_offset_realloc_base": 4,
+    "aligned_offset_recalloc_base": 5,
+}
+
+
+def _ucrt_heap_call(name, call):
+    arity = _UCRT_HEAP_ARITY.get(name)
+    if arity is None or len(call.a) != arity:
+        return False
+    if ida_ida.inf_get_filetype() not in (ida_ida.f_PE, ida_ida.f_COFF):
+        return False
+    details = _function_details(call.x.type)
+    if details is None or len(details) != arity or details.is_vararg_cc():
+        return False
+    if (ida_ida.inf_is_32bit_exactly() and ida_ida.inf_get_procname() == "metapc"
+            and details.get_explicit_cc() != ida_typeinf.CM_CC_CDECL):
+        return False
+    result = details.rettype
+    if not result.is_ptr() or not result.get_pointed_object().is_void():
+        return False
+    for i, arg in enumerate(details):
+        ty = arg.type
+        if i == 0 and ("realloc" in name or "recalloc" in name):
+            if not ty.is_ptr() or not ty.get_pointed_object().is_void():
+                return False
+        elif not (ty.is_integral() and ty.is_unsigned() and ty.get_size() == result.get_size()):
+            return False
+    return True
+
+
 def _allocator(call):
     target = _bare(call.x)
     if target.op != hx.cot_obj:
         return False
     name = ida_funcs.get_func_name(target.obj_ea) or ida_name.get_ea_name(target.obj_ea)
-    return name.startswith(
-        ("??2@", "??_U@", "_Znwm", "_Znwj", "_Znam", "_Znaj")
-    ) or name.lstrip("_") in {
+    if name.startswith(("??2@", "??_U@", "_Znwm", "_Znwj", "_Znam", "_Znaj")):
+        return True
+    name = name.lstrip("_")
+    return name in {
         "malloc",
         "calloc",
         "realloc",
         "aligned_malloc",
         "operator new",
         "operator new[]",
-    }
+    } or _ucrt_heap_call(name, call)
 
 
 def _text(expr, cf):
@@ -1591,7 +1632,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. A direct return cast of a local pointer known to be null on that branch is skipped. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0
