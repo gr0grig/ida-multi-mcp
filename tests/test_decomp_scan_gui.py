@@ -506,6 +506,57 @@ print(locations)
         assert c.exports["sum"] in conflicts()
 
 
+def test_split_stack_local_preview_rollback_retry_and_reopen(build, tmp_path):
+    saved = tmp_path / "lifetimes.i64"
+    with live_session(build("decomp_stack_lifetimes")) as c:
+        ea = c.exports["reused"]
+        c.types(inspect="int __cdecl f(void *const *slot)", reused="int __cdecl f(void *first, void *second)")
+        name, site, other = ast.literal_eval(c.python(f"""
+import ida_hexrays as h, idautils, idc
+cf = h.decompile({ea}, None, h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+writes = [(i.ea, i.cexpr.x.v.idx) for i in cf.treeitems
+          if i.op == h.cot_asg and i.cexpr.x.op == h.cot_var and cf.get_lvars()[i.cexpr.x.v.idx].is_stk_var()]
+pair = next([(a, i) for a, i in writes if i == idx] for _, idx in writes if sum(i == idx for _, i in writes) == 2)
+print((cf.get_lvars()[pair[0][1]].name, hex(pair[1][0]), hex(next(a for a, i in writes if i != pair[0][1]))))
+"""))
+        def locals_now():
+            return c.call("list_locals", addr=ea)["locals"]
+        old = next(v for v in locals_now() if v["name"] == name)
+        c.edit("set_type", edits={"kind": "local", "addr": ea, "local_id": old["local_id"], "ty": "void *"})
+        args = {"addr": ea, "local": old["local_id"], "at": site}
+        before = locals_now()
+        preview = c.call("split_stack_local", **args, preview=True)
+        assert preview["preview"] and preview["original"]["local_id"] == old["local_id"]
+        assert preview["new"]["split_at"] == site and preview["new"]["local_id"] != old["local_id"]
+        assert locals_now() == before
+        with pytest.raises(AssertionError, match="instruction head"):
+            c.call("split_stack_local", **dict(args, at=hex(int(site, 16) + 1)))
+        with pytest.raises(AssertionError, match="different stack local"):
+            c.call("split_stack_local", **dict(args, at=other))
+        # Simulate the SDK accepting a flag without materializing a new lifetime.
+        c.python("import ida_hexrays as h; h._test_modify = h.modify_user_lvar_info; h.modify_user_lvar_info = lambda *a: True")
+        try:
+            with pytest.raises(AssertionError, match="confirm two distinct"):
+                c.call("split_stack_local", **args)
+        finally:
+            c.python("import ida_hexrays as h; h.modify_user_lvar_info = h._test_modify; del h._test_modify")
+        assert locals_now() == before
+        result = c.call("split_stack_local", **args)
+        assert result["ok"] and not result["preview"]
+        new_id = result["new"]["local_id"]
+        assert new_id == preview["new"]["local_id"]
+        assert c.call("split_stack_local", **args)["already_split"]
+        c.edit("set_type", edits={"kind": "local", "addr": ea, "local_id": new_id, "ty": "char *"})
+        c.call("rename", batch={"local": {"func_addr": ea, "old": new_id, "new": "later_pointer"}})
+        assert "later_pointer" in c.code("reused")
+        save_and_verify(c, saved)
+    with live_session(saved) as c:
+        fresh = {v["local_id"]: v for v in c.call("list_locals", addr=ea)["locals"]}
+        assert fresh[old["local_id"]]["type"] == "void *"
+        assert (fresh[new_id]["name"], fresh[new_id]["type"], fresh[new_id]["split_at"]) == ("later_pointer", "char *", site)
+
+
 def test_record_pointer_return_on_a_null_path(build):
     with live_session(build("decomp_null_return")) as c:
         c.declare("struct Allocation { unsigned marker; unsigned words[8]; };",

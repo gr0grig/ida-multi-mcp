@@ -21,7 +21,7 @@ import idc
 from . import compat
 
 from .rpc import tool
-from .sync import idasync, ida_major
+from .sync import IDAError, idasync, ida_major
 from .utils import (
     normalize_list_input,
     normalize_dict_list,
@@ -299,6 +299,15 @@ def search_structs(
 # ============================================================================
 
 
+def _local_row(ea, var):
+    row = {"local_id": local_id(ea, var), "name": var.name, "type": str(var.type()),
+           "width": var.width, "location": ida_hexrays.print_vdloc(var.location, var.width),
+           "argument": var.is_arg_var, "user_type": var.has_user_type}
+    if var.is_split_var():
+        row["split_at"] = hex(var.defea)
+    return row
+
+
 @tool
 @idasync
 def list_locals(
@@ -308,7 +317,7 @@ def list_locals(
 ) -> dict:
     """List locals and arguments from a fresh Hex-Rays decompilation.
 
-    Pass local_id to set_type or use it as old in a local rename.
+    Pass local_id to set_type, split_stack_local or a local rename. A split lifetime includes split_at.
     """
     if offset < 0 or count < 1:
         return {"error": "Expected nonnegative offset and positive count"}
@@ -319,12 +328,90 @@ def list_locals(
     rows = []
     for i in range(offset, end):
         var = vars_[i]
-        rows.append({"local_id": local_id(cf.entry_ea, var), "name": var.name,
-                     "type": str(var.type()), "width": var.width,
-                     "location": ida_hexrays.print_vdloc(var.location, var.width),
-                     "argument": var.is_arg_var, "user_type": var.has_user_type})
+        rows.append(_local_row(cf.entry_ea, var))
     return {"addr": hex(cf.entry_ea), "total": len(vars_), "locals": rows,
             "next_offset": end if end < len(vars_) else None}
+
+
+def _assigned_stack_local(cf, site):
+    """Match a whole stack slot, including its single offset-zero wrapper field."""
+    matches = []
+    variables = cf.get_lvars()
+    for item in cf.treeitems:
+        if item.ea != site or item.op != ida_hexrays.cot_asg:
+            continue
+        write = item.cexpr
+        lhs = write.x
+        while lhs.op == ida_hexrays.cot_memref and lhs.m == 0:
+            lhs = lhs.x
+        if lhs.op == ida_hexrays.cot_var:
+            var = variables[lhs.v.idx]
+            if var.is_stk_var() and var.width == write.x.type.get_size():
+                matches.append((var, ida_lines.tag_remove(write.print1(cf))))
+    if len(matches) != 1:
+        raise IDAError("Expected one full-width assignment to a stack local at this instruction")
+    return matches[0]
+
+
+@tool
+@idasync
+def split_stack_local(
+    addr: Annotated[str, "Function address"],
+    local: Annotated[str, "Exact local_id from list_locals for the reused stack slot"],
+    at: Annotated[str, "Instruction address of the full-width assignment starting the new lifetime"],
+    preview: Annotated[bool, "Return the verified result and restore the original settings"] = False,
+) -> dict:
+    """Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.
+
+    Returns the original and new local IDs and the assignment before and after the
+    split. Use the IDs with set_type or rename. A repeated split is idempotent.
+    An unconfirmed split and a preview restore all prior local settings.
+    """
+    cf = decompile_checked(parse_address(addr), fresh=True)
+    cf.get_pseudocode()
+    ea, site = cf.entry_ea, parse_address(at)
+    func = ida_funcs.get_func(ea)
+    if not func or not ida_funcs.func_contains(func, site) or not ida_bytes.is_code(ida_bytes.get_flags(site)):
+        raise IDAError("Expected an instruction head in the selected function")
+    locations = {local_id(ea, v): v for v in cf.get_lvars()}
+    var = locations.get(local)
+    if var is None or not var.is_stk_var():
+        raise IDAError("Select a current stack local_id from list_locals")
+    assigned, before = _assigned_stack_local(cf, site)
+    if assigned.location.compare(var.location) != 0:
+        raise IDAError("The assignment writes a different stack local")
+    if assigned.is_split_var() and assigned.defea == site:
+        return {"ok": True, "already_split": True, "at": hex(site),
+                "original": _local_row(ea, var), "new": _local_row(ea, assigned),
+                "assignment": before}
+    if local_id(ea, assigned) != local or var.defea == site:
+        raise IDAError("The assignment must start a new lifetime of the selected local")
+
+    previous = ida_hexrays.lvar_uservec_t()
+    ida_hexrays.restore_user_lvar_settings(previous, ea)
+    entry = ida_hexrays.lvar_saved_info_t()
+    entry.ll = ida_hexrays.lvar_locator_t(var.location, site)
+    entry.set_split_lvar()
+    keep = False
+    try:
+        if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_SET_FLAGS, entry):
+            raise IDAError("Hex-Rays rejected the split")
+        ida_hexrays.mark_cfunc_dirty(ea)
+        fresh = decompile_checked(ea, fresh=True)
+        fresh.get_pseudocode()
+        new, after = _assigned_stack_local(fresh, site)
+        original = next((v for v in fresh.get_lvars() if local_id(ea, v) == local), None)
+        if (original is None or not new.is_split_var() or new.defea != site
+                or new.location.compare(entry.ll.location) != 0 or local_id(ea, new) in locations):
+            raise IDAError("Fresh pseudocode did not confirm two distinct stack lifetimes")
+        result = {"ok": True, "preview": preview, "at": hex(site), "before": before,
+                  "assignment": after, "original": _local_row(ea, original), "new": _local_row(ea, new)}
+        keep = not preview
+        return result
+    finally:
+        if not keep:
+            ida_hexrays.save_user_lvar_settings(ea, previous)
+            ida_hexrays.mark_cfunc_dirty(ea)
 
 
 def _set_local_type(ea, edit):

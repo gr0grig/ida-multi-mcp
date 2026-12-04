@@ -247,6 +247,8 @@ Pass `warnings_only=true` to `analyze_batch` to freshly decompile each supplied 
 
 ## Local variables
 
+Use `split_stack_local(addr, local, at, preview=true)` when the compiler reuses one stack slot for two variables. Pass the original `local_id` as `local` and the machine instruction address of the full-width assignment as `at`. The assignment can write a wrapper member at offset zero if it occupies the entire slot. The result identifies both lifetimes and shows the assignment before and after the split. Preview restores the original settings. Omit `preview` to keep the verified split, then rename or retype either local by its returned ID. Repeating an applied split returns `already_split`. Inspect surrounding control flow when the assignment is inside a loop.
+
 Call `list_locals(addr)` for names, types, storage and per-function local IDs. Page with `offset` and `count`. Listing, renaming and retyping locals read a fresh decompilation, including changes made through IDAPython. Pass the ID as `local_id` in a `set_type` edit with the same function address and a `ty`. A unique current `variable` name also works. A stale or ambiguous selection returns an error. Success requires a fresh decompilation that confirms the saved type. After a verification error, inspect the current locals before retrying.
 
 `declare_stack` uses byte offsets from `stack_frame`. Start at an existing variable's offset to rename or retype it. If the proposed storage overlaps another member, the error identifies that member and its frame offset. The [stack editor](../src/ida_multi_mcp/ida_mcp/api_stack.py) checks this before applying the name or type.

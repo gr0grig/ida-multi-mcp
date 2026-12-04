@@ -2842,7 +2842,7 @@
   },
   {
     "name": "list_locals",
-    "description": "List locals and arguments from a fresh Hex-Rays decompilation.\n\n    Pass local_id to set_type or use it as old in a local rename.",
+    "description": "List locals and arguments from a fresh Hex-Rays decompilation.\n\n    Pass local_id to set_type, split_stack_local or a local rename. A split lifetime includes split_at.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3783,6 +3783,39 @@
       "required": [
         "result"
       ]
+    }
+  },
+  {
+    "name": "split_stack_local",
+    "description": "Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.\n\n    Returns the original and new local IDs and the assignment before and after the\n    split. Use the IDs with set_type or rename. A repeated split is idempotent.\n    An unconfirmed split and a preview restore all prior local settings.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string",
+          "description": "Function address"
+        },
+        "local": {
+          "type": "string",
+          "description": "Exact local_id from list_locals for the reused stack slot"
+        },
+        "at": {
+          "type": "string",
+          "description": "Instruction address of the full-width assignment starting the new lifetime"
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "Return the verified result and restore the original settings"
+        }
+      },
+      "required": [
+        "addr",
+        "local",
+        "at"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
     }
   },
   {
