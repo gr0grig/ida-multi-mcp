@@ -1067,31 +1067,33 @@ class Inspection:
             elif item.op == hx.cit_switch and "untyped_constant" in self.selected:
                 switch = item.cinsn.cswitch
                 selector = _bare(switch.expr)
-                if not selector.type.is_enum() and not switch.mvnf.nf.is_enum():
-                    values = sorted(
-                        {int(value) for case in switch.cases for value in case.values}
-                    )
-                    if len(values) >= 3:
-                        number = hx.cnumber_t()
-                        number.nf = switch.mvnf.nf
-                        labels = []
-                        only_characters = number.nf.is_char()
-                        for value in values:
-                            number._value = value
-                            label = ida_lines.tag_remove(number._print(switch.expr.type))
-                            if only_characters and not READABLE_CHAR_LITERAL.fullmatch(label):
-                                only_characters = False
-                            if len(labels) < 12:
-                                labels.append(label)
-                            if len(labels) == 12 and not only_characters:
-                                break
-                        if only_characters:
+                values = sorted(
+                    {int(value) for case in switch.cases for value in case.values}
+                )
+                if len(values) >= 3:
+                    number = hx.cnumber_t()
+                    number.nf = switch.mvnf.nf
+                    labels = []
+                    enum_labels = selector.type.is_enum() or number.nf.is_enum()
+                    only_characters = number.nf.is_char()
+                    for value in values:
+                        number._value = value
+                        label = ida_lines.tag_remove(number._print(switch.expr.type))
+                        if enum_labels and all(part.strip().split("::")[-1].isidentifier() for part in label.split("|")):
                             continue
-                        self.add(
-                            "untyped_constant",
-                            item.ea,
-                            f"Integral switch on {_text(selector, self.cf)} has {len(values)} distinct case values: [{', '.join(labels)}]",
-                        )
+                        if only_characters and not READABLE_CHAR_LITERAL.fullmatch(label):
+                            only_characters = False
+                        if len(labels) < 12:
+                            labels.append(label)
+                        if len(labels) == 12 and not only_characters:
+                            break
+                    if not labels or only_characters:
+                        continue
+                    self.add(
+                        "untyped_constant",
+                        item.ea,
+                        f"Integral switch on {_text(selector, self.cf)} has {len(values)} distinct case values: [{', '.join(labels)}]",
+                    )
         for e in exprs:
             self.expression(e)
         if self.conditions:

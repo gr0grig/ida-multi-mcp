@@ -48,6 +48,12 @@ print(hex(x.ea),ord(x.n.nf.opnum))
         assert "TestFirst" in edit("preview")["diff"]
         assert edit("inspect")["literals"] == before
         assert edit("apply")["literals"][0]["label"] == "TestFirst"
+        c.declare("enum OtherKey { OtherFirst=601 };")
+        alternate = dict(addr=site, operand=int(op), enum_name="OtherKey", member="OtherFirst")
+        assert c.call("set_pseudocode_constant", **alternate, action="preview")["literals"][0]["label"] == "OtherFirst"
+        assert edit("inspect")["literals"][0]["label"] == "TestFirst"
+        assert c.call("set_pseudocode_constant", **alternate, action="apply")["literals"][0]["label"] == "OtherFirst"
+        assert edit("apply")["literals"][0]["label"] == "TestFirst"
         assert c.call("idb_save", path=str(saved))["ok"]
     with live_session(saved) as c:
         assert c.call("set_pseudocode_constant", addr=site)["literals"][0]["label"] == "TestFirst"

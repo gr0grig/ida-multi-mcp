@@ -699,6 +699,31 @@ h.mark_cfunc_dirty({ea})
                     assert not rows
 
 
+def test_switch_enum_format_requires_named_case_values(build):
+    with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
+        site = c.exports["integer_codes"]
+        for type_name, count in (("PartialCase", 4), ("CompleteCase", 5)):
+            members = ", ".join(f"{type_name}{v}={v}" for v in range(65, 65 + count))
+            c.declare(f"enum {type_name} {{ {members} }};")
+            c.python(f"""import ida_bytes as b,ida_hexrays as h
+ea={site}
+cf=h.decompile(ea);cf.get_pseudocode()
+sw=next(i for i in cf.treeitems if i.op==h.cit_switch)
+op=ord(sw.cinsn.cswitch.mvnf.nf.opnum)
+nf=h.number_format_t(op);nf.flags=b.enum_flag();nf.props=chr(h.NF_FIXED|h.NF_VALID);nf.type_name={type_name!r}
+key=h.operand_locator_t(sw.ea,op)
+if key in cf.numforms: del cf.numforms[key]
+cf.numforms[key]=nf
+cf.save_user_numforms();h.mark_cfunc_dirty(ea)""")
+            rows = c.scan(addrs=site, kinds="untyped_constant")["findings"]
+            listing = c.code("integer_codes")
+            assert f"case {type_name}65:" in listing
+            if count == 4:
+                assert len(rows) == 1 and f"case {type_name}69:" not in listing
+            else:
+                assert not rows and f"case {type_name}69:" in listing
+
+
 def test_switch_findings_follow_displayed_case_labels(build):
     with live_session(build("decomp_switch_labels")) as c:
         c.types(

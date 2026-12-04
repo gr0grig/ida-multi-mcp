@@ -169,6 +169,9 @@ def set_pseudocode_constant(
         nf = hx.number_format_t(operand)
         nf.flags, nf.props = ida_bytes.enum_flag(), chr(hx.NF_FIXED | hx.NF_VALID)
         nf.type_name, nf.serial = enum_name, serial
+        # IDAPython inserts into this map without replacing an existing entry.
+        if key in cf.numforms:
+            del cf.numforms[key]
         cf.numforms[key] = nf
     listing = str(cf)
     keep = False
