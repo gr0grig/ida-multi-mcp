@@ -2,7 +2,9 @@
 
 Tests ran on December 4, 2026 with IDA Pro 9.2 and Hex-Rays 9.2.0.250908 on Windows. The headless suite opens each disposable database in an IDA Library worker and routes requests through the MCP server to that specific instance. Earlier runs also exercised the installed GUI plugin. Each synthetic target below includes a saved-IDB check in a fresh IDA process.
 
-On Windows, **1179 tests** passed. Of these, **626** ran against live headless IDA workers, including **603 compiler and artifact tests** across the 82 compiler/target entries below. One additional check inspects the clang-cl x86 feature macros. The remaining 552 cover the server and other plugin behavior. Three Unix process-health tests skipped on Windows and passed under WSL, bringing the total to **1182 distinct passing tests**. The offline catalogue matched all **67** IDA tool schemas served by a fresh headless worker.
+On Windows, **1,251 tests passed**. Three Unix process-health tests passed under Ubuntu WSL, covering all **1,254 distinct tests** in the collection. The final headless run used five disjoint groups. The combined JUnit reports matched every collected test ID. The compiler and C++ artifact modules contributed 604 passing tests, including the clang-cl x86 feature-macro check. The three MSVC recovery modules contributed 68 more. The remaining 579 passed in the server and other test modules. The offline catalogue matched all **72** schemas served by a fresh IDA worker.
+
+The five field-log regressions cover global resize previews, grouped call-site prototypes, signed offset and member operands, control flow in stack-split previews, and additional x86-32 result registers. These features were also checked on the saved HD_MCR database. Both signed and unsigned CRT division helpers were retested on disposable copies with intentionally narrowed prototypes. [Recovery tools and tests](tools.md#live-recovery-tests)
 
 ## What the tests check
 
