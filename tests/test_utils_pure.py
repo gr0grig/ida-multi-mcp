@@ -31,7 +31,7 @@ for _name in _IDA_MODULES:
 _PKG = "ida_multi_mcp.ida_mcp"
 _SUBMODULES = [
     "rpc", "http", "framework",
-    "api_core", "api_analysis", "api_annotations", "api_reviews", "api_cpp", "api_decomp_scan", "api_memory", "api_types",
+    "api_core", "api_analysis", "api_annotations", "api_operand_offset", "api_reviews", "api_cpp", "api_decomp_scan", "api_memory", "api_types",
     "api_modify", "api_stack", "api_debug", "api_python", "api_resources",
     "api_survey", "api_composite", "api_similarity", "compat",
 ]

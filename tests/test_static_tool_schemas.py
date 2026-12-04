@@ -142,6 +142,9 @@ def test_recovery_tools_are_available_offline():
         assert tools[name]["required"] == ["addr"]
         assert "preview" in tools[name]["properties"]["action"]["description"]
     assert tools["review_finding"]["required"] == ["action"]
+    assert tools["operand_offset"]["required"] == ["addr", "operand"]
+    assert tools["set_type"]["properties"]["atomic_calls"]["type"] == "boolean"
+    assert "use_offset" in tools["split_stack_local"]["properties"]
     assert "abi" in tools["export_funcs"]["properties"]["format"]["description"]
     assert tools["analysis_snapshot"]["required"] == ["action", "context_id"]
     assert '"local_id"' in json.dumps(tools["set_type"]["properties"]["edits"])
@@ -152,7 +155,7 @@ def test_decomp_scan_advertises_filters_and_evidence_offline():
     inputs = schema["inputSchema"]["properties"]
     assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants", "include_reviewed", "global_start"} == set(inputs)
     assert inputs["include_reviewed"]["type"] == "boolean"
-    for rule in ("function_prototype", "callback_prototype", "register_argument"):
+    for rule in ("function_prototype", "callback_prototype", "register_argument", "additional_result"):
         assert rule in inputs["kinds"]["description"]
     assert "callback_prototype" in schema["description"]
     result = schema["outputSchema"]["properties"]

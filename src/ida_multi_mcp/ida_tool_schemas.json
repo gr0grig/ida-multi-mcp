@@ -948,7 +948,7 @@
   },
   {
     "name": "decomp_scan",
-    "description": "Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. argument_type keeps SIMD byte-buffer views in library-identified memset, memcpy and memmove as remnants when the entry matches a base type library. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. An x86-32 stack-local warning remains available as a remnant when an unconditional x87 control-word store, pop and low-register read prove initialization. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant omits comparison values already displayed as named enum members and reports remaining numeric values in a mixed chain. It displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. An in-bounds access through the address of an integral register local is a partial_value remnant when it covers only part of the register value. Using the integer itself as a memory address still supplies raw_fields evidence. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage.",
+    "description": "Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. argument_type keeps SIMD byte-buffer views in library-identified memset, memcpy and memmove as remnants when the entry matches a base type library. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, additional_result checks for an undeclared result register written on return paths and read by a direct caller before overwrite. register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. An x86-32 stack-local warning remains available as a remnant when an unconditional x87 control-word store, pop and low-register read prove initialization. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant omits comparison values already displayed as named enum members and reports remaining numeric values in a mixed chain. It displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. An in-bounds access through the address of an integral register local is a partial_value remnant when it covers only part of the register value. Using the integer itself as a memory address still supplies raw_fields evidence. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -964,7 +964,7 @@
               "type": "string"
             }
           ],
-          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict, array_end. data: global_name, absolute_memory, untyped_constant. prototypes: function_prototype, callback_prototype, return_cast, call_signature, argument_type, register_argument, return_width. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits. control_flow: jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion, array_end"
+          "description": "Select all, a group, or individual rules. names: function_name, argument_name, local_name, global_name. globals: global_name. layout: raw_fields, object_type, field_type, table_element, pointer_stride, type_conflict, array_end. data: global_name, absolute_memory, untyped_constant. prototypes: function_prototype, callback_prototype, return_cast, call_signature, argument_type, register_argument, return_width, additional_result. virtual_calls: method_table, virtual_slot. width: partial_value, bit_coercion, packed_bits. control_flow: jumpout, ida_problem, decompile_failed, warning, noreturn. uninitialized: uninitialized_local. remnants: inline_assembly, partial_value, packed_bits, bit_coercion, array_end"
         },
         "addrs": {
           "anyOf": [
@@ -2930,6 +2930,64 @@
     }
   },
   {
+    "name": "operand_offset",
+    "description": "Inspect an operand or verify a signed address reference or a named structure-member path.\n    Preview restores the previous operand format and checks the original references.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string",
+          "description": "Exact instruction address"
+        },
+        "operand": {
+          "type": "integer",
+          "description": "Zero-based instruction operand"
+        },
+        "action": {
+          "type": "string",
+          "description": "inspect, preview or apply"
+        },
+        "target": {
+          "type": "string",
+          "description": "Offset reference target address"
+        },
+        "delta": {
+          "type": "integer",
+          "description": "Signed bias in bytes; for a structure, displacement plus bias selects the member"
+        },
+        "base": {
+          "type": "string",
+          "description": "Offset reference base address"
+        },
+        "struct": {
+          "type": "string",
+          "description": "Root type for a structure displacement"
+        },
+        "members": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Member names in order inside the root type"
+        }
+      },
+      "required": [
+        "addr",
+        "operand"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "patch",
     "description": "Patch bytes at memory addresses with hex data",
     "inputSchema": {
@@ -3797,7 +3855,7 @@
   },
   {
     "name": "set_type",
-    "description": "Apply function, global, local, stack or named field types. Field edits require expected_type.\n\n    Global edits require a data item start or an undefined data address. They\n    reject external function entries. Results include the address and name.\n    When both addr and name are supplied, both must resolve to the same global.\n    A function signature can also annotate a named, unbacked address in a code\n    or external segment when the implementation lives in a different module.\n    Function edits accept named C declarations and prototypes from export_funcs.\n    For kind=callsite, pass the exact indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer\n    type in ty. The result includes the verified expression and argument count.",
+    "description": "Apply function, global, local, stack or named field types. Field edits require expected_type.\n\n    Global edits require a data item start or an undefined data address. They\n    reject external function entries. Results include the address and name.\n    When both addr and name are supplied, both must resolve to the same global.\n    A function signature can also annotate a named, unbacked address in a code\n    or external segment when the implementation lives in a different module.\n    Function edits accept named C declarations and prototypes from export_funcs.\n    For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer\n    type in ty. The result includes the verified expression and argument count.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3850,7 +3908,11 @@
                   },
                   "preview": {
                     "type": "boolean",
-                    "description": "Preview the field edit without modifying the IDB"
+                    "description": "Preview a field layout or global resize without modifying the IDB"
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "description": "Global preview byte offset from the data item start; follow next_offset"
                   },
                   "allow_resize": {
                     "type": "boolean",
@@ -3906,7 +3968,11 @@
                 },
                 "preview": {
                   "type": "boolean",
-                  "description": "Preview the field edit without modifying the IDB"
+                  "description": "Preview a field layout or global resize without modifying the IDB"
+                },
+                "offset": {
+                  "type": "integer",
+                  "description": "Global preview byte offset from the data item start; follow next_offset"
                 },
                 "allow_resize": {
                   "type": "boolean",
@@ -3917,6 +3983,10 @@
               "additionalProperties": false
             }
           ]
+        },
+        "atomic_calls": {
+          "type": "boolean",
+          "description": "Apply all call-site types before verifying any caller; roll back the entire group on failure"
         }
       },
       "required": [
@@ -3959,6 +4029,14 @@
         "preview": {
           "type": "boolean",
           "description": "Return the verified result and restore the original settings"
+        },
+        "use_offset": {
+          "type": "integer",
+          "description": "First ctree occurrence on each preview page"
+        },
+        "use_limit": {
+          "type": "integer",
+          "description": "Occurrences per page with local identity and control flow (1..200)"
         }
       },
       "required": [
