@@ -56,6 +56,7 @@ RECOVERY_CASES = {
         "forwarded": "type_conflict",
         "get_pair": "register_argument",
     },
+    "array_bounds": {"bounds": "array_end", "sum": "array_end"},
     "boundaries": {"branch": "jumpout ida_problem"},
     "codegen": {
         "from_words": "bit_coercion",
@@ -460,6 +461,49 @@ assert ida_name.set_name({c.exports['malloc_base']}, "original_heap_provider")
 assert ida_name.set_name({c.exports['stdcall_provider']}, "__malloc_base")
 """)
             assert findings("stdcall_provider")
+
+
+def test_record_cast_at_an_explicit_array_end(build):
+    with live_session(build("decomp_array_end")) as c:
+        c.declare("struct Row { int key, value; };", "struct Next { int a, b, c; };")
+        first, end = (int(c.exports[n], 16) for n in ("rows", "following"))
+        assert first + 24 == end
+        c.edit("set_type", edits=[
+            {"kind": "global", "addr": hex(first), "ty": "Row[3]"},
+            {"kind": "global", "addr": hex(end), "ty": "Next"},
+        ])
+        c.types(span="int __cdecl f(Row *first, Row *end)", one="int __cdecl f(Row *item)",
+                sum="int __cdecl f(Row *p)")
+        addrs = [c.exports[n] for n in ("bounds", "sum", "other")]
+
+        def conflicts():
+            return {r["function"] for r in c.scan(addrs=addrs, kinds="type_conflict")["findings"]}
+
+        assert conflicts() == set(addrs)
+        locations = ast.literal_eval(c.python(f"""
+import idautils, idc, ida_offset, ida_nalt, ida_auto
+locations = []
+for caller in {addrs!r}:
+    pairs = [(ea, n) for ea in idautils.FuncItems(int(caller, 16)) for n in range(2)
+             if idc.get_operand_type(ea, n) == idc.o_imm and idc.get_operand_value(ea, n) == {end}]
+    assert len(pairs) == 1, (caller, pairs)
+    ea, n = pairs[0]
+    assert ida_offset.op_offset(ea, n, ida_nalt.REF_OFF32, {first}, 0, 24)
+    locations.append(ea)
+ida_auto.auto_wait()
+print(locations)
+"""))
+        assert conflicts() == {c.exports["other"]}
+        rows = c.verify_findings(RECOVERY_CASES["array_bounds"], addrs=addrs, kinds="array_end")["findings"]
+        assert {int(r["ea"], 16) for r in rows} == set(locations[:2]), rows
+        assert all(r["status"] == "remnant" and "rows[3]" in r["evidence"]
+                   and "following" in r["evidence"] for r in rows)
+        assert not c.scan(addrs=addrs[:2], kinds="layout")["counts"].get("array_end")
+        assert c.scan(addrs=addrs[:2], kinds="layout", include_remnants=True)["counts"]["array_end"] == 2
+        c.declare("struct OtherRow { int a, b; };")
+        c.edit("set_type", edits={"kind": "global", "addr": hex(first), "ty": "OtherRow[3]"})
+        assert not c.scan(addrs=addrs, kinds="array_end")["findings"]
+        assert c.exports["sum"] in conflicts()
 
 
 def test_record_pointer_return_on_a_null_path(build):

@@ -37,6 +37,7 @@ GROUPS = {
         "table_element",
         "pointer_stride",
         "type_conflict",
+        "array_end",
     ),
     "data": ("global_name", "absolute_memory", "untyped_constant"),
     "prototypes": (
@@ -58,7 +59,7 @@ GROUPS = {
         "noreturn",
     ),
     "uninitialized": ("uninitialized_local",),
-    "remnants": ("inline_assembly", "partial_value", "packed_bits", "bit_coercion"),
+    "remnants": ("inline_assembly", "partial_value", "packed_bits", "bit_coercion", "array_end"),
 }
 BITS = re.compile(r"S?(?:HI|LO)(?:BYTE|WORD|DWORD)|S?(?:BYTE|WORD|DWORD)\d+")
 AUTO_DATA = re.compile(
@@ -412,6 +413,73 @@ def _declared_type(ea):
     if ida_nalt.is_userti(ea):
         ida_nalt.get_tinfo(tif, ea)
     return tif
+
+
+def _addressed_object(expr):
+    if expr.op == hx.cot_ref and expr.x.op == hx.cot_obj:
+        return expr.x.obj_ea
+    if expr.op == hx.cot_obj and _declared_type(expr.obj_ea).is_array():
+        return expr.obj_ea
+    return BAD
+
+
+def _array_end_reference(cast, parent, func, cf):
+    """Correlate a range endpoint in the ctree with a user-selected array offset."""
+    endpoint = _addressed_object(cast.x)
+    if endpoint == BAD or parent is None:
+        return None
+    comparison = hx.is_relational(parent.op)
+    if parent.op != hx.cot_call and not comparison:
+        return None
+    if comparison:
+        peer = parent.y if parent.x.index == cast.index else parent.x
+        if not peer.type.is_ptr() or not peer.type.equals_to(cast.type):
+            return None
+
+    ea = cast.x.ea if cast.x.ea != BAD else cast.ea
+    insn = ida_ua.insn_t()
+    if ea == BAD and comparison:
+        ea = parent.ea
+        if ida_ida.inf_get_procname() != "metapc" or ea == BAD or not ida_ua.decode_insn(insn, ea):
+            return None
+        # Hex-Rays can anchor the comparison on the conditional jump.
+        if insn.get_canon_mnem() in {
+            "jz", "jnz", "je", "jne", "ja", "jae", "jb", "jbe", "jg", "jge", "jl", "jle",
+        }:
+            pred = ida_bytes.prev_head(ea, 0)
+            if (pred == BAD or not ida_funcs.func_contains(func, pred)
+                    or set(idautils.CodeRefsTo(ea, True)) != {pred}
+                    or not ida_ua.decode_insn(insn, pred) or pred + insn.size != ea
+                    or insn.get_canon_mnem() != "cmp"):
+                return None
+            ea = pred
+        elif insn.get_canon_mnem() != "cmp":
+            return None
+    if ea == BAD or not ida_ua.decode_insn(insn, ea):
+        return None
+    for op in insn.ops:
+        if op.type == ida_ua.o_void:
+            break
+        if op.type != ida_ua.o_imm or op.value != endpoint:
+            continue
+        ref = ida_nalt.refinfo_t()
+        if (not ida_nalt.get_refinfo(ref, ea, op.n) or ref.target == BAD or ref.base != 0
+                or ref.tdelta <= 0 or ref.target + ref.tdelta != endpoint):
+            continue
+        array = _declared_type(ref.target)
+        if not array.is_array() or array.get_size() != ref.tdelta:
+            continue
+        if array.get_array_element().get_final_type_name() != _target_type(cast.type).get_final_type_name():
+            continue
+        if parent.op == hx.cot_call and not any(
+            _addressed_object(arg) == ref.target for arg in parent.a if arg.index != cast.index
+        ):
+            continue
+        name = ida_name.get_ea_name(ref.target) or hex(ref.target)
+        evidence = (f"Operand {op.n} references the exclusive end &{name}[{array.get_array_nelems()}] "
+                    f"({hex(ref.target)} + {hex(ref.tdelta)}); Hex-Rays displays {_text(cast, cf)}")
+        return ea, evidence
+    return None
 
 
 def _accessed_bitfield(e):
@@ -1315,7 +1383,8 @@ class Inspection:
                 self.uses[source.v.idx].append((str(e.type), self.anchor(e)))
             actual = _target_type(source.type)
             wanted = _target_type(e.type)
-            if source.type.is_ptr() and actual.is_struct() and wanted.is_struct():
+            if (self.selected & {"type_conflict", "array_end"} and source.type.is_ptr()
+                    and actual.is_struct() and wanted.is_struct()):
                 actual_name = actual.get_final_type_name()
                 wanted_name = wanted.get_final_type_name()
                 if (
@@ -1326,6 +1395,10 @@ class Inspection:
                     and actual_name not in _record_prefix(wanted)
                     and wanted_name not in _record_prefix(actual)
                 ):
+                    end = _array_end_reference(e, self.parents.get(e.index), self.func, self.cf)
+                    if end is not None:
+                        self.add("array_end", *end, status="remnant")
+                        return
                     self.add(
                         "type_conflict",
                         self.anchor(e),
@@ -1632,7 +1705,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0
