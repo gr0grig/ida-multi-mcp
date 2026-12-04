@@ -605,10 +605,10 @@ class Inspection:
                     self.ea,
                     "No applied function prototype at the function entry",
                 )
-        if self.selected == {"function_prototype"}:
-            return None
         if "ida_problem" in self.selected:
             self.problem_list()
+        if self.selected <= {"function_prototype", "ida_problem"}:
+            return None
         name = ida_funcs.get_func_name(self.ea)
         if AUTO_FN.fullmatch(name):
             self.add(
@@ -1389,7 +1389,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks for an applied entry signature without decompiling when selected alone. call_signature honors explicit call operand prototypes and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. call_signature honors explicit call operand prototypes and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0

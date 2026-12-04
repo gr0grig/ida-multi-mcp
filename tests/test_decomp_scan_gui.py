@@ -1549,6 +1549,13 @@ g = ida_funcs.get_func({ea})
 
         set_frame(0x200000)
         assert not c.scan(kinds="function_prototype", addrs=ea)["findings"]
+        c.python(f"import ida_problems as p\np.remember_problem(p.PR_ILLADDR, {ea}, 'test operand')")
+        for kinds in ("ida_problem", "function_prototype,ida_problem"):
+            rows = c.scan(kinds=kinds, addrs=ea)["findings"]
+            assert any(row["rule"] == "ida_problem" and "test operand" in row["evidence"] for row in rows)
+        mixed = c.call("decomp_scan", addrs=ea, kinds="ida_problem,warning")
+        assert mixed["errors"] and mixed["counts"]["ida_problem"] >= 1
+        c.python(f"import ida_problems as p\np.forget_problem(p.PR_ILLADDR, {ea})")
         bad = c.call("decomp_scan", addrs=ea, kinds="decompile_failed")
         assert len(bad["errors"]) == 1 and bad["counts"] == {
             RECOVERY_CASES["failure"]["long_body"]: 1
