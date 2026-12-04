@@ -1430,6 +1430,8 @@ def test_packed_records_nested_unions_and_bitfields(
     with live_session(src) as c:
         c.declare(
             flags.replace("delta:", "field_3:").replace("count:", "field_9:"),
+            ("union PointerWidths { void *__ptr32 narrow; void *__ptr64 wide; "
+             + ("void __far *segmented;" if architecture == "x86" else "") + " };"),
             "struct WideBits { unsigned __int64 low:9; signed __int64 balance:51; unsigned __int64 high:4; };",
             "struct SplitBits { unsigned lead:3; unsigned :0; signed int active:1; unsigned repeats:9; };",
             "union InnerWord { unsigned code; unsigned field_0; }; union OuterWord { InnerWord inner; unsigned raw; };",
@@ -1507,13 +1509,13 @@ def test_packed_records_nested_unions_and_bitfields(
                 {"addr": hex(sparse + 3), "data": "80"},
             ],
         )
-        verify_packed_records(c, signatures)
+        verify_packed_records(c, signatures, architecture)
         save_and_verify(c, saved)
     with live_session(saved) as c:
-        verify_packed_records(c, signatures)
+        verify_packed_records(c, signatures, architecture)
 
 
-def verify_packed_records(c, signatures):
+def verify_packed_records(c, signatures, architecture):
     packet = int(c.exports["packet_data"], 16)
     queries = [
         {"addr": hex(packet)},
@@ -1524,10 +1526,11 @@ def verify_packed_records(c, signatures):
         {"addr": hex(packet + 9), "struct": "InnerWord"},
         {"addr": c.exports["sparse_data"], "struct": "OuterWord"},
         {"addr": c.exports["sparse_data"], "struct": "Flags"},
+        {"addr": hex(packet + 5), "struct": "PointerWidths"},
     ]
     results = c.call("read_struct", queries=queries)
     assert all(r.get("members") for r in results), results
-    header, flags, wide, split, zero, inner, sparse, sparse_flags = [
+    header, flags, wide, split, zero, inner, sparse, sparse_flags, pointers = [
         {m["name"]: m for m in r["members"]} for r in results
     ]
     assert {k: (int(m["offset"], 16), m["size"]) for k, m in header.items()} == {
@@ -1536,6 +1539,13 @@ def verify_packed_records(c, signatures):
         "slots": (5, 8),
         "tail": (13, 2),
     }
+    assert [(pointers[n]["size"], pointers[n]["value"]) for n in ("narrow", "wide")] == [
+        (4, "0x12345678"), (8, "0xABCDEFA012345678")
+    ]
+    if architecture == "x86":
+        assert (pointers["segmented"]["size"], pointers["segmented"]["value"]) == (
+            6, "0xEFA012345678"
+        )
     assert header["tail"]["value"] == "0xFB2E (-1234)"
     assert header["slots"]["value"] == "[78 56 34 12 A0 EF CD AB]"
     assert [inner[n]["value"] for n in ("code", "mask")] == [

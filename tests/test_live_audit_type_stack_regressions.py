@@ -77,20 +77,24 @@ def test_local_call_returns_matches_only_the_direct_call_ending_at_the_continuat
     assert check(52) == {(15, 50)}
 
 
-@pytest.mark.parametrize('bits,expected', [(32, '0x12345678'), (64, '0x0000000012345678')])
-def test_struct_signed_float_array_and_pointer_values(bits, expected):
+@pytest.mark.parametrize('width,big_endian,expected', [
+    (2, False, '0x5678'), (3, True, '0x785634'), (4, False, '0x12345678'),
+    (6, False, '0xEF9012345678'), (6, True, '0x7856341290EF'),
+    (8, False, '0x00CDEF9012345678'),
+])
+def test_struct_signed_float_array_and_pointer_values(width, big_endian, expected):
     definitions = [
         ('signed', 0, member_type(4, is_integral=True, is_signed=True)),
         ('unsigned', 4, member_type(4, is_integral=True)),
         ('float32', 8, member_type(4, is_floating=True)),
         ('float64', 12, member_type(8, is_floating=True)),
         ('array', 20, member_type(4)),
-        ('pointer', 24, member_type(bits // 8, is_ptr=True)),
+        ('pointer', 24, member_type(width, is_ptr=True)),
     ]
     members = [SimpleNamespace(name=name, begin=lambda offset=offset: offset * 8, type=tif)
                for name, offset, tif in definitions]
     values = {0: 0xfffffffe, 4: 0xfffffffe, 8: 0x3fc00000,
-              12: 0xc004000000000000, 24: 0x12345678}
+              12: 0xc004000000000000}
 
     class Tinfo:
         def get_named_type(self, *args): return True
@@ -98,10 +102,11 @@ def test_struct_signed_float_array_and_pointer_values(bits, expected):
 
     reader = load_operation('api_types.py', 'read_struct', struct=struct,
         normalize_dict_list=lambda value: [value], parse_address=lambda value: int(value, 0),
-        ida_typeinf=SimpleNamespace(tinfo_t=Tinfo, udt_type_data_t=list),
-        compat=SimpleNamespace(inf_is_64bit=lambda: bits == 64),
+        ida_typeinf=SimpleNamespace(tinfo_t=Tinfo, udt_type_data_t=list, BADSIZE=2**64 - 1),
+        ida_ida=SimpleNamespace(inf_is_be=lambda: big_endian),
         read_int_bss_safe=lambda ea, size: values[ea - 0x1000],
-        read_bytes_bss_safe=lambda ea, size: b'ABCD')
+        read_bytes_bss_safe=lambda ea, size: (b'ABCD' if ea == 0x1014 else
+            bytes.fromhex('78 56 34 12 90 EF CD 00'))[:size])
     result = reader({'addr': '0x1000', 'struct': 'AuditRecord'})[0]
     fields = {m['name']: m['value'] for m in result['members']}
     assert fields == {'signed': '0xFFFFFFFE (-2)', 'unsigned': '0xFFFFFFFE (4294967294)',

@@ -106,6 +106,8 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
 
     Bitfields include bit_offset and bit_size. Their values use the declared
     width and signedness. A zero-width alignment field has a null value.
+    Pointer values use the field's declared storage width and target byte order,
+    including mixed-width and segmented pointers. The hex value is the stored representation.
     """
 
     queries = normalize_dict_list(queries)
@@ -200,10 +202,11 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
                             raise ValueError("Missing bitfield type information")
                         value_str = _read_bitfield(member_addr, bit_offset, member.size, details.is_unsigned)
                     elif member.type.is_ptr():
-                        is_64bit = compat.inf_is_64bit()
-                        ptr_size = 8 if is_64bit else 4
-                        value = read_int_bss_safe(member_addr, ptr_size)
-                        value_str = f"0x{value:0{ptr_size * 2}X}"
+                        if member_size <= 0 or member_size == ida_typeinf.BADSIZE:
+                            raise ValueError("Missing pointer storage size")
+                        raw = read_bytes_bss_safe(member_addr, member_size)
+                        value = int.from_bytes(raw, "big" if ida_ida.inf_is_be() else "little")
+                        value_str = f"0x{value:0{member_size * 2}X}"
                     elif member.type.is_floating() and member_size in (4, 8):
                         raw = read_int_bss_safe(member_addr, member_size)
                         value = struct.unpack('<f' if member_size == 4 else '<d',
