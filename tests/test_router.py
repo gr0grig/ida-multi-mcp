@@ -187,6 +187,29 @@ class TestSendRequest:
         assert "error" in resp
         mock_conn.close.assert_called_once()
 
+    @pytest.mark.parametrize("phase", ["connect", "send", "response", "body", "decode"])
+    def test_transport_failure_reports_delivery_stage(self, router_env, phase):
+        _, router, _ = router_env
+        conn = MagicMock()
+        if phase == "decode":
+            conn.getresponse.return_value.read.return_value = b"incomplete JSON"
+        else:
+            failing_call = {"connect": conn.connect, "send": conn.request,
+                            "response": conn.getresponse, "body": conn.getresponse.return_value.read}[phase]
+            failing_call.side_effect = TimeoutError("private endpoint details")
+        with patch("http.client.HTTPConnection", return_value=conn):
+            result = router._send_request({"port": 7000}, "tools/call", {"name": "idb_save"})
+        assert result["phase"] == ("response" if phase in ("body", "decode") else phase)
+        assert "private" not in result["error"]
+        if phase == "connect":
+            conn.request.assert_not_called()
+            assert "hint" not in result and "request_id" not in result
+        else:
+            conn.request.assert_called_once()
+            assert result["request_id"] == json.loads(conn.request.call_args.args[2])["id"]
+            assert "Verify" in result["hint"]
+        conn.close.assert_called_once()
+
     def test_connection_closed_on_success(self, router_env):
         _, router, _ = router_env
         mock_response = MagicMock()

@@ -90,6 +90,8 @@ Implementation: `src/ida_multi_mcp/ida_mcp/api_python.py`; tests: `tests/test_py
 
 ## Cancellation
 
+Router transport errors include a `phase`. A `connect` failure happens before the request is sent. A `send` or `response` failure includes the downstream `request_id`. Check the database or snapshot before retrying an edit or save because the worker may already have completed it.
+
 Send the standard `notifications/cancelled` notification with the original client's `requestId`. The central server maps it to the exact downstream request and returns JSON-RPC `-32800`. Cancellation is cooperative and does not undo completed changes. Queued requests cancelled before execution do not start an IDA operation. See [Routing Contract v2.1](.ssot/contracts/routing_contract.md#request-cancellation), `src/ida_multi_mcp/router.py`, and `tests/test_routed_cancellation.py`.
 
 

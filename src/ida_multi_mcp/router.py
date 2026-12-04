@@ -184,19 +184,24 @@ class InstanceRouter:
                     retry_delay = min(retry_delay * 2, 1.0)
 
         conn = None
+        phase = "prepare"
         try:
             if cancel_event is not None and method == "tools/call":
                 watcher = threading.Thread(target=forward_cancellation, daemon=True,
                                            name="ida-mcp-cancel")
                 watcher.start()
-            conn = http.client.HTTPConnection(host, port, timeout=300.0)
             request_body = json.dumps({
                 "jsonrpc": "2.0",
                 "method": method,
                 "params": params,
                 "id": downstream_id
             })
+            phase = "connect"
+            conn = http.client.HTTPConnection(host, port, timeout=300.0)
+            conn.connect()
+            phase = "send"
             conn.request("POST", "/mcp", request_body, {"Content-Type": "application/json"})
+            phase = "response"
             response = conn.getresponse()
             response_data = json.loads(response.read().decode())
             if cancel_event is not None and cancel_event.is_set():
@@ -213,10 +218,20 @@ class InstanceRouter:
         except RequestCancelledError:
             raise
         except Exception as e:
-            # Security: don't leak host/port in error messages
-            return {
-                "error": f"Failed to connect to instance: {type(e).__name__}",
-            }
+            # Exception messages can contain endpoint details or response bodies.
+            if cancel_event is not None and cancel_event.is_set():
+                raise RequestCancelledError("Request was cancelled") from e
+            message = {
+                "prepare": "Failed to prepare request for instance",
+                "connect": "Failed to connect to instance",
+                "send": "Failed while sending request to instance",
+                "response": "Failed to read a complete response from instance",
+            }[phase]
+            result = {"error": f"{message}: {type(e).__name__}", "phase": phase}
+            if phase in ("send", "response"):
+                result["request_id"] = downstream_id
+                result["hint"] = "The operation may have taken effect. Verify its result before retrying."
+            return result
         finally:
             finished.set()
             if watcher is not None:
