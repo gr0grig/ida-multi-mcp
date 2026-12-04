@@ -24,3 +24,29 @@ assert b.set_cmt({base}+4,'slot comment',False)
         assert middle["outgoing"][0]["to"] == hex(base + 68)
         assert middle["outgoing_owner_after_merge"] == hex(base)
         assert c.python(f"import ida_bytes as b\nprint(b.get_item_size({base}), b.get_item_head({base}+4))") == f"4 {base+4}"
+
+
+def test_atomic_direct_callsite_types_preview_rollback_and_reopen(build, tmp_path):
+    saved = tmp_path / "direct.i64"
+    with live_session(build("decomp_callsite")) as c:
+        c.declare("typedef int (__cdecl *WishUnary)(int);")
+        entry = c.exports["grouped_calls"]
+        sites = c.python(f"import idautils,idc\nprint(' '.join(hex(e) for e in idautils.FuncItems({entry}) if idc.print_insn_mnem(e)=='call'))").split()
+        assert len(sites) == 2
+        edits = [dict(kind="callsite", addr=site, ty="WishUnary") for site in sites]
+        original = c.code("separate_caller")
+        def stored():
+            return c.python("import ida_nalt as n,ida_typeinf as t\nprint([n.get_op_tinfo(t.tinfo_t(),e,0) for e in "+str([int(s,16) for s in sites])+"])")
+        before = stored()
+        preview = c.call("set_type", edits=[dict(e, preview=True) for e in edits], atomic_calls=True)
+        assert all(r.get("ok") and not r["applied"] for r in preview), preview
+        assert stored() == before
+        rejected = c.call("set_type", edits=[edits[0], dict(edits[1], ty="int")], atomic_calls=True)
+        assert all(not r["ok"] for r in rejected) and stored() == before
+        applied = c.call("set_type", edits=edits, atomic_calls=True)
+        assert all(r["ok"] and r["argument_count"] == 1 for r in applied), applied
+        assert c.code("separate_caller") == original
+        assert c.call("idb_save", path=str(saved))["ok"]
+    with live_session(saved) as c:
+        assert stored() == "[True, True]"
+        assert c.code("separate_caller") == original

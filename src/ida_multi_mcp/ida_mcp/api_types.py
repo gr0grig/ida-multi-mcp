@@ -463,53 +463,69 @@ def _set_local_type(ea, edit):
         raise
 
 
-def _set_callsite_type(edit):
+def _callsite_edit(edit):
     ea = parse_address(edit["addr"])
     func = ida_funcs.get_func(ea)
     insn = ida_ua.insn_t()
     if not (func and ida_bytes.is_code(ida_bytes.get_flags(ea))
-            and ida_ua.decode_insn(insn, ea)
-            and insn.ops[0].type in (ida_ua.o_reg, ida_ua.o_mem, ida_ua.o_phrase, ida_ua.o_displ)
-            and insn.ops[1].type == ida_ua.o_void):
-        raise ValueError("Expected a single-operand indirect call or tail jump")
-    if not ida_idp.is_call_insn(insn):
-        if not (ida_idp.is_indirect_jump_insn(insn) and insn.get_canon_feature() & ida_idp.CF_STOP
-                and not ida_nalt.get_switch_info(ea)):
-            raise ValueError("Expected an indirect call or unconditional indirect tail jump")
-        before = decompile_checked(func.start_ea, fresh=True)
-        before.get_pseudocode()
-        if sum(item.ea == ea and item.op == ida_hexrays.cot_call for item in before.treeitems) != 1:
-            raise ValueError("Hex-Rays did not identify one call at the indirect jump")
+            and ida_ua.decode_insn(insn, ea) and insn.ops[1].type == ida_ua.o_void):
+        raise ValueError("Expected a single-operand call or indirect tail jump")
+    if not ida_idp.is_call_insn(insn) and not (
+        ida_idp.is_indirect_jump_insn(insn) and insn.get_canon_feature() & ida_idp.CF_STOP
+        and not ida_nalt.get_switch_info(ea)
+    ):
+        raise ValueError("Expected a call or unconditional indirect tail jump")
     pointer = get_type_by_name(edit["ty"])
     if not pointer.is_funcptr():
         raise ValueError("Expected a function pointer type for the call operand")
+    old = ida_typeinf.tinfo_t()
+    previous = old if ida_nalt.get_op_tinfo(old, ea, 0) else None
+    return ea, func.start_ea, pointer, previous
 
-    previous = ida_typeinf.tinfo_t()
-    had_type = ida_nalt.get_op_tinfo(previous, ea, 0)
-    if not ida_nalt.set_op_tinfo(ea, 0, pointer):
-        raise ValueError("IDA rejected the call operand type")
+
+def _set_callsite_group(edits):
+    if not edits or any(e.get("kind") != "callsite" for e in edits):
+        raise ValueError("An atomic call-site group requires only kind=callsite edits")
+    specs = [_callsite_edit(e) for e in edits]
+    if len({s[0] for s in specs}) != len(specs):
+        raise ValueError("Duplicate call site in group")
+    previews = {bool(e.get("preview")) for e in edits}
+    if len(previews) != 1:
+        raise ValueError("Set the same preview value on every call-site edit")
+    changed = []
     verified = False
     try:
-        ida_hexrays.mark_cfunc_dirty(func.start_ea)
-        cf = ida_hexrays.decompile(func.start_ea)
-        cf.get_pseudocode()
-        calls = [item.cexpr for item in cf.treeitems
-                 if item.ea == ea and item.op == ida_hexrays.cot_call]
-        # A const callback slot qualifies the pointer, not the function it calls.
-        if (len(calls) != 1 or not calls[0].x.type.is_funcptr()
-                or not calls[0].x.type.get_pointed_object().equals_to(pointer.get_pointed_object())):
-            raise ValueError("Fresh pseudocode did not confirm the requested call operand type")
-        result = {"edit": edit, "ok": True, "addr": hex(ea), "type": str(pointer),
-                  "argument_count": calls[0].a.size(), "expression": calls[0].dstr()}
-        verified = True
-        return result
+        for ea, entry, pointer, previous in specs:
+            if not ida_nalt.set_op_tinfo(ea, 0, pointer):
+                raise ValueError(f"IDA rejected the operand type at {ea:#x}")
+            changed.append((ea, entry, previous))
+        trees = {}
+        results = []
+        for edit, (ea, entry, pointer, _) in zip(edits, specs):
+            if entry not in trees:
+                ida_hexrays.mark_cfunc_dirty(entry)
+                cf = decompile_checked(entry, fresh=True)
+                cf.get_pseudocode()
+                trees[entry] = cf
+            cf = trees[entry]
+            calls = [item.cexpr for item in cf.treeitems
+                     if item.ea == ea and item.op == ida_hexrays.cot_call]
+            if (len(calls) != 1 or not calls[0].x.type.is_funcptr() or
+                    not calls[0].x.type.get_pointed_object().equals_to(pointer.get_pointed_object())):
+                raise ValueError(f"Fresh pseudocode did not confirm the requested call operand type at {ea:#x}")
+            results.append({"edit": edit, "ok": True, "addr": hex(ea), "type": str(pointer),
+                            "applied": not edit.get("preview"), "argument_count": calls[0].a.size(),
+                            "expression": calls[0].dstr()})
+        verified = not previews.pop()
+        return results
     finally:
         if not verified:
-            if had_type:
-                ida_nalt.set_op_tinfo(ea, 0, previous)
-            else:
-                ida_nalt.del_op_tinfo(ea, 0)
-            ida_hexrays.mark_cfunc_dirty(func.start_ea)
+            for ea, entry, previous in reversed(changed):
+                if previous is None:
+                    ida_nalt.del_op_tinfo(ea, 0)
+                else:
+                    ida_nalt.set_op_tinfo(ea, 0, previous)
+                ida_hexrays.mark_cfunc_dirty(entry)
 
 
 def _union_accesses(cf, ea):
@@ -754,7 +770,8 @@ def _function_signature(signature):
 
 @tool
 @idasync
-def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
+def set_type(edits: list[TypeEdit] | TypeEdit,
+             atomic_calls: Annotated[bool, "Apply all call-site types before verifying any caller; roll back the entire group on failure"] = False) -> list[dict]:
     """Apply function, global, local, stack or named field types. Field edits require expected_type.
 
     Global edits require a data item start or an undefined data address. They
@@ -763,7 +780,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
     A function signature can also annotate a named, unbacked address in a code
     or external segment when the implementation lives in a different module.
     Function edits accept named C declarations and prototypes from export_funcs.
-    For kind=callsite, pass the exact indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
+    For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
     type in ty. The result includes the verified expression and argument count."""
 
     def parse_addr_type(s: str) -> dict:
@@ -775,6 +792,11 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
         return {"ty": s.strip()}
 
     edits = normalize_dict_list(edits, parse_addr_type)
+    if atomic_calls:
+        try:
+            return _set_callsite_group(edits)
+        except Exception as exc:
+            return [{"edit": edit, "ok": False, "applied": False, "error": str(exc)} for edit in edits]
     results = []
 
     for edit in edits:
@@ -805,7 +827,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
             if kind == "field":
                 results.append(_set_field_type(edit))
             elif kind == "callsite":
-                results.append(_set_callsite_type(edit))
+                results.extend(_set_callsite_group([edit]))
             elif kind == "function":
                 ea = parse_address(edit["addr"])
                 func = idaapi.get_func(ea)

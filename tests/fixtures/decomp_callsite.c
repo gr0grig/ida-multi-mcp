@@ -21,3 +21,8 @@ __declspec(dllexport) int three_values(int a, int b, int c) {
 __declspec(dllexport) int raw_value(RawSlot *slot, int value) {
     return ((Unary)slot->address)(value) + 1;
 }
+
+__declspec(noinline) int __cdecl direct_one(int x) { return x * 3; }
+__declspec(noinline) int __cdecl direct_two(int x) { return x - 5; }
+__declspec(dllexport) int grouped_calls(int x) { return direct_two(direct_one(x)) + 7; }
+__declspec(dllexport) int separate_caller(int x) { return direct_one(x) + 1; }
