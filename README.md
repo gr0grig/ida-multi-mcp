@@ -32,6 +32,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 | `callees` and function summaries | Resolve calls using IDA's processor module and include shared tails. Function sizes include all chunks. Component analysis recognizes globals referenced in shared tails. |
 | `decomp_scan` callback signatures | Accepts matching callbacks with top-level qualifiers on by-value parameters and detects incompatible pointed-to types. |
 | `decomp_scan` return checks | Distinguishes an isolated x86 epilogue after a terminal call from a return reachable by another branch or a recorded entry. |
+| `decomp_scan` buffer arguments | Recognizes internal SIMD pointer casts in library-identified memory routines whose complete prototypes match the loaded type library. |
 | `decomp_scan` allocation results | Recognizes UCRT heap implementation calls, including aligned and offset allocation, when the callee has the expected pointer and size parameters. |
 | `decomp_scan` record casts | Recognizes public records embedded at offset zero inside unions or arrays. Checks casts between unrelated records, recognizes guarded null returns and reports explicitly annotated array endpoints with their machine operand and Hex-Rays expression. |
 | `func_profile`, `classify_functions` and `survey_binary` | Count indirect call instructions even when their target is unknown. A callback invocation contributes to the call count and excludes the function from the survey’s leaf count. |

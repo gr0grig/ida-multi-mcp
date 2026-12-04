@@ -463,6 +463,39 @@ assert ida_name.set_name({c.exports['stdcall_provider']}, "__malloc_base")
             assert findings("stdcall_provider")
 
 
+def test_simd_casts_on_library_byte_buffers(build):
+    with live_session(build("decomp_simd_buffers")) as c:
+        ea = c.exports["copy_bytes"]
+        c.python("""
+import idc
+idc.import_type(-1, "__m128i")
+""")
+        c.types(copy_block="void __cdecl f(__m128i *dst, const __m128i *src)",
+                copy_bytes="void *__cdecl f(void *dst, const void *src, size_t count)")
+        def casts(kinds="argument_type"):
+            return [r for r in c.scan(addrs=ea, kinds=kinds)["findings"] if r["rule"] == "argument_type"]
+        assert [r["status"] for r in casts()] == ["review", "review"]
+        c.python(f"""
+import ida_name, ida_funcs
+assert ida_name.set_name({ea}, "_memmove")
+""")
+        assert [r["status"] for r in casts()] == ["review", "review"]
+        c.python(f"""
+import ida_funcs
+f = ida_funcs.get_func({ea})
+f.flags |= ida_funcs.FUNC_LIB
+assert ida_funcs.update_func(f)
+""")
+        assert [r["status"] for r in casts()] == ["remnant", "remnant"]
+        assert not casts("prototypes")
+        c.types(copy_bytes="void *__cdecl f(void *dst, void *src, size_t count)")
+        assert [r["status"] for r in casts()] == ["review", "review"]
+        c.declare("struct BufferRecord { unsigned width, height; };")
+        c.types(copy_block="void __cdecl f(BufferRecord *dst, const BufferRecord *src)",
+                copy_bytes="void *__cdecl f(void *dst, const void *src, size_t count)")
+        assert [r["status"] for r in casts()] == ["review", "review"]
+
+
 def test_record_cast_at_an_explicit_array_end(build):
     with live_session(build("decomp_array_end")) as c:
         c.declare("struct Row { int key, value; };", "struct Next { int a, b, c; };")
