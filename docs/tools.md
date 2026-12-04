@@ -107,6 +107,32 @@ Send the standard `notifications/cancelled` notification with the original clien
 
 Pass the target `instance_id` with each call. Implementation and schemas are in [the IDA tools](../src/ida_multi_mcp/ida_mcp/) and [the bundled catalogue](../src/ida_multi_mcp/ida_tool_schemas.json).
 
+### Instruction intrinsics and pseudocode constants
+
+Use `set_instruction_intrinsic` when an inline instruction produces values that Hex-Rays does not connect to later expressions. Start with `action="inspect"` at the instruction address. Supply a named Hex-Rays declaration to `preview`, inspect the unified diff, then use `apply`. The diff includes up to 100 lines. A failed verification restores the previous mapping. `clear` removes the annotation at that address. Other instruction annotations in the same function are preserved.
+
+For x86 `XGETBV`, the selector is in ECX and the result is in EDX:EAX. This declaration restored the AVX operating-system check in the headless HD_MCR database:
+
+```c
+unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned int index@<ecx>);
+```
+
+For `CPUID`, declare a result structure with four 32-bit fields in EAX, EBX, ECX, EDX order. Use the existing structure name in a declaration such as `CrtCpuidResult __usercall __spoils<> ReadCpuidRegisters@<0:eax,4:ebx,8:ecx,12:edx>(unsigned leaf@<eax>, unsigned subleaf@<ecx>);`. The structure offsets in the return location are bytes. These annotations affect pseudocode; the machine instructions in the input stay intact.
+
+Use `set_pseudocode_constant(addr, action="inspect")` to list each literal at an instruction with its Hex-Rays operand number, value and displayed label. Use that number, the enum type and the exact member name for `preview` or `apply`. The member must already exist and have the literal's value. `clear` removes the saved number format for that operand. For example, `set_pseudocode_constant(addr="0x2001da3", operand=1, enum_name="X86Cpuid1EdxMask", member="Cpuid1EdxSse2", action="apply")` labels the renderer's SSE2 test. The instruction still displays a shift of 26 and a separate allocation still displays the numeric size of 64 MiB. Save the IDB with `idb_save` to retain either annotation across sessions.
+
+### Physical function prototypes
+
+`export_funcs(addrs=[...], format="abi")` returns the stored prototype, argument names, types and physical locations, and the return type and location. Stack locations include a byte offset. Scattered locations include ordered byte ranges and the register or other location of each piece. A piece fully contained in a named structure field also carries its field name. For example, a 16-byte division result has `quotient` at offsets 0 (EAX) and 4 (EDX), and `remainder` at offsets 8 (ECX) and 12 (EBX). A missing declaration produces a per-function error. If IDA can read the type but cannot calculate locations, `locations_available` is false and the declared types are still returned.
+
+### Saving a finding review
+
+Pass a current finding's `rule`, `ea` as `addr`, containing `function` and your `note` to `review_finding(action="record")`. For a standalone global finding omit `function`. Use `subject` or the exact `evidence` text to select among findings at the same address. `related_addrs` records additional evidence in the same IDB. For example, a shared fastcall implementation can overwrite an incoming EDX parameter even though its callers supply it. Recording those call sites explains why the parameter stays in the prototype.
+
+`decomp_scan` omits accepted findings from ordinary counts and finding pagination and returns `reviewed_omitted` for the page. With `include_reviewed=true` it returns the note, related addresses and current review state. Evidence includes machine bytes, stored types, decompiler output and referenced layouts for the examined function, incoming references to the tracked addresses, and explicitly linked locations. An updated fingerprint yields `reopened` in an ordinary scan. A new finding with different identifying evidence appears independently. Scanning never accepts a changed finding automatically. If the evidence returns to the recorded state, the saved review applies again.
+
+`review_finding(action="list", offset=0, count=25)` pages through stored decisions, including decisions for findings that no longer appear. `action="forget"` takes the returned `review_id`. The records are private to the IDB and persist after `idb_save`.
+
 ## Finding machine traces
 
 `decomp_scan` reads the current IDB and decompiles each selected function afresh. Call `analysis_wait` first on a newly opened binary. For example, to inspect layout and calling conventions in two functions, send these arguments to `decomp_scan`.
@@ -140,6 +166,8 @@ On MSVC x64, a virtual method call and an ordinary callback with no arguments ca
 
 ### Function and callback prototypes
 
+`untyped_constant` checks the displayed enum member in relational expressions and lowered comparison chains. A mixed chain reports the values that still appear as numeric discriminants. A chain whose values all display as named members produces no finding.
+
 Use `kinds="function_prototype"` to find function entries without an applied signature. This selector reads IDA's type information directly and works even when Hex-Rays cannot decompile the function. IDA marks user and type-library declarations as definitive. An automatically inferred prototype can appear in pseudocode while the entry still produces a `review` finding.
 
 Use `kinds="callback_prototype"` to inspect indirect calls, callback assignments, function-pointer casts and arguments passed to callback parameters. The `subject` identifies the argument, local, global, record field, indexed slot or function return that needs attention. For callback assignments, evidence names the destination and the source of a conflicting declaration, including a callback copied from a parameter, record field or function return. A function returning Windows FARPROC provides an opaque procedure address. Forwarded callbacks are checked against the receiving parameter. For an indirect call with a prototype applied to the instruction, the expected callback parameters come from that prototype. This also covers forwarding through a pointer stored as `void *`. A call through an untyped pointer alone may leave the calling convention, argument count or result width ambiguous.
@@ -157,6 +185,8 @@ Use `infer_types` at a function entry or the start of a data item. The result pr
 When a shared pointer serves multiple callback prototypes, use `set_type` with `{"kind":"callsite","addr":"0x401020","ty":"Callback"}` in `edits`. Supply the address of the single-operand indirect call. An unconditional indirect jump also qualifies if fresh pseudocode already contains one call at that instruction. Switch dispatch is excluded. The tool verifies the callee type against the decompiled expression and returns the expression and actual argument count. If verification fails it restores the previous operand type. The [live tests](../tests/test_decomp_scan_gui.py) cover two calls through the same union on x86 and x64 and check the saved database after reopening it.
 
 ### Live recovery tests
+
+With the headless test environment configured, run `python -m pytest -q tests/test_recovery_annotations.py` for instruction intrinsics, operand-specific enum labels, physical prototypes and saved finding reviews. The tests check preview rollback, persistence after reopening, changes to related code and types, and pagination of reviewed global findings. Run `python -m pytest -q tests/test_decomp_scan_gui.py -k "switch or comparison"` for switch and comparison-chain diagnostics. [Annotation tests](../tests/test_recovery_annotations.py)
 
 The live recovery suite was tested on **IDA Pro 9.2** on Windows. It exercises every rule advertised in the `decomp_scan` schema. The tests reopen saved IDBs in a new IDA process and check the recovered types or pseudocode alongside the scan results. The code-generation cases also verify that expected `remnant` findings remain visible when requested.
 

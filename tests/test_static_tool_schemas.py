@@ -138,6 +138,11 @@ def test_recovery_tools_are_available_offline():
     tools = {t["name"]: t["inputSchema"] for t in server_mod._load_static_ida_tools()}
     assert tools["analyze_batch"]["properties"]["warnings_only"]["type"] == "boolean"
     assert tools["list_locals"]["required"] == ["addr"]
+    for name in ("set_instruction_intrinsic", "set_pseudocode_constant"):
+        assert tools[name]["required"] == ["addr"]
+        assert "preview" in tools[name]["properties"]["action"]["description"]
+    assert tools["review_finding"]["required"] == ["action"]
+    assert "abi" in tools["export_funcs"]["properties"]["format"]["description"]
     assert tools["analysis_snapshot"]["required"] == ["action", "context_id"]
     assert '"local_id"' in json.dumps(tools["set_type"]["properties"]["edits"])
 
@@ -145,11 +150,13 @@ def test_recovery_tools_are_available_offline():
 def test_decomp_scan_advertises_filters_and_evidence_offline():
     schema = next(t for t in server_mod._load_static_ida_tools() if t["name"] == "decomp_scan")
     inputs = schema["inputSchema"]["properties"]
-    assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants", "global_start"} == set(inputs)
+    assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants", "include_reviewed", "global_start"} == set(inputs)
+    assert inputs["include_reviewed"]["type"] == "boolean"
     for rule in ("function_prototype", "callback_prototype", "register_argument"):
         assert rule in inputs["kinds"]["description"]
     assert "callback_prototype" in schema["description"]
     result = schema["outputSchema"]["properties"]
-    assert {"next_global_start", "data_items_scanned"} <= set(result)
+    assert {"next_global_start", "data_items_scanned", "reviewed_omitted"} <= set(result)
+    assert {"review_id", "review_note", "review_state", "related_addrs"} <= set(result["findings"]["items"]["properties"])
     assert {"next_offset", "next_finding_offset", "findings_total", "errors"} <= set(result)
     assert {"rule", "status", "function", "ea", "evidence"} == set(result["findings"]["items"]["required"])
