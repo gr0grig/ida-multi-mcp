@@ -274,6 +274,46 @@ def build(tmp_path, monkeypatch):
     return compile_sample
 
 
+def test_switch_findings_follow_displayed_case_labels(build):
+    with live_session(build("decomp_switch_labels")) as c:
+        c.types(
+            letters="unsigned __cdecl letters(char key, unsigned value);",
+            signed_codes="unsigned __cdecl signed_codes(int key, unsigned value);",
+            integer_codes="unsigned __cdecl integer_codes(int key, unsigned value);",
+            mixed_codes="unsigned __cdecl mixed_codes(char key, unsigned value);",
+        )
+        # Exercise both user-selected formatting and Hex-Rays defaults.
+        c.python(f"""
+import ida_bytes
+import ida_hexrays as h
+for ea, flags in (({c.exports['integer_codes']}, ida_bytes.dec_flag()),
+                  ({c.exports['mixed_codes']}, ida_bytes.char_flag())):
+    cf = h.decompile(ea)
+    cf.get_pseudocode()
+    item = next(i for i in cf.treeitems if i.op == h.cit_switch)
+    op = ord(item.cinsn.cswitch.mvnf.nf.opnum)
+    nf = h.number_format_t(op)
+    nf.flags = flags
+    nf.props = chr(h.NF_FIXED | h.NF_VALID)
+    forms = h.user_numforms_t()
+    forms[h.operand_locator_t(item.ea, op)] = nf
+    h.save_user_numforms(ea, forms)
+    h.mark_cfunc_dirty(ea, False)
+""")
+        for name, first_label in (
+            ("letters", "'A'"), ("signed_codes", "-5"), ("integer_codes", "65"),
+            ("mixed_codes", r"'\x1E'"),
+        ):
+            code = c.code(name)
+            assert f"case {first_label}:" in code, code
+            findings = c.scan(kinds="untyped_constant", addrs=c.exports[name])["findings"]
+            if name == "letters":
+                assert findings == []
+            else:
+                assert len(findings) == 1, findings
+                assert first_label in findings[0]["evidence"].split("values: ")[1]
+
+
 @pytest.mark.skipif(not HEADLESS, reason="exercises the idalib worker lifecycle")
 def test_headless_close_persists_edits(build):
     binary = build("decomp_scan")

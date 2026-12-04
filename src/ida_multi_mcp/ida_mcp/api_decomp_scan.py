@@ -70,6 +70,7 @@ AUTO_FN = re.compile(
 PLACEHOLDER = re.compile(r"(?:field|gap|pad|unk)_[0-9a-fA-F]+")
 STUB = re.compile(r"(?:_+purecall|nullsub_\d+|ret[01]_?\w*)")
 NUMBERED_ROLE = re.compile(r"(?:handler|callback|hook|group|func)_?(\d+)", re.I)
+READABLE_CHAR_LITERAL = re.compile(r"""(?:L|u8|u|U)?'(?:[^'\\]|\\[abfnrtv0'"?\\])+'""")
 X87_PUSH = {"fld", "fild", "fbld", "fld1", "fldz", "fldpi", "fldl2e", "fldl2t", "fldlg2", "fldln2"}
 X87_POP = {
     "fstp", "fstp1", "fstp8", "fstp9", "fistp", "fisttp", "fbstp", "faddp", "fmulp",
@@ -750,10 +751,25 @@ class Inspection:
                         {int(value) for case in switch.cases for value in case.values}
                     )
                     if len(values) >= 3:
+                        number = hx.cnumber_t()
+                        number.nf = switch.mvnf.nf
+                        labels = []
+                        only_characters = number.nf.is_char()
+                        for value in values:
+                            number._value = value
+                            label = ida_lines.tag_remove(number._print(switch.expr.type))
+                            if only_characters and not READABLE_CHAR_LITERAL.fullmatch(label):
+                                only_characters = False
+                            if len(labels) < 12:
+                                labels.append(label)
+                            if len(labels) == 12 and not only_characters:
+                                break
+                        if only_characters:
+                            continue
                         self.add(
                             "untyped_constant",
                             item.ea,
-                            f"Integral switch on {_text(selector, self.cf)} has {len(values)} distinct case values: {values[:12]}",
+                            f"Integral switch on {_text(selector, self.cf)} has {len(values)} distinct case values: [{', '.join(labels)}]",
                         )
         for e in exprs:
             self.expression(e)
@@ -1469,7 +1485,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0
