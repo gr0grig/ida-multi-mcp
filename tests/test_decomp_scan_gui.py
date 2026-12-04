@@ -1808,6 +1808,33 @@ def test_restore_callback_prototypes(build, tmp_path, architecture, optimization
         verify_callbacks(c, entries, architecture)
 
 
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+def test_forwarded_callback_uses_explicit_call_operand(build, architecture):
+    src = build("decomp_callbacks", architecture, "/O2", native_entry="check_fixture")
+    with live_session(src) as c:
+        ea = c.exports["forward_callback"]
+        c.declare("struct Job { int base; };",
+                  "typedef int (__stdcall *Callback)(const Job *job, int value);",
+                  "typedef void (__cdecl *OtherCallback)(void);",
+                  "typedef int (__cdecl *Invoker)(Callback, const Job *, int);")
+        signature = "int __cdecl f(void *invoke, OtherCallback cb, const Job *job, int value)"
+        c.types(forward_callback=signature)
+        sites = c.python(f"import idautils, idc, ida_ua\n"
+                         f"print([hex(a) for a in idautils.FuncItems({ea}) "
+                         "if idc.print_insn_mnem(a) == 'call' and "
+                         "idc.get_operand_type(a, 0) not in (ida_ua.o_near, ida_ua.o_far)])")
+        (site,) = ast.literal_eval(sites)
+        c.edit("set_type", edits={"kind": "callsite", "addr": site, "ty": "Invoker"})
+
+        def findings():
+            return c.scan(addrs=ea, kinds="callback_prototype")["findings"]
+
+        assert any(row["subject"] == "argument cb" and "callback use requires" in row["evidence"]
+                   for row in findings())
+        c.types(forward_callback=signature.replace("OtherCallback cb", "Callback cb"))
+        assert {row["subject"] for row in findings()} == {"argument invoke"}
+
+
 def verify_callbacks(c, entries, architecture):
     for name, fragment in (
         ("via_argument", "cb(job, value)"),

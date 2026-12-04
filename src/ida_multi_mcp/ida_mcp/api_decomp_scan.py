@@ -304,6 +304,15 @@ def _function_details(tif):
     return None
 
 
+def _call_operand_type(ea):
+    operand = ida_typeinf.tinfo_t()
+    if ea != BAD and ida_nalt.get_op_tinfo(operand, ea, 0) and operand.is_funcptr():
+        insn = ida_ua.insn_t()
+        if ida_ua.decode_insn(insn, ea) and ida_idp.is_call_insn(insn):
+            return operand
+    return None
+
+
 def _declared_type(ea):
     tif = ida_typeinf.tinfo_t()
     # IDA also caches guesses in the IDB. USERTI covers both user and library declarations.
@@ -1200,6 +1209,9 @@ class Inspection:
                 ):
                     self.writes.add(arg.v.idx)
             return
+        operand = None
+        if self.selected & {"callback_prototype", "call_signature"}:
+            operand = _call_operand_type(e.ea)
         if "callback_prototype" in self.selected:
             callee = target
             if self.opd and target.op == hx.cot_ptr:
@@ -1215,7 +1227,9 @@ class Inspection:
             )
             if func is None or func.start_ea != callee.obj_ea:
                 self.check_callback(callee, e)
-            _, callee_type = self.callback_storage(callee)
+            callee_type = operand
+            if callee_type is None:
+                _, callee_type = self.callback_storage(callee)
             params = _function_details(callee_type) if callee_type is not None else None
             if params is not None:
                 for arg, param in zip(e.a, params):
@@ -1234,12 +1248,7 @@ class Inspection:
                     )
         if "call_signature" not in self.selected:
             return
-        tif = _target_type(target.type)
-        operand = ida_typeinf.tinfo_t()
-        if e.ea != BAD and ida_nalt.get_op_tinfo(operand, e.ea, 0) and operand.is_funcptr():
-            insn = ida_ua.insn_t()
-            if ida_ua.decode_insn(insn, e.ea) and ida_idp.is_call_insn(insn):
-                tif = operand.get_pointed_object()
+        tif = _target_type(operand if operand is not None else target.type)
         details = ida_typeinf.func_type_data_t()
         if tif.is_func() and tif.get_func_details(details):
             if not tif.is_vararg_cc() and len(details) != len(e.a):
@@ -1367,7 +1376,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks for an applied entry signature without decompiling when selected alone. call_signature honors explicit call operand prototypes and excludes returns confined to recorded SEH filters. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks for an applied entry signature without decompiling when selected alone. call_signature honors explicit call operand prototypes and excludes returns confined to recorded SEH filters. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0

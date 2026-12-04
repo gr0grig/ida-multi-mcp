@@ -21,6 +21,10 @@ API int via_local(unsigned choose, const Job *job, int value) {
 API int pass_argument(Callback cb, const Job *job, int value) {
     return via_argument(cb, job, value) + 5;
 }
+typedef int (__cdecl *Invoker)(Callback, const Job *, int);
+API int forward_callback(Invoker invoke, Callback cb, const Job *job, int value) {
+    return invoke(cb, job, value) + 1;
+}
 API void wire_default(Hooks *hooks) { hooks->run = accumulate; }
 API Callback choose_callback(unsigned choose) { return choose ? accumulate : subtract; }
 API int via_factory(unsigned choose, const Job *job, int value) {
@@ -39,6 +43,7 @@ int __cdecl check_fixture(void) {
     if (via_member(&hooks, &job, 3) != 20 || read_tag(&hooks) != 31) return 2;
     if (via_local(1, &job, 3) != 27 || via_local(0, &job, 3) != 21) return 3;
     if (pass_argument(accumulate, &job, 3) != 29 || direct_call(&job, 3) != 30) return 4;
+    if (forward_callback(via_argument, subtract, &job, 3) != 19) return 8;
     wire_default(&hooks);
     if (via_member(&hooks, &job, 3) != 26 || via_factory(0, &job, 3) != 25) return 6;
     return ordinary_scalar(4) == 10 ? 0 : 5;
