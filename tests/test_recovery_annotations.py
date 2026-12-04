@@ -52,3 +52,15 @@ print(hex(x.ea),ord(x.n.nf.opnum))
     with live_session(saved) as c:
         assert c.call("set_pseudocode_constant", addr=site)["literals"][0]["label"] == "TestFirst"
         assert c.call("set_pseudocode_constant", addr=site, operand=int(op), action="clear")["literals"] == before
+
+
+def test_abi_export_names_scattered_fields_and_stack_arguments(build):
+    with live_session(build("decomp_evidence")) as c:
+        c.declare("struct DivParts { unsigned __int64 quotient, remainder; };")
+        c.types(halves="DivParts __usercall f@<0:eax,4:edx,8:ecx,12:ebx>(int x, int y)")
+        row = c.call("export_funcs", addrs=c.exports["halves"], format="abi")["functions"][0]
+        assert row["locations_available"]
+        assert [(p["field"], p["offset"], p["location"]) for p in row["return"]["parts"]] == [
+            ("quotient", 0, "eax"), ("quotient", 4, "edx"),
+            ("remainder", 8, "ecx"), ("remainder", 12, "ebx")]
+        assert [p["stack_offset"] for p in row["arguments"]] == [0, 4]

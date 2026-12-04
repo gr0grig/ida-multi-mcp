@@ -1196,16 +1196,55 @@ def _scan_insn_ranges(
 # ============================================================================
 
 
+def _abi_value(tif, loc):
+    size = tif.get_size()
+    row = {"type": str(tif), "size": size if size != idaapi.BADADDR else None}
+    if tif.is_void() or loc.is_badloc() or row["size"] is None:
+        return dict(row, location=None)
+    row["location"] = ida_typeinf.print_argloc(loc, size)
+    if loc.is_stkoff():
+        row["location"] = "stack"
+        row["stack_offset"] = loc.stkoff()
+    if loc.is_scattered():
+        parts = []
+        for part in loc.scattered():
+            piece = {"offset": part.off, "size": part.size,
+                     "location": ida_typeinf.print_argloc(part, part.size)}
+            if tif.is_struct():
+                _, field = tif.get_udm_by_offset(8 * part.off)
+                if field and field.offset <= 8 * part.off and 8 * (part.off + part.size) <= field.offset + field.size:
+                    piece["field"] = field.name
+            parts.append(piece)
+        row["parts"] = parts
+    return row
+
+
+def _function_abi(func):
+    tif = ida_typeinf.tinfo_t()
+    details = ida_typeinf.func_type_data_t()
+    if not ida_nalt.get_tinfo(tif, func.start_ea) or not tif.is_func():
+        return {"error": "No stored function prototype"}
+    located = tif.get_func_details(details)
+    if not located and not tif.get_func_details(details, ida_typeinf.GTD_NO_ARGLOCS):
+        return {"prototype": str(tif), "error": "Cannot read the function declaration"}
+    def describe(ty, loc):
+        return _abi_value(ty, loc) if located else {"type": str(ty), "location": None}
+    return {"prototype": str(tif), "locations_available": bool(located),
+            "return": describe(details.rettype, details.retloc),
+            "arguments": [dict(describe(arg.type, arg.argloc), name=arg.name) for arg in details]}
+
+
 @tool
 @idasync
 def export_funcs(
     addrs: Annotated[list[str] | str, "Function addresses to export"],
     format: Annotated[
-        str, "Export format: json (default), c_header, or prototypes"
+        str, "Export format: json (default), c_header, prototypes, or abi (parameters and return locations)"
     ] = "json",
 ) -> dict:
     """Export function data (addresses, names, sizes, prototypes) in bulk.
 
+    The abi format includes stack offsets, register locations and byte ranges of scattered return values.
     Prefer this over looping a per-function tool — one call instead of N round
     trips against a single-threaded IDA instance."""
     addrs = normalize_list_input(addrs)
@@ -1217,6 +1256,10 @@ def export_funcs(
             func = idaapi.get_func(ea)
             if not func:
                 results.append({"addr": addr, "error": "Function not found"})
+                continue
+
+            if format == "abi":
+                results.append(dict(_function_abi(func), addr=hex(func.start_ea), name=ida_funcs.get_func_name(func.start_ea)))
                 continue
 
             func_data = {
@@ -1265,7 +1308,7 @@ def export_funcs(
                 )
         return {"format": "prototypes", "functions": prototypes}
 
-    return {"format": "json", "functions": results}
+    return {"format": "abi" if format == "abi" else "json", "functions": results}
 
 
 # ============================================================================
