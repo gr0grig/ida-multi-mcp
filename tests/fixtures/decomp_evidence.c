@@ -20,6 +20,17 @@ API __declspec(naked) int plus_reg(void) {
     __asm { add eax, edx }
     __asm { ret }
 }
+API __declspec(naked) unsigned cpu_features(void) {
+    __asm { push ebx }
+    __asm { mov eax, 1 }
+    __asm { xor ecx, ecx }
+    __asm { cpuid }
+    __asm { pop ebx }
+    __asm { mov eax, edx }
+    __asm { shr eax, 26 }
+    __asm { and eax, 1 }
+    __asm { ret }
+}
 API __declspec(naked) int reg_caller(int a) {
     __asm { mov ecx, [esp+4] }
     __asm { mov edx, 7 }

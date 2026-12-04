@@ -498,6 +498,7 @@ class Inspection:
         self.rows = {}
         self.access = defaultdict(list)
         self.writes = set()
+        self.asm_eas = set()
         self.reads = defaultdict(list)
         self.tables = {}
         self.sources = {}
@@ -666,6 +667,7 @@ class Inspection:
                 for child in _children(e):
                     self.parents[child.index] = e
             elif item.op == hx.cit_asm:
+                self.asm_eas.update(item.cinsn.casm)
                 self.add(
                     "inline_assembly",
                     item.ea,
@@ -1253,6 +1255,19 @@ class Inspection:
                 f"Indirect target lacks a function prototype: {_text(e, self.cf)}",
             )
 
+    def is_cpuid_result(self, var):
+        if (not self.asm_eas or var.defea == BAD or var.width != 4
+                or ida_ida.inf_get_procname() != "metapc"):
+            return False
+        # A Hex-Rays synthetic definition can point inside the opcode.
+        ea = ida_bytes.get_item_head(var.defea)
+        if ea not in self.asm_eas:
+            return False
+        insn = ida_ua.insn_t()
+        if not ida_ua.decode_insn(insn, ea) or insn.get_canon_mnem() != "cpuid":
+            return False
+        return hx.get_mreg_name(var.get_reg1(), var.width) in ("eax", "ebx", "ecx", "edx")
+
     def finish(self):
         for idx, v in enumerate(self.locals):
             used = self.reads.get(idx, [])
@@ -1266,7 +1281,8 @@ class Inspection:
                         status="defect",
                         subject=f"lvar {idx}",
                     )
-            if used and idx not in self.writes and not v.is_arg_var and v.is_reg_var():
+            if ("uninitialized_local" in self.selected and used and idx not in self.writes
+                    and not v.is_arg_var and v.is_reg_var() and not self.is_cpuid_result(v)):
                 read = used[0]
                 parent = self.parents.get(read.index)
                 reason = "register local read with no ctree definition"

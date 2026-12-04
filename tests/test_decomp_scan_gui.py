@@ -1302,6 +1302,7 @@ assert ida_name.set_name(0x30000000, "sample_limit")
             get_pair="void *__cdecl f(void)",
             pop_two="int __stdcall f(int first)",
             plus_reg="int __cdecl f(void)",
+            cpu_features="unsigned int __cdecl f(void)",
             halves="unsigned __int64 __cdecl f(unsigned low, unsigned high)",
             narrow_result="unsigned int __cdecl f(unsigned char value)",
             do_x87="void __noreturn f(void)",
@@ -1314,6 +1315,9 @@ assert ida_name.set_name(0x30000000, "sample_limit")
         )
         assert "&storage[" in c.code("read_word")
         c.verify_findings(RECOVERY_CASES["abi"])
+        cpu = c.exports["cpu_features"]
+        assert c.scan(kinds="inline_assembly", addrs=cpu)["findings"]
+        assert not c.scan(kinds="uninitialized_local", addrs=cpu)["findings"]
         findings = c.scan(kinds="call_signature")["findings"]
         assert any(
             "RET pops 8" in row["evidence"] and row["status"] == "defect"

@@ -100,7 +100,7 @@ Each finding has a rule ID, the function entry, the evidence address, an explana
 | `virtual_calls` | `method_table`, `virtual_slot` | Function pointers stored as a table at object offset zero and indirect calls through the receiver's table |
 | `width` | `partial_value`, `bit_coercion`, `packed_bits` | Partial-register helpers, pair/coercion helpers and masked bit assembly |
 | `control_flow` | `jumpout`, `noreturn`, `ida_problem`, `decompile_failed`, `warning` | Escaping control flow, x86-32 RET in a function marked noreturn, IDA Problems within function chunks, native failure reasons and other Hex-Rays warnings |
-| `uninitialized` | `uninitialized_local` | Undefined-variable warnings or a register local read without a visible definition |
+| `uninitialized` | `uninitialized_local` | Undefined-variable warnings or a register local read without a visible definition. The scanner recognizes a 32-bit register output whose Hex-Rays definition points into an inline x86 CPUID instruction. Unrelated register reads are still checked. |
 | `remnants` | `inline_assembly`, `partial_value`, `bit_coercion`, `packed_bits` | Assembly blocks and width-related code-generation idioms |
 
 `type_conflict` flags a direct pointer cast between sibling records even when they share a base. It follows typedefs and accepts casts between a record and its base or embedded record at offset zero. For multiple inheritance, inspect the pointer adjustment to a secondary base. `field_type` reports the declaring record of a placeholder reached through nested arrays.
