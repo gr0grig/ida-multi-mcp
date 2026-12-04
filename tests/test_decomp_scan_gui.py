@@ -2640,6 +2640,29 @@ print((f.get_nth_arg(0).is_const(), f.get_nth_arg(0).get_pointed_object().is_con
 
 
 @pytest.mark.parametrize("architecture", ["x86", "x64"])
+def test_callback_factory_return_uses_callsite_type(build, architecture):
+    src = build("decomp_callbacks", architecture, "/O2", native_entry="check_fixture")
+    with live_session(src) as c:
+        c.declare("struct Job { int base; };",
+                  "typedef int (__stdcall *Callback)(const Job *job, int value);",
+                  "typedef Callback (__cdecl *Factory)(unsigned choose);")
+        c.types(choose_callback="void *__cdecl f(unsigned choose)",
+                via_factory="int __cdecl f(unsigned choose, const Job *job, int value)")
+        ea = c.exports["via_factory"]
+        target = c.exports["choose_callback"]
+        subject = "return of choose_callback"
+        def found():
+            return {row['subject'] for row in c.scan(addrs=ea, kinds='callback_prototype')['findings']}
+
+        assert subject in found()
+        sites = c.python(f"import idautils\nprint([hex(a) for a in idautils.FuncItems({ea}) "
+                         f"if {target} in idautils.CodeRefsFrom(a, False)])")
+        (site,) = ast.literal_eval(sites)
+        c.edit("set_type", edits={"kind": "callsite", "addr": site, "ty": "Factory"})
+        assert subject not in found()
+
+
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
 def test_forwarded_callback_uses_explicit_call_operand(build, architecture):
     src = build("decomp_callbacks", architecture, "/O2", native_entry="check_fixture")
     with live_session(src) as c:

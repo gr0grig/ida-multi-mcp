@@ -1557,7 +1557,8 @@ class Inspection:
             callee = _bare(source.x)
             if callee.op != hx.cot_obj:
                 return "", None
-            details = _function_details(_declared_type(callee.obj_ea))
+            operand = _call_operand_type(source.ea)
+            details = _function_details(operand if operand is not None else _declared_type(callee.obj_ea))
             declared = details.rettype if details is not None else None
             name = ida_name.get_ea_name(callee.obj_ea) or hex(callee.obj_ea)
             subject = f"return of {name}"
