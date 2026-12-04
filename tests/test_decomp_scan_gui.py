@@ -397,6 +397,15 @@ def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architectur
                             f"print(hex(next(e for e in idautils.FuncItems({c.exports[name]}) "
                             "if idc.print_insn_mnem(e) == 'call')))")
         first, third = find_call("one_value"), find_call("three_values")
+        raw = find_call("raw_value")
+        c.declare("struct RawSlot { int tag; void *address; };")
+        c.types(raw_value="int __cdecl f(RawSlot *slot, int value)")
+        def raw_findings(rule):
+            return c.scan(kinds=rule, addrs=c.exports["raw_value"])["findings"]
+        assert any("lacks a function prototype" in r["evidence"] for r in raw_findings("call_signature"))
+        c.edit("set_type", edits={"kind": "callsite", "addr": raw, "ty": "Unary"})
+        assert not raw_findings("call_signature")
+        assert raw_findings("callback_prototype")
         def inspect(client, at):
             return client.python(f"import ida_nalt, ida_typeinf\n"
                                  f"t=ida_typeinf.tinfo_t()\nprint(ida_nalt.get_op_tinfo(t,{at},0),str(t))")

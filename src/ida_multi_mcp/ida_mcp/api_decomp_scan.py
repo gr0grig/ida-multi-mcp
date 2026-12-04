@@ -17,6 +17,7 @@ import ida_name
 import ida_nalt
 import ida_problems
 import ida_segment
+import ida_tryblks
 import ida_typeinf
 import ida_ua
 import idautils
@@ -267,6 +268,28 @@ def _address(e):
         return None
     root = _root(e)
     return (root, 0) if root else None
+
+
+def _seh_filter_exit(block, entry):
+    """Only exempt exits whose incoming paths originate in recorded SEH filters."""
+    pending = [block]
+    seen = set()
+    found_filter = False
+    while pending:
+        current = pending.pop()
+        ea = current.start_ea
+        if ea in seen:
+            continue
+        seen.add(ea)
+        if ea == entry or ida_tryblks.is_ea_tryblks(ea, ida_tryblks.TBEA_SEHLPAD):
+            return False
+        preds = list(current.preds())
+        if not preds:
+            if not ida_tryblks.is_ea_tryblks(ea, ida_tryblks.TBEA_SEHFILT):
+                return False
+            found_filter = True
+        pending.extend(preds)
+    return found_filter
 
 
 def _target_type(t):
@@ -699,6 +722,8 @@ class Inspection:
             if insn.get_canon_mnem() not in ("ret", "retn"):
                 continue
             pop = insn.ops[0].value if insn.ops[0].type == ida_ua.o_imm else 0
+            if (noret or pop != size) and _seh_filter_exit(block, self.func.start_ea):
+                continue
             if noret:
                 self.add(
                     "noreturn",
@@ -1205,7 +1230,14 @@ class Inspection:
                         self.anchor(e),
                         f"Raw table dispatch on receiver passed as argument 1: {_text(e, self.cf)}",
                     )
+        if "call_signature" not in self.selected:
+            return
         tif = _target_type(target.type)
+        operand = ida_typeinf.tinfo_t()
+        if e.ea != BAD and ida_nalt.get_op_tinfo(operand, e.ea, 0) and operand.is_funcptr():
+            insn = ida_ua.insn_t()
+            if ida_ua.decode_insn(insn, e.ea) and ida_idp.is_call_insn(insn):
+                tif = operand.get_pointed_object()
         details = ida_typeinf.func_type_data_t()
         if tif.is_func() and tif.get_func_details(details):
             if not tif.is_vararg_cc() and len(details) != len(e.a):
@@ -1319,7 +1351,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks for an applied entry signature without decompiling when selected alone. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks for an applied entry signature without decompiling when selected alone. call_signature honors explicit call operand prototypes and excludes returns confined to recorded SEH filters. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0

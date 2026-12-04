@@ -25,6 +25,24 @@ def member_type(size, **flags):
            for name in ('is_ptr', 'is_floating', 'is_integral', 'is_enum', 'is_signed', 'is_bitfield')})
 
 
+@pytest.mark.parametrize("incoming, filters, landing_pads, expected", [
+    ({3: []}, {3}, set(), True),
+    ({3: [2], 2: [1, 2], 1: []}, {1}, set(), True),
+    ({3: [1, 0], 1: [], 0: []}, {1}, set(), False),
+    ({3: [1, 2], 1: [], 2: []}, {1}, {2}, False),
+    ({3: [2], 2: []}, set(), set(), False),
+    ({3: [2], 2: [3]}, set(), set(), False),
+])
+def test_seh_return_requires_filter_only_predecessors(incoming, filters, landing_pads, expected):
+    flags = SimpleNamespace(TBEA_SEHFILT=1, TBEA_SEHLPAD=2,
+                            is_ea_tryblks=lambda ea, flag: ea in (filters if flag == 1 else landing_pads))
+    check = load_operation("api_decomp_scan.py", "_seh_filter_exit", ida_tryblks=flags)
+    graph = {ea: SimpleNamespace(start_ea=ea) for ea in incoming}
+    for ea, predecessors in incoming.items():
+        graph[ea].preds = lambda predecessors=predecessors: (graph[p] for p in predecessors)
+    assert check(graph[3], 0) is expected
+
+
 @pytest.mark.parametrize('bits,expected', [(32, '0x12345678'), (64, '0x0000000012345678')])
 def test_struct_signed_float_array_and_pointer_values(bits, expected):
     definitions = [
