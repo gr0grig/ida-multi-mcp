@@ -145,6 +145,18 @@ def test_coroutine_entries(compiler, tmp_path, monkeypatch):
 @pytest.mark.parametrize("pie", [False, True], ids=["exec", "pie"])
 @pytest.mark.parametrize("optimization", ["-O2", "-O3", "-Os"])
 def test_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch):
+    check_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("pie", [False, True], ids=["exec", "pie"])
+@pytest.mark.parametrize("optimization", ["-O2", "-O3"])
+def test_nvhpc_stripped_coroutine(pie, optimization, tmp_path, monkeypatch):
+    check_stripped_coroutine(
+        "CPP_WSL_NVHPC26", pie, optimization, tmp_path, monkeypatch
+    )
+
+
+def check_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch):
     wsl, states, symbols = build(compiler, tmp_path, pie, optimization)
     bias = states["factory"][0] - symbols["_Z8sequencei"]
     assert bool(bias) == pie
@@ -196,6 +208,20 @@ def test_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch):
                         if optimization == "-O3"
                         else "state_bit_and_actor"
                     )
+                elif compiler == "CPP_WSL_NVHPC26":
+                    expected_destroy = "frame_self_pointer_delete"
+                    assert (
+                        16
+                        <= details["self_pointer_offset"]
+                        <= details["allocation_size"] - 8
+                    )
+                    assert 16 <= details["state_offset"] < details["allocation_size"]
+                    assert (
+                        ramp
+                        <= int(details["allocation_call"], 16)
+                        < int(details["resume_store"], 16)
+                        < int(details["destroy_store"], 16)
+                    )
                 else:
                     expected_destroy = "sized_delete"
                 assert details["destroy_evidence"] == expected_destroy
@@ -229,30 +255,60 @@ def test_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch):
         save_and_verify(client, saved)
     with live_session(saved, load_exports=False) as client:
         store = verify(client)
-        # Corrupt the delete size or the state bit in the destroy helper.
-        operand = int(
-            client.python(
-                f"import ida_ua,idautils\ni=idautils.DecodeInstruction({destroy})\n"
-                "if i.ops[1].type != ida_ua.o_imm: i=idautils.DecodeInstruction(i.ea+i.size)\n"
-                "assert i.ops[1].type == ida_ua.o_imm and i.ops[1].offb\nprint(i.ea+i.ops[1].offb)"
+        # Break an independently required part of the destroy evidence.
+        if compiler == "CPP_WSL_NVHPC26":
+            row = client.call(
+                "cpp_evidence", addr=hex(snapshot), include_candidates=True
             )
-        )
-        client.python(
-            f"import ida_bytes\nida_bytes.patch_byte({operand},ida_bytes.get_byte({operand})^2)"
-        )
-        assert (
-            client.call(
-                "cpp_evidence", addr=hex(snapshot), include_candidates=True
-            ).get("kind")
-            != "coroutine_frame_candidate"
-        )
-        client.python(f"import ida_bytes\nida_bytes.revert_byte({operand})")
-        assert (
-            client.call(
-                "cpp_evidence", addr=hex(snapshot), include_candidates=True
-            ).get("kind")
-            == "coroutine_frame_candidate"
-        )
+            # Damage each input independently, including each return path.
+            allocation = int(row["allocation_call"], 16)
+            header_end = int(row["destroy_store"], 16)
+            displacement_sites = [(int(addr, 16), 1) for addr in row["return_loads"]]
+            for insn in (allocation, header_end):
+                following = int(
+                    client.python(
+                        f"import idautils; print({insn}+idautils.DecodeInstruction({insn}).size)"
+                    )
+                )
+                displacement_sites.append((following, 0))
+                if insn == allocation:
+                    spill_prefix = following
+            # REX.X changes [rsp+disp] to [rsp+r12+disp].
+            operands = [spill_prefix, int(row["destroy_call"], 16) + 1]
+            for site, index in displacement_sites:
+                offset = int(
+                    client.python(
+                        f"import idautils; print(idautils.DecodeInstruction({site}).ops[{index}].offb)"
+                    )
+                )
+                assert offset > 0
+                operands.append(site + offset)
+        else:
+            operand = int(
+                client.python(
+                    f"import ida_ua,idautils\ni=idautils.DecodeInstruction({destroy})\n"
+                    "if i.ops[1].type != ida_ua.o_imm: i=idautils.DecodeInstruction(i.ea+i.size)\n"
+                    "assert i.ops[1].type == ida_ua.o_imm and i.ops[1].offb\nprint(i.ea+i.ops[1].offb)"
+                )
+            )
+            operands = [operand]
+        for operand in operands:
+            client.python(
+                f"import ida_bytes\nida_bytes.patch_byte({operand},ida_bytes.get_byte({operand})^2)"
+            )
+            assert (
+                client.call(
+                    "cpp_evidence", addr=hex(snapshot), include_candidates=True
+                ).get("kind")
+                != "coroutine_frame_candidate"
+            )
+            client.python(f"import ida_bytes\nida_bytes.revert_byte({operand})")
+            assert (
+                client.call(
+                    "cpp_evidence", addr=hex(snapshot), include_candidates=True
+                ).get("kind")
+                == "coroutine_frame_candidate"
+            )
         # Redirect the store from [rdi] to [rsi]. This also covers GCC -Os,
         # which clears a register and stores it in the frame.
         client.python(

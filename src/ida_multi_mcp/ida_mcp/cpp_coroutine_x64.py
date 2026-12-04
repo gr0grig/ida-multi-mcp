@@ -167,9 +167,12 @@ def _factory(ea):
     return None
 
 
-def _reachable(entry, pending):
+def _reachable(entry, pending, *, preserve_rax=False):
     """Walk known code paths while RDI still holds the incoming frame."""
     owner = ida_funcs.get_func(entry)
+    protected = {RDI, ida_idp.str2reg("dil")}
+    if preserve_rax:
+        protected.update((RAX, ida_idp.str2reg("al"), ida_idp.str2reg("ah")))
     seen = set()
     while pending and len(seen) < 128:
         pc = pending.pop()
@@ -193,6 +196,7 @@ def _reachable(entry, pending):
         elif m not in (
             "mov",
             "movzx",
+            "movsx",
             "cmp",
             "test",
             "inc",
@@ -205,12 +209,8 @@ def _reachable(entry, pending):
             "or",
         ):
             continue
-        elif (
-            dst.type == ua.o_reg
-            and m not in ("cmp", "test")
-            and dst.reg in (RDI, ida_idp.str2reg("dil"))
-        ):
-            # A write to any alias of RDI loses the original frame argument.
+        elif dst.type == ua.o_reg and m not in ("cmp", "test") and dst.reg in protected:
+            # Stop after a write to the frame argument or an address kept in RAX.
             continue
         pending.append(pc + insn.size)
 
@@ -393,7 +393,9 @@ def _completion(resume, state, size):
 def _group(ea):
     parts = _factory(ea)
     if not parts:
-        return None
+        from .cpp_coroutine_spill import group
+
+        return group(ea)
     resume, destroy, size = parts
     disposal = _destroy(resume, destroy, size)
     if not disposal:
