@@ -44,6 +44,8 @@ Local, cross-instance binary code similarity — no cloud, no external service. 
 - **`similar_functions(instance_id, func, top_k=20, scope="binary"|"instances"|"all")`** — rank the most similar functions within the binary or across instances; returns a per-signal breakdown and confidence label.
 - **`compare_functions(a, b)`** — direct pairwise similarity between two functions (optionally across instances).
 
+A `type_conflict` cast review checks whether one record contains the other at offset zero. Members of anonymous or named unions and the first element of an embedded array participate. A pointer field or a member starting at a nonzero offset does not establish that relationship.
+
 ## Call analysis
 
 `callgraph` traverses resolved calls breadth first, starting at the canonical entry of the supplied function. A depth of zero returns only that root. Recursive function calls produce self-edges. Internal jumps and calls to local labels do not imply recursion. Node and edge limits keep both endpoints in the returned graph. `per_func_capped` records whether a function had additional distinct targets beyond its per-function limit. Function summaries include each parent of a call instruction in a shared tail.

@@ -374,6 +374,26 @@ assert b.create_byte({owner}, 5)
         assert not query(start=owner, end=owner + 5)["matches"]
 
 
+def test_type_conflict_checks_every_zero_offset_union_arm(build):
+    with live_session(build("decomp_evidence")) as c:
+        c.declare(
+            "struct PublicFile { void *reserved; };",
+            "struct Range { unsigned low, high; };",
+            "struct Stream { union { char *bytes; PublicFile public_file; }; unsigned flags; };",
+            "struct Buffer { union { int tag; PublicFile files[2]; } header; };",
+            "struct NonPrefix { unsigned tag; union { int value; PublicFile file; }; };",
+            "struct Indirect { PublicFile *file; };",
+        )
+        c.types(consume="int __cdecl f(PublicFile *value)")
+        for record, conflict in (("Stream", False), ("Buffer", False),
+                                 ("NonPrefix", True), ("Indirect", True), ("Range", True)):
+            c.types(forwarded=f"int __cdecl f({record} *stream)")
+            findings = c.scan(addrs=c.exports["forwarded"], kinds="type_conflict")["findings"]
+            assert bool(findings) == conflict, (record, c.code("forwarded"), findings)
+            if conflict:
+                assert record in findings[0]["evidence"] and "PublicFile" in findings[0]["evidence"]
+
+
 def test_arm64_direct_callees_use_the_processor_module(tmp_path, monkeypatch):
     llvm = Path(os.environ.get("LLVM_BIN", r"C:\Program Files\LLVM\bin"))
     clang, linker = llvm / "clang.exe", llvm / "lld-link.exe"
