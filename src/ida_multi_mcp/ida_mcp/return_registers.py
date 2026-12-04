@@ -37,14 +37,23 @@ def _consumers(entry, registers):
         caller = ida_funcs.get_func(site)
         if not caller:
             continue
-        pending = set(registers) - seen.keys()
-        ea = site + ins.size
-        for _ in range(24):
-            if (not pending or not ida_funcs.func_contains(caller, ea)
-                    or next(iter(idautils.CodeRefsTo(ea, False)), None) is not None
-                    or not ida_bytes.is_code(ida_bytes.get_flags(ea)) or not ida_ua.decode_insn(ins, ea)
+        work = [(site + ins.size, frozenset(registers) - seen.keys())]
+        visited = set()
+        while work and len(visited) < 64:
+            ea, remaining = work.pop()
+            pending = set(remaining) - seen.keys()
+            state = (ea, frozenset(pending))
+            if not pending or state in visited or not ida_funcs.func_contains(caller, ea):
+                continue
+            visited.add(state)
+            if (not ida_bytes.is_code(ida_bytes.get_flags(ea)) or not ida_ua.decode_insn(ins, ea)
                     or ida_idp.is_call_insn(ins) or ins.get_canon_mnem() in ("ret", "retn")):
-                break
+                continue
+            mnem = ins.get_canon_mnem()
+            if mnem.startswith("j"):
+                if ins.ops[0].type in (ida_ua.o_near, ida_ua.o_far):
+                    work.extend((n, pending) for n in idautils.CodeRefsFrom(ea, True))
+                continue
             for reg in tuple(pending):
                 rw = _access(ins, reg)
                 if rw is None:
@@ -53,9 +62,8 @@ def _consumers(entry, registers):
                     if rw[0]:
                         seen[reg] = (site, ea)
                     pending.remove(reg)
-            if ins.get_canon_feature() & (ida_idp.CF_STOP | ida_idp.CF_JUMP) or ins.get_canon_mnem().startswith("j"):
-                break
-            ea += ins.size
+            if not ins.get_canon_feature() & (ida_idp.CF_STOP | ida_idp.CF_JUMP):
+                work.append((ea + ins.size, pending))
         if len(seen) == len(registers):
             break
     return seen

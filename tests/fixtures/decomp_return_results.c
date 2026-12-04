@@ -8,6 +8,10 @@ API __declspec(naked) int consumes_both(void) {
     __asm { push 5 }
     __asm { call two_results }
     __asm { add esp, 4 }
+    __asm { test eax, eax }
+    __asm { jnz consume_result }
+    __asm { ret }
+consume_result:
     __asm { add eax, ecx }
     __asm { ret }
 }
