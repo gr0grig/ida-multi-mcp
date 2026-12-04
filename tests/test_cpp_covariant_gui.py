@@ -90,6 +90,8 @@ def check_tables(client, case, native, width):
         "clang23-x64-elf",
         "clang23-x64-elf-relative",
         "nvhpc26-x64-elf",
+        "zig017-x64-elf",
+        "zig017-x64-elf-relative",
         "icpx26-x64-elf",
         "icpx26-x64-elf-relative",
         "clang-x64-elf-relative",

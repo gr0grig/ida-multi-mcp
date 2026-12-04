@@ -15,6 +15,7 @@ COMPILERS = [
     "CPP_WSL_CLANG22",
     "CPP_WSL_CLANG23",
     "CPP_WSL_ICPX26",
+    "CPP_WSL_ZIG017",
     "CPP_WSL_GCC15",
     "CPP_WSL_GCC16",
 ]
@@ -34,6 +35,11 @@ def build(compiler, tmp_path, pie=False, optimization="-O2", extra_flags=()):
             "-std=c++20",
             *(["-fcoroutines"] if compiler == "CPP_WSL_NVHPC26" else []),
             optimization,
+            *(
+                ["-gline-tables-only"]
+                if compiler == "CPP_WSL_ZIG017" and optimization == "-Os"
+                else []
+            ),
             *extra_flags,
             *(["-fPIE", "-pie"] if pie else ["-fno-pie", "-no-pie"]),
             src,
@@ -42,6 +48,8 @@ def build(compiler, tmp_path, pie=False, optimization="-O2", extra_flags=()):
         ],
         tmp_path,
     )
+    if compiler == "CPP_WSL_ZIG017" and optimization == "-O0":
+        run([*wsl, "objcopy", "--strip-debug", "fixture"], tmp_path)
     output = run([*wsl, "./fixture"], tmp_path)
     states = {
         tag: [0 if s == "(nil)" else int(s, 16) for s in slots]
@@ -222,6 +230,18 @@ def check_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch)
                         < int(details["resume_store"], 16)
                         < int(details["destroy_store"], 16)
                     )
+                elif compiler == "CPP_WSL_ZIG017":
+                    expected_destroy = "sized_delete_to_free"
+                    assert details["allocation_evidence"] == "libcpp_malloc_retry"
+                    call = int(details["allocation_call"], 16)
+                    assert (
+                        int(
+                            client.python(
+                                f"import idautils; print(idautils.DecodeInstruction({call}).ops[0].addr)"
+                            )
+                        )
+                        == symbols["_Znwm"]
+                    )
                 else:
                     expected_destroy = "sized_delete"
                 assert details["destroy_evidence"] == expected_destroy
@@ -283,6 +303,18 @@ def check_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch)
                 )
                 assert offset > 0
                 operands.append(site + offset)
+        elif compiler == "CPP_WSL_ZIG017":
+            # The first allocation normalization and the destroy size are independent evidence.
+            operands = []
+            for entry, mnemonic in ((symbols["_Znwm"], "cmp"), (destroy, "mov")):
+                site = int(
+                    client.python(
+                        f"import ida_ua,idautils\nprint(next(i.ea+i.ops[1].offb for ea in idautils.FuncItems({entry}) "
+                        f"if (i:=idautils.DecodeInstruction(ea)).get_canon_mnem() == {mnemonic!r} "
+                        "and i.ops[1].type == ida_ua.o_imm and i.ops[1].offb))"
+                    )
+                )
+                operands.append(site)
         else:
             operand = int(
                 client.python(
@@ -328,7 +360,8 @@ def check_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    "compiler", ["CPP_WSL_CLANG22", "CPP_WSL_CLANG23", "CPP_WSL_ICPX26"]
+    "compiler",
+    ["CPP_WSL_CLANG22", "CPP_WSL_CLANG23", "CPP_WSL_ICPX26", "CPP_WSL_ZIG017"],
 )
 def test_coroutine_auxiliary_entries(compiler, tmp_path, monkeypatch):
     _, states, symbols = build(

@@ -134,6 +134,8 @@ def check_values(c, case, native, width, obj):
         "clang23-x64-elf-relative-pie-stripped",
         "nvhpc26-x64-elf",
         "nvhpc26-x64-elf-pie-stripped",
+        "zig017-x64-elf",
+        "zig017-x64-elf-pie-stripped",
         "icpx26-x64-elf",
         "icpx26-x64-elf-pie-stripped",
         "icpx26-x64-elf-relative-pie-stripped",

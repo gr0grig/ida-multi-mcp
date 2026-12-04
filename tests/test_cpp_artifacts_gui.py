@@ -123,6 +123,11 @@ CASES = (
     "clang23-x64-elf-relative-pie-stripped",
     "nvhpc26-x64-elf",
     "nvhpc26-x64-elf-pie-stripped",
+    "zig017-x64-elf",
+    "zig017-x64-elf-pie-stripped",
+    "zig017-x64-elf-no-rtti",
+    "zig017-x64-elf-relative-backward",
+    "zig017-x64-elf-relative-pie-stripped",
     "icpx26-x64-elf",
     "icpx26-x64-elf-pie-stripped",
     "icpx26-x64-elf-no-rtti",
@@ -274,7 +279,13 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
     )
     lld = []
     arm64 = case.startswith("arm64-elf")
-    if relative_flags and not arm64:
+    if relative_flags and case.startswith("zig017-"):
+        if "backward" in case:
+            (folder / "layout.ld").write_text(
+                "SECTIONS { .rodata : { *(.rodata .rodata.*) } } INSERT AFTER .text;\n"
+            )
+            lld = ["-Wl,-T,layout.ld"]
+    elif relative_flags and not arm64:
         setting = {
             "clang19": "CPP_WSL_LLD19",
             "clang22": "CPP_WSL_LLD22",
@@ -436,6 +447,7 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
             "clang23",
             "nvhpc26",
             "icpx26",
+            "zig017",
             "gcc15",
             "gcc16",
         ):
@@ -490,7 +502,8 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
             compiler
             if cross
             or relative_flags
-            or family in ("gcc15", "gcc16", "clang22", "clang23", "icpx26", "nvhpc26")
+            or family
+            in ("gcc15", "gcc16", "clang22", "clang23", "icpx26", "nvhpc26", "zig017")
             else "g++"
         )
         intel_lib = (
@@ -1043,15 +1056,16 @@ assert ida_name.set_name({first_target}, 'restored_sample_left', ida_name.SN_NOW
                     "Gadget" in descriptor["class_name"]
                     and descriptor["base_count"] == 3
                 )
-            unrelated = c.call(
-                "cpp_evidence",
-                scope="function",
-                addr=hex(image + native["separate_bases"][0]),
-            )
-            assert all(
-                r.get("slot_encoding") != "relative32"
-                for r in unrelated["observations"]
-            ), unrelated
+            for decoy in ("separate_bases", "separate_fields"):
+                unrelated = c.call(
+                    "cpp_evidence",
+                    scope="function",
+                    addr=hex(image + native[decoy][0]),
+                )
+                assert all(
+                    r.get("slot_encoding") != "relative32"
+                    for r in unrelated["observations"]
+                ), unrelated
             # Range discovery must cover four-byte boundaries on ELF64.
             secondary = image + native["secondary"][0]
             nearby = c.call(

@@ -77,6 +77,12 @@ extern "C" NOINLINE int separate_bases(sample::Left *p, sample::Left *q) {
     typedef int (*Method)(sample::Left *);
     return reinterpret_cast<Method>(origin + offsets[0])(p);
 }
+struct SplitTable { const char *origin; const int *offsets; };
+extern "C" NOINLINE int separate_fields(const SplitTable *p) {
+    typedef int (*Method)();
+    return reinterpret_cast<Method>(reinterpret_cast<Word>(p->origin) + p->offsets[0])();
+}
+
 #endif
 #if defined(_CALL_ELF) && _CALL_ELF == 1
 // Separate assembler references keep the old GNU frontend from redeclaring the overrides.
@@ -154,6 +160,7 @@ int main(int argc, char **) {
 #endif
 #ifdef RELATIVE_VTABLES
     printf("separate_bases " U64 "\n", (unsigned long long)address((Word)&separate_bases));
+    printf("separate_fields " U64 "\n", (unsigned long long)address((Word)&separate_fields));
     for (unsigned i = 0; i < 7; ++i)
         printf("vtt%u " U64 "\n", i, (unsigned long long)address((Word)fixture_vtt[i]));
     printf("via_right " U64 "\n", (unsigned long long)address((Word)&via_right));

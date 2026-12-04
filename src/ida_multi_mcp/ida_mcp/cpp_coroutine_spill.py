@@ -4,15 +4,19 @@ import ida_funcs
 import ida_idp
 import ida_ua as ua
 
-from .cpp_coroutine_x64 import RAX, RDI, RSP, _field, _insn, _reachable, _runtime
-
-
-def _reg(op, reg, dtype=ua.dt_qword):
-    return op.type == ua.o_reg and op.reg == reg and op.dtype == dtype
-
-
-def _imm(op, value):
-    return op.type == ua.o_imm and op.value == value
+from .cpp_coroutine_instructions import (
+    RAX,
+    RDI,
+    RSP,
+    _field,
+    _imm,
+    _insn,
+    _next,
+    _reachable,
+    _reg,
+    _runtime,
+    _sequence,
+)
 
 
 def _stack(insn, op):
@@ -26,21 +30,6 @@ def _stack(insn, op):
     ):
         return op.addr
     return None
-
-
-def _sequence(pc, *mnemonics):
-    instructions = []
-    for mnemonic in mnemonics:
-        insn = _insn(pc)
-        if not insn or insn.get_canon_mnem() != mnemonic:
-            return None
-        instructions.append(insn)
-        pc += insn.size
-    return instructions
-
-
-def _next(insn):
-    return insn.ea + insn.size
 
 
 def _stack_frame(ea):

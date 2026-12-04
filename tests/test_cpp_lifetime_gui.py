@@ -29,6 +29,7 @@ def compile_elf(compiler, stripped, tmp_path, source, runtime_args=()):
         "clang22",
         "clang23",
         "icpx26",
+        "zig017",
         "nvhpc26",
         "gcc15",
         "gcc16",
@@ -68,7 +69,15 @@ def compile_elf(compiler, stripped, tmp_path, source, runtime_args=()):
         driver_path = "clang++" if compiler == "clang" else "g++"
         if arm:
             driver_path = os.environ[driver]
-        elif compiler in ("clang22", "clang23", "icpx26", "nvhpc26", "gcc15", "gcc16"):
+        elif compiler in (
+            "clang22",
+            "clang23",
+            "icpx26",
+            "nvhpc26",
+            "zig017",
+            "gcc15",
+            "gcc16",
+        ):
             driver_path = os.environ["CPP_WSL_" + compiler.upper()]
         run(
             [
@@ -110,23 +119,27 @@ def compile_elf(compiler, stripped, tmp_path, source, runtime_args=()):
     return symbols, output
 
 
-@pytest.mark.parametrize("stripped", [False, True])
 @pytest.mark.parametrize(
-    "compiler",
+    "compiler,stripped",
     [
-        "gcc",
-        "gcc15",
-        "gcc16",
-        "clang22",
-        "clang23",
-        "icpx26",
-        "nvhpc26",
-        "clang35",
-        "open64",
-        "open64-424",
-        "gcc-arm",
-        "clang-arm",
-    ],
+        (compiler, stripped)
+        for compiler in [
+            "gcc",
+            "gcc15",
+            "gcc16",
+            "clang22",
+            "clang23",
+            "icpx26",
+            "nvhpc26",
+            "clang35",
+            "open64",
+            "open64-424",
+            "gcc-arm",
+            "clang-arm",
+        ]
+        for stripped in (False, True)
+    ]
+    + [("zig017", False)],
 )
 def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatch):
     arm = compiler.endswith("-arm")
@@ -231,24 +244,28 @@ ida_bytes.patch_byte(load + 2, 0xc6)  # Write RSI instead of the first argument 
             assert "callback_callee" not in updated and "callback_object" not in updated
 
 
-@pytest.mark.parametrize("stripped", [False, True])
 @pytest.mark.parametrize(
-    "compiler",
+    "compiler,stripped",
     [
-        "gcc",
-        "gcc15",
-        "gcc16",
-        "clang",
-        "clang22",
-        "clang23",
-        "icpx26",
-        "nvhpc26",
-        "clang35",
-        "open64",
-        "open64-424",
-        "gcc-arm",
-        "clang-arm",
-    ],
+        (compiler, stripped)
+        for compiler in [
+            "gcc",
+            "gcc15",
+            "gcc16",
+            "clang",
+            "clang22",
+            "clang23",
+            "icpx26",
+            "nvhpc26",
+            "clang35",
+            "open64",
+            "open64-424",
+            "gcc-arm",
+            "clang-arm",
+        ]
+        for stripped in (False, True)
+    ]
+    + [("zig017", False)],
 )
 def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
     # The NVIDIA host build terminates at the direct ABI call. Its ordinary

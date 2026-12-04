@@ -2,41 +2,28 @@
 
 from itertools import islice
 
-import ida_bytes
 import ida_funcs
 import ida_idp
-import ida_name
-import ida_segment
 import ida_ua as ua
 import idautils
 
+from . import cpp_coroutine_spill, cpp_libcpp_new
+from .cpp_coroutine_instructions import (
+    RAX,
+    RBP,
+    RDI,
+    RSI,
+    RSP,
+    _field,
+    _insn,
+    _reachable,
+    _runtime,
+    frame_body,
+)
 from .cpp_rtti import read_pointer
 
-# Processor-module numbers for the SysV argument and return registers.
-RAX, RSP, RSI, RDI = 0, 4, 6, 7
 _FRAME = object()
 _CALLEE_SAVED = (3, 5, 12, 13, 14, 15)  # RBX, RBP and R12--R15
-
-
-def _insn(ea):
-    seg = ida_segment.getseg(ea)
-    if (
-        seg
-        and seg.perm & ida_segment.SEGPERM_EXEC
-        and ida_bytes.is_code(ida_bytes.get_flags(ea))
-    ):
-        return idautils.DecodeInstruction(ea)
-    return None
-
-
-def _field(op, base):
-    if op.type in (ua.o_phrase, ua.o_displ) and not op.specflag1 and op.reg == base:
-        return op.addr
-    return None
-
-
-def _runtime(op, symbol):
-    return op.type == ua.o_near and ida_name.get_ea_name(op.addr).lstrip(".") == symbol
 
 
 def _after_initial_suspend(pc, regs, size):
@@ -70,6 +57,7 @@ def _factory(ea):
     slots = [None, None]
     size = None
     started = False
+    static_allocation = None
     pc = ea
     for _ in range(48):
         insn = _insn(pc)
@@ -95,7 +83,9 @@ def _factory(ea):
                 started = True
                 continue
             if not _runtime(dst, "_Znwm"):
-                return None
+                if not cpp_libcpp_new.allocation(dst):
+                    return None
+                static_allocation = insn.ea
             size = regs.get(RDI)
             if not isinstance(size, int) or size < 16:
                 return None
@@ -108,7 +98,7 @@ def _factory(ea):
                 and all(isinstance(s, int) and s and _insn(s) for s in slots)
                 and len({ea, *slots}) == 3
             ):
-                return slots[0], slots[1], size
+                return slots[0], slots[1], size, static_allocation
             return None
         elif (
             m in ("add", "sub")
@@ -167,55 +157,7 @@ def _factory(ea):
     return None
 
 
-def _reachable(entry, pending, *, preserve_rax=False):
-    """Walk known code paths while RDI still holds the incoming frame."""
-    owner = ida_funcs.get_func(entry)
-    protected = {RDI, ida_idp.str2reg("dil")}
-    if preserve_rax:
-        protected.update((RAX, ida_idp.str2reg("al"), ida_idp.str2reg("ah")))
-    seen = set()
-    while pending and len(seen) < 128:
-        pc = pending.pop()
-        if pc in seen or not entry <= pc < entry + 1024:
-            continue
-        seen.add(pc)
-        target_owner = ida_funcs.get_func(pc)
-        if target_owner and (not owner or owner.start_ea != target_owner.start_ea):
-            continue
-        insn = _insn(pc)
-        if not insn:
-            continue
-        m = insn.get_canon_mnem()
-        dst = insn.ops[0]
-        yield insn
-        if m.startswith("j"):
-            if dst.type == ua.o_near:
-                pending.append(dst.addr)
-            if m == "jmp":
-                continue
-        elif m not in (
-            "mov",
-            "movzx",
-            "movsx",
-            "cmp",
-            "test",
-            "inc",
-            "add",
-            "sub",
-            "nop",
-            "lea",
-            "xor",
-            "and",
-            "or",
-        ):
-            continue
-        elif dst.type == ua.o_reg and m not in ("cmp", "test") and dst.reg in protected:
-            # Stop after a write to the frame argument or an address kept in RAX.
-            continue
-        pending.append(pc + insn.size)
-
-
-def _sized_delete(insn, size):
+def _sized_delete(insn, size, framed=False, static_allocator=False):
     if not insn or insn.get_canon_mnem() != "mov":
         return False
     dst, src = insn.ops[0], insn.ops[1]
@@ -228,18 +170,35 @@ def _sized_delete(insn, size):
     ):
         return False
     jump = _insn(insn.ea + insn.size)
-    return bool(
-        jump and jump.get_canon_mnem() == "jmp" and _runtime(jump.ops[0], "_ZdlPvm")
-    )
+    if framed:
+        if (
+            not jump
+            or jump.get_canon_mnem() != "pop"
+            or jump.ops[0].type != ua.o_reg
+            or jump.ops[0].reg != RBP
+        ):
+            return None
+        jump = _insn(jump.ea + jump.size)
+    if jump and jump.get_canon_mnem() == "jmp":
+        if _runtime(jump.ops[0], "_ZdlPvm"):
+            return "sized_delete"
+        if static_allocator:
+            if cpp_libcpp_new.forwards_to_free(jump.ops[0]):
+                return "sized_delete_to_free"
+    return None
 
 
-def _destroy(resume, destroy, size):
-    insn = _insn(destroy)
+def _destroy(resume, destroy, size, static_allocator=False):
+    start = frame_body(destroy)
+    insn = _insn(start)
     if not insn:
         return None
     dst, src = insn.ops[0], insn.ops[1]
-    if _sized_delete(insn, size):
-        return "sized_delete", None
+    disposal = _sized_delete(insn, size, start != destroy, static_allocator)
+    if disposal:
+        return disposal, None
+    if start != destroy:
+        return None
     following = _insn(destroy + insn.size)
     if not following:
         return None
@@ -298,11 +257,11 @@ def _destroy(resume, destroy, size):
 
 def _completion(resume, state, size):
     """Follow direct branches from a state read to an explicit null resume store."""
-    first = _insn(resume)
+    first = _insn(frame_body(resume))
     if not first:
         return None
     dst, src = first.ops[0], first.ops[1]
-    pc = resume + first.size
+    pc = first.ea + first.size
     if state is None:
         if first.get_canon_mnem() != "cmp" or src.type != ua.o_imm:
             return None
@@ -393,11 +352,9 @@ def _completion(resume, state, size):
 def _group(ea):
     parts = _factory(ea)
     if not parts:
-        from .cpp_coroutine_spill import group
-
-        return group(ea)
-    resume, destroy, size = parts
-    disposal = _destroy(resume, destroy, size)
+        return cpp_coroutine_spill.group(ea)
+    resume, destroy, size, static_allocation = parts
+    disposal = _destroy(resume, destroy, size, static_allocation is not None)
     if not disposal:
         return None
     completion = _completion(resume, disposal[1], size)
@@ -410,6 +367,14 @@ def _group(ea):
             completion_store=hex(completion),
             destroy_evidence=disposal[0],
             evidence="coroutine_instructions",
+            **(
+                dict(
+                    allocation_call=hex(static_allocation),
+                    allocation_evidence="libcpp_malloc_retry",
+                )
+                if static_allocation is not None
+                else {}
+            ),
         )
 
 
