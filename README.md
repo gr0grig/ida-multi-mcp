@@ -29,7 +29,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 | `get_string` | Reads NUL-terminated data with an explicit encoding and byte limit, including UTF-8, UTF-16LE and Windows-1251. This also works for addresses IDA has not marked as strings. |
 | `read_struct` | Decode signed integers, floats and bitfields at their declared widths. Preserve small arrays as byte sequences and distinguish initialized bytes from holes in BSS. |
 | `declare_stack` | Accepts offsets from `stack_frame` and checks for overlap before editing. A rejected overlap preserves the names and types of adjacent variables. |
-| `set_comments`, `declare_stack`, `delete_stack` | Advertise their per-item results in the MCP output schema. Comment placement preserves other Hex-Rays annotations, including orphaned comments, and reports which views were updated. |
+| `set_comments`, `declare_stack`, `delete_stack` | Advertise their per-item results in the MCP output schema. Comments on separate instructions can share a pseudocode statement. Each note can be edited or cleared independently after reopening the IDB. Results include the pseudocode address and the status of each view. |
 | `py_context` (new), `py_eval` | Create a context to reuse Python variables, functions and imports within one open IDB. Use `save_as` to keep a result and receive a bounded preview. Omitting `context_id` keeps each call independent. Invalid C declarations passed to `tinfo_t` through `py_eval` return an error without opening a dialog. |
 | `get_cached_output` | The first text page of a truncated result and its cached continuation now join into the complete JSON, preserving Unicode and escape sequences. |
 

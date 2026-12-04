@@ -1,3 +1,4 @@
+import json
 from typing import TypedDict
 
 import idaapi
@@ -7,6 +8,8 @@ import ida_bytes
 import ida_frame
 import ida_funcs
 import ida_hexrays
+import ida_nalt
+import ida_netnode
 import ida_typeinf
 import ida_ua
 
@@ -31,6 +34,15 @@ from .utils import (
     StackRename,
     RenameBatch,
 )
+
+
+class SetCommentResult(TypedDict, total=False):
+    addr: str
+    ok: bool
+    disassembly: bool
+    decompiler: bool
+    decompiler_addr: str
+    error: str
 
 
 class AppendCommentResult(TypedDict, total=False):
@@ -59,26 +71,63 @@ class DefineResult(TypedDict, total=False):
 _MAX_BATCH_SIZE = 500
 
 
-def _set_tree_comment(cfunc, ea, comment):
+def _render_tree_notes(notes):
+    return "\n".join(notes[offset] for offset in sorted(notes))
+
+
+def _set_tree_comment(cfunc, ea, source, old_disasm, comment):
     tl = ida_hexrays.treeloc_t()
     tl.ea = ea
     cfunc.get_pseudocode()
     existing = {key.itp: (value.c_str(), value.used)
                 for key, value in cfunc.user_cmts.items() if key.ea == ea} if cfunc.user_cmts else {}
-    for itp in range(idaapi.ITP_SEMI, idaapi.ITP_COLON):
+    # One instruction can disappear into a statement shared with other instructions.
+    # Store source offsets only for shared/redirected mirrors. Relative keys survive a rebase.
+    key = f"$ ida_multi_mcp.comment.{cfunc.entry_ea - ida_nalt.get_imagebase():x}.{ea - cfunc.entry_ea:x}"
+    node = ida_netnode.netnode(key)
+    blob = node.getblob(0, "C")
+    owner_itp, tracked = json.loads(blob) if blob else (None, [])
+    slots = list(range(idaapi.ITP_SEMI, idaapi.ITP_COLON))
+    if owner_itp in slots:
+        slots.remove(owner_itp)
+        slots.insert(0, owner_itp)
+    offset = source - ea
+    for itp in slots:
         tl.itp = itp
         previous, used = existing.get(itp, ("", False))
         if previous and not used:
             continue
         if not comment and not previous:
             continue
+        notes = dict(tracked) if itp == owner_itp else {}
+        if _render_tree_notes(notes) != previous:
+            # Preserve native edits as a statement comment. A matching disassembly
+            # note can also be the only mirror saved by an older plugin version.
+            legacy = old_disasm == previous and ida_bytes.get_cmt(ea, False) != previous
+            notes = {offset if not blob and legacy else 0: previous} if previous else {}
+        if comment:
+            notes[offset] = comment
+        elif offset in notes:
+            del notes[offset]
+        else:
+            continue
+        rendered = _render_tree_notes(notes)
         saved = False
+        native_saved = False
         try:
-            cfunc.set_user_cmt(tl, comment)
+            cfunc.set_user_cmt(tl, rendered)
             cfunc.refresh_func_ctext()
             cfunc.get_pseudocode()
-            if not comment or cfunc.user_cmts.at(tl).used:
+            if not rendered or cfunc.user_cmts.at(tl).used:
                 cfunc.save_user_cmts()
+                native_saved = True
+                if any(delta != 0 for delta in notes):
+                    node = ida_netnode.netnode(key, 0, True)
+                    payload = json.dumps([itp, list(notes.items())], ensure_ascii=False).encode("utf-8")
+                    if not node.setblob(payload, 0, "C"):
+                        raise IDAError("Could not save pseudocode comment source addresses")
+                elif blob and itp == owner_itp:
+                    node.kill()
                 saved = True
                 return True
         finally:
@@ -87,13 +136,15 @@ def _set_tree_comment(cfunc, ea, comment):
             if not saved:
                 cfunc.set_user_cmt(tl, previous)
                 cfunc.refresh_func_ctext()
+                if native_saved:
+                    cfunc.save_user_cmts()
     return not comment
 
 
 @tool
 @idasync
-def set_comments(items: list[CommentOp] | CommentOp) -> list[dict]:
-    """Set disassembly comments and mirror them at representable Hex-Rays locations. Each result reports disassembly and decompiler writes separately. An empty string clears the annotation. Unrelated orphaned Hex-Rays comments are preserved."""
+def set_comments(items: list[CommentOp] | CommentOp) -> list[SetCommentResult]:
+    """Set an instruction comment and mirror it in Hex-Rays when possible. Notes from instructions sharing a pseudocode location are kept in address order. Replacing or clearing one note preserves the others. Results report both writes and the mirrored decompiler_addr when available. An empty string clears the annotation. Unrelated orphaned Hex-Rays comments are preserved."""
     if isinstance(items, dict):
         items = [items]
 
@@ -105,25 +156,29 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[dict]:
     for item in items:
         addr_str = item.get("addr", "")
         comment = item.get("comment", "")
+        disassembly_written = False
 
         try:
             ea = parse_address(addr_str)
 
+            old_disasm = ida_bytes.get_cmt(ea, False)
             if not ida_bytes.is_mapped(ea) or not idaapi.set_cmt(ea, comment, False):
                 results.append(
                     {
                         "addr": addr_str,
+                        "ok": False, "disassembly": False, "decompiler": False,
                         "error": f"Failed to set disassembly comment at {hex(ea)}",
                     }
                 )
                 continue
+            disassembly_written = True
 
             if not ida_hexrays.init_hexrays_plugin():
                 results.append({"addr": addr_str, "ok": True, "disassembly": True, "decompiler": False})
                 continue
 
             try:
-                cfunc = decompile_checked(ea)
+                cfunc = decompile_checked(ea, fresh=True)
             except IDAError:
                 results.append({"addr": addr_str, "ok": True, "disassembly": True, "decompiler": False})
                 continue
@@ -131,11 +186,17 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[dict]:
             if ea == cfunc.entry_ea:
                 applied = bool(idc.set_func_cmt(ea, comment, True))
                 cfunc.refresh_func_ctext()
-                results.append({"addr": addr_str, "ok": applied, "disassembly": True, "decompiler": applied})
+                results.append({"addr": addr_str, "ok": applied, "disassembly": True, "decompiler": applied,
+                                "decompiler_addr": hex(ea)})
                 continue
 
             eamap = cfunc.get_eamap()
-            if ea not in eamap:
+            try:
+                nearest_ea = eamap[ea][0].ea if ea in eamap and len(eamap[ea]) else None
+            except ValueError:
+                # The SDK exposes an epilogue sentinel instead of a citem_t here.
+                nearest_ea = None
+            if nearest_ea is None:
                 results.append(
                     {
                         "addr": addr_str,
@@ -144,10 +205,9 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[dict]:
                     }
                 )
                 continue
-            nearest_ea = eamap[ea][0].ea
-
-            if _set_tree_comment(cfunc, nearest_ea, comment):
-                results.append({"addr": addr_str, "ok": True, "disassembly": True, "decompiler": True})
+            if _set_tree_comment(cfunc, nearest_ea, ea, old_disasm, comment):
+                results.append({"addr": addr_str, "ok": True, "disassembly": True, "decompiler": True,
+                                "decompiler_addr": hex(nearest_ea)})
             else:
                 results.append(
                     {
@@ -157,7 +217,8 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[dict]:
                     }
                 )
         except Exception as e:
-            results.append({"addr": addr_str, "error": str(e)})
+            results.append({"addr": addr_str, "ok": False, "disassembly": disassembly_written,
+                            "decompiler": False, "error": str(e)})
 
     return results
 

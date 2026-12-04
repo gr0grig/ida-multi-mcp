@@ -50,6 +50,7 @@ def ida_mcp_modules(monkeypatch):
         "idaapi",
         "idautils",
         "ida_nalt",
+        "ida_netnode",
         "ida_typeinf",
         "ida_segment",
         "idc",

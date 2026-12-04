@@ -554,6 +554,64 @@ assert [(k.ea, v.c_str()) for k,v in cf.user_cmts.items()] == [({entry}-1, 'keep
 """)
 
 
+def test_comments_on_instructions_sharing_a_pseudocode_location(build, tmp_path):
+    saved = tmp_path / "shared-comments.i64"
+    with live_session(build("decomp_comment_anchors", "x86")) as c:
+        entry = c.exports["shared_line"]
+        c.types(shared_line="int __cdecl f(int (__cdecl *callback)(void))")
+        addresses = ast.literal_eval(c.python(f"""import idautils, idc, ida_hexrays as h
+cf = h.decompile({entry})
+cf.get_pseudocode()
+mapping = cf.get_eamap()
+call = next(e for e in idautils.FuncItems({entry}) if idc.print_insn_mnem(e) == 'call')
+anchor = mapping[call][0].ea
+aliases = [e for e in idautils.FuncItems({entry}) if {entry} < e < call
+           and e in mapping and mapping[e][0].op != h.cit_block and mapping[e][0].ea == anchor]
+print([hex(e) for e in aliases[:2] + [anchor]])
+"""))
+        assert len(addresses) == 3
+        texts = ["first snapshot", "вторая запись\n測試", "call-site note"]
+        result = c.call("set_comments", items=[
+            {"addr": address, "comment": text} for address, text in zip(addresses, texts)
+        ])
+        assert all(row["decompiler"] for row in result)
+        body = c.code("shared_line")
+        assert all(line in body for text in texts for line in text.splitlines()), body
+        assert all(row["decompiler_addr"] == addresses[-1] for row in result)
+        save_and_verify(c, saved)
+    with live_session(saved) as c:
+        c.call("set_comments", items={"addr": addresses[0], "comment": "edited snapshot"})
+        c.call("set_comments", items={"addr": addresses[2], "comment": ""})
+        body = c.code("shared_line")
+        assert "edited snapshot" in body and "вторая запись" in body and "測試" in body
+        assert "first snapshot" not in body and "call-site note" not in body
+        c.call("set_comments", items={"addr": addresses[1], "comment": ""})
+        body = c.code("shared_line")
+        assert "edited snapshot" in body and "вторая запись" not in body
+        c.call("set_comments", items={"addr": addresses[0], "comment": ""})
+        assert "edited snapshot" not in c.code("shared_line")
+        # A comment placed directly in Hex-Rays has no disassembly owner.
+        c.python(f"""import ida_hexrays as h
+cf = h.decompile({entry}, None, h.DECOMP_NO_CACHE)
+tl = h.treeloc_t()
+tl.ea = {addresses[2]}
+tl.itp = h.ITP_SEMI
+cf.set_user_cmt(tl, 'native statement note')
+cf.save_user_cmts()
+""")
+        c.call("set_comments", items={"addr": addresses[1], "comment": "new instruction note"})
+        body = c.code("shared_line")
+        assert "native statement note" in body and "new instruction note" in body
+        c.call("set_comments", items={"addr": addresses[1], "comment": ""})
+        assert "native statement note" in c.code("shared_line")
+        ret = c.python(f"""import idautils, idc
+print(hex(next(e for e in idautils.FuncItems({entry}) if idc.print_insn_mnem(e) == 'retn')))
+""")
+        (row,) = c.call("set_comments", items={"addr": ret, "comment": "epilogue"})
+        assert not row["ok"] and row["disassembly"] and not row["decompiler"]
+        assert "INS_EPILOG" not in row["error"]
+
+
 @pytest.mark.parametrize("architecture", ["x86", "x64"])
 def test_exported_function_prototypes_round_trip(build, architecture):
     with live_session(build("decomp_callsite", architecture)) as c:
