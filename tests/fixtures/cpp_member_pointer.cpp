@@ -1,11 +1,15 @@
 #include <typeinfo>
 extern "C" int printf(const char *, ...);
 typedef __SIZE_TYPE__ Word;
-#ifdef ORACLE_PIE
+#ifdef _WIN32
+extern "C" char __ImageBase[];
+#elif defined(ORACLE_PIE)
 extern "C" char __executable_start;
 #endif
 static Word address(const void *p) {
-#ifdef ORACLE_PIE
+#ifdef _WIN32
+    return (Word)p - (Word)__ImageBase;
+#elif defined(ORACLE_PIE)
     return (Word)p - (Word)&__executable_start;
 #else
     return (Word)p;
@@ -44,7 +48,7 @@ PlainField plain_fields[] = {&Plain::first, 0};
 
 __attribute__((noinline)) static int call(Both &o, Method m) { return (o.*m)(); }
 __attribute__((noinline)) static int call_base(Right &o, BaseMethod m) { return (o.*m)(); }
-#if defined(__IBMCPP__) || defined(__ibmxl__) || defined(__OPENCC__)
+#if defined(_WIN32) || defined(__IBMCPP__) || defined(__ibmxl__) || defined(__OPENCC__)
 extern "C" void _ZN5Right6directEv();
 extern "C" void _ZN4Both3ownEv();
 static const Word direct_words[] = {(Word)&_ZN5Right6directEv, (Word)&_ZN4Both3ownEv};

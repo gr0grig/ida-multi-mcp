@@ -1,4 +1,4 @@
-"""ELF pointer-to-member type descriptors and stored values in linked ELF images."""
+"""Itanium pointer-to-member descriptors and stored values in linked ELF and x86 PE images."""
 
 import ida_bytes
 import ida_funcs
@@ -101,10 +101,12 @@ def stored_value(parser, info, ea, obj):
     from .api_cpp import _code_target, _identify, _details
 
     width = parser.width
-    if ida_ida.inf_get_filetype() != ida_ida.f_ELF:
-        raise InvalidLayout(
-            "Stored member-pointer decoding requires a supported ELF ABI"
-        )
+    if not (
+        ida_ida.inf_get_filetype() == ida_ida.f_ELF
+        or ida_ida.inf_get_filetype() == ida_ida.f_PE
+        and ida_ida.inf_get_procname().lower() == "metapc"
+    ):
+        raise InvalidLayout("Stored Itanium member pointers require ELF or x86/x64 PE")
     size = 2 * width if info["pointee_kind"] == "function" else width
     if not all(ida_bytes.is_loaded(ea + i) for i in range(size)):
         raise InvalidLayout("Member-pointer storage contains uninitialized bytes")

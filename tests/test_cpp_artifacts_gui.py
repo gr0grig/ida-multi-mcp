@@ -155,6 +155,10 @@ CASES = (
     "gcc-elf-pie",
     "clang-elf-pie-stripped",
     "mingw-x64",
+    "mingw-llvm-x86",
+    "mingw-llvm-stripped-x86",
+    "mingw-llvm-x64",
+    "mingw-llvm-stripped-x64",
 )
 
 
@@ -663,10 +667,17 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
             return binary, {}
         oracle = run([binary], folder, env=env)
     elif case.startswith("mingw"):
-        value = os.environ.get("CPP_MINGW_CXX")
-        if not value:
-            pytest.skip("set CPP_MINGW_CXX to MinGW-w64 g++.exe")
-        compiler = Path(value)
+        if case.startswith("mingw-llvm"):
+            value = os.environ.get("CPP_LLVM_MINGW_BIN")
+            if not value:
+                pytest.skip("set CPP_LLVM_MINGW_BIN to the LLVM-MinGW bin directory")
+            target = "i686" if case.endswith("x86") else "x86_64"
+            compiler = Path(value) / f"{target}-w64-mingw32-clang++.exe"
+        else:
+            value = os.environ.get("CPP_MINGW_CXX")
+            if not value:
+                pytest.skip("set CPP_MINGW_CXX to MinGW-w64 g++.exe")
+            compiler = Path(value)
         env = dict(
             os.environ, PATH=str(compiler.parent) + os.pathsep + os.environ["PATH"]
         )
@@ -677,6 +688,12 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
         )
         binary = folder / "fixture.exe"
         oracle = run([binary], folder, env=env)
+        if "stripped" in case:
+            run(
+                [compiler.parent / "llvm-strip.exe", "--strip-all", binary],
+                folder,
+                env=env,
+            )
     else:
         if not os.environ.get("MSVC_X86_BIN"):
             pytest.skip("set MSVC_X86_BIN to the x86-targeting MSVC binary directory")

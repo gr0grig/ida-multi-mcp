@@ -13,7 +13,7 @@ pytestmark = pytest.mark.skipif(
 def check_values(c, case, native, width, obj):
     image = (
         int(c.python("import ida_nalt;print(ida_nalt.get_imagebase())"))
-        if "pie" in case
+        if "pie" in case or case.startswith("mingw")
         else 0
     )
     arm32 = "thumb" in case or "arm32" in case
@@ -134,6 +134,11 @@ def check_values(c, case, native, width, obj):
         "clang23-x64-elf-relative-pie-stripped",
         "nvhpc26-x64-elf",
         "nvhpc26-x64-elf-pie-stripped",
+        "mingw-x64",
+        "mingw-llvm-x86",
+        "mingw-llvm-stripped-x86",
+        "mingw-llvm-x64",
+        "mingw-llvm-stripped-x64",
         "zig017-x64-elf",
         "zig017-x64-elf-pie-stripped",
         "zig017-x64-elf-relative-pie-stripped",
@@ -173,15 +178,20 @@ def test_member_pointer_values(case, tmp_path, monkeypatch):
     )
     with binary.open("rb") as f:
         ident = f.read(6)
-    assert ident[:4] == b"\x7fELF"
-    width = {1: 4, 2: 8}[ident[4]]
-    order = {1: "little", 2: "big"}[ident[5]]
+    if case.startswith("mingw"):
+        assert ident[:2] == b"MZ"
+        width = 4 if case.endswith("x86") else 8
+        order = "little"
+    else:
+        assert ident[:4] == b"\x7fELF"
+        width = {1: 4, 2: 8}[ident[4]]
+        order = {1: "little", 2: "big"}[ident[5]]
     obj = 0x30000000
     saved = tmp_path / "member.i64"
     with live_session(binary, load_exports=False) as c:
         image = (
             int(c.python("import ida_nalt;print(ida_nalt.get_imagebase())"))
-            if "pie" in case
+            if "pie" in case or case.startswith("mingw")
             else 0
         )
         c.python(
@@ -195,6 +205,22 @@ def test_member_pointer_values(case, tmp_path, monkeypatch):
         save_and_verify(c, saved)
     with live_session(saved, load_exports=False) as c:
         check_values(c, case, native, width, obj)
+        if case.startswith("mingw"):
+            td = image + native["types"][0]
+            args = dict(addr=hex(td), member_value=hex(image + native["values"][0]))
+            assert (
+                c.call("cpp_evidence", scope="member_pointers", **args)["abi"]
+                == "itanium"
+            )
+            assert not c.call("cpp_evidence", scope="throw", **args)["recognized"]
+            # The class that owns the member is required, even if the type is named.
+            c.python(
+                f"import ida_bytes;ida_bytes.patch_bytes({td + 4 * width}, {bytes(width)!r})"
+            )
+            assert not c.call("cpp_evidence", **args)["recognized"]
+            assert not c.call("cpp_evidence", addr=hex(td), scope="member_pointers")[
+                "recognized"
+            ]
         if case == "zig017-x64-elf-relative-pie-stripped":
             td = image + native["types"][0]
             args = dict(addr=hex(td), member_value=hex(image + native["values"][0]))
