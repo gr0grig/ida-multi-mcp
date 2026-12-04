@@ -270,7 +270,20 @@ def _address(e):
     return (root, 0) if root else None
 
 
-def _seh_filter_exit(block, entry):
+def _local_call_returns(ret_ea):
+    """Match IDA's RET-to-continuation edges to direct internal calls."""
+    edges = set()
+    for continuation in idautils.CodeRefsFrom(ret_ea, False):
+        call_ea = ida_bytes.prev_head(continuation, 0)
+        insn = ida_ua.insn_t()
+        if (call_ea != BAD and ida_ua.decode_insn(insn, call_ea)
+                and call_ea + insn.size == continuation and ida_idp.is_call_insn(insn)
+                and insn.ops[0].type == ida_ua.o_near):
+            edges.add((continuation, insn.ops[0].addr))
+    return edges
+
+
+def _seh_filter_exit(block, entry, local_calls):
     """Only exempt exits whose incoming paths originate in recorded SEH filters."""
     pending = [block]
     seen = set()
@@ -283,7 +296,9 @@ def _seh_filter_exit(block, entry):
         seen.add(ea)
         if ea == entry or ida_tryblks.is_ea_tryblks(ea, ida_tryblks.TBEA_SEHLPAD):
             return False
-        preds = list(current.preds())
+        # A normal-path CALL into this cleanup returns to the instruction after
+        # the CALL. An ordinary branch into the very same block is still relevant.
+        preds = [p for p in current.preds() if (p.end_ea, ea) not in local_calls]
         if not preds:
             if not ida_tryblks.is_ea_tryblks(ea, ida_tryblks.TBEA_SEHFILT):
                 return False
@@ -733,7 +748,7 @@ class Inspection:
             if insn.get_canon_mnem() not in ("ret", "retn"):
                 continue
             pop = insn.ops[0].value if insn.ops[0].type == ida_ua.o_imm else 0
-            if (noret or pop != size) and _seh_filter_exit(block, self.func.start_ea):
+            if (noret or pop != size) and _seh_filter_exit(block, self.func.start_ea, _local_call_returns(ea)):
                 continue
             if noret:
                 self.add(
@@ -1376,7 +1391,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks for an applied entry signature without decompiling when selected alone. call_signature honors explicit call operand prototypes and excludes returns confined to recorded SEH filters. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks for an applied entry signature without decompiling when selected alone. call_signature honors explicit call operand prototypes and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0

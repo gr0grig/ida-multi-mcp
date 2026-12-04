@@ -37,10 +37,44 @@ def test_seh_return_requires_filter_only_predecessors(incoming, filters, landing
     flags = SimpleNamespace(TBEA_SEHFILT=1, TBEA_SEHLPAD=2,
                             is_ea_tryblks=lambda ea, flag: ea in (filters if flag == 1 else landing_pads))
     check = load_operation("api_decomp_scan.py", "_seh_filter_exit", ida_tryblks=flags)
-    graph = {ea: SimpleNamespace(start_ea=ea) for ea in incoming}
+    graph = {ea: SimpleNamespace(start_ea=ea, end_ea=ea + 1) for ea in incoming}
     for ea, predecessors in incoming.items():
         graph[ea].preds = lambda predecessors=predecessors: (graph[p] for p in predecessors)
-    assert check(graph[3], 0) is expected
+    assert check(graph[3], 0, set()) is expected
+
+
+def test_seh_shared_cleanup_requires_a_matching_call_and_a_recorded_filter():
+    flags = SimpleNamespace(TBEA_SEHFILT=1, TBEA_SEHLPAD=2,
+                            is_ea_tryblks=lambda ea, flag: ea == 12 and flag == 1)
+    check = load_operation("api_decomp_scan.py", "_seh_filter_exit", ida_tryblks=flags)
+    caller = SimpleNamespace(start_ea=0, end_ea=10, preds=lambda: [])
+    filter_entry = SimpleNamespace(start_ea=12, end_ea=16, preds=lambda: [])
+    cleanup = SimpleNamespace(start_ea=16, end_ea=24, preds=lambda: [caller, filter_entry])
+    assert check(cleanup, 0, {(10, 16)})
+    assert not check(cleanup, 0, {(10, 17)})
+    assert not check(cleanup, 0, {(11, 16)})
+    cleanup.preds = lambda: [caller]
+    assert not check(cleanup, 0, {(10, 16)})
+    filter_entry.preds = lambda: [caller]
+    assert check(filter_entry, 0, {(10, 12)})
+
+
+def test_local_call_returns_matches_only_the_direct_call_ending_at_the_continuation():
+    insns = {10: (5, True, 1, 50), 20: (4, True, 1, 50),
+             30: (5, False, 1, 50), 40: (5, True, 2, 50)}
+    def decode(insn, ea):
+        size, direct_call, operand_kind, target = insns[ea]
+        insn.size = size
+        insn.call = direct_call
+        insn.ops = [SimpleNamespace(type=operand_kind, addr=target)]
+        return size
+
+    check = load_operation("api_decomp_scan.py", "_local_call_returns", BAD=-1,
+        idautils=SimpleNamespace(CodeRefsFrom=lambda ea, flow: [15, 25, 35, 45]),
+        ida_bytes=SimpleNamespace(prev_head=lambda ea, _: ea - 5),
+        ida_ua=SimpleNamespace(insn_t=SimpleNamespace, decode_insn=decode, o_near=1),
+        ida_idp=SimpleNamespace(is_call_insn=lambda insn: insn.call))
+    assert check(52) == {(15, 50)}
 
 
 @pytest.mark.parametrize('bits,expected', [(32, '0x12345678'), (64, '0x0000000012345678')])
