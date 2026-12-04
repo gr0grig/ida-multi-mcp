@@ -2,7 +2,7 @@
 
 import pytest
 
-from test_cpp_artifacts_gui import compile_fixture
+from test_cpp_artifacts_gui import ANDROID_CASES, compile_fixture
 from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
 
 pytestmark = pytest.mark.skipif(
@@ -114,6 +114,7 @@ def check_values(c, case, native, width, obj):
 @pytest.mark.parametrize(
     "case",
     (
+        *ANDROID_CASES,
         "gcc-elf",
         "open64-i386-elf",
         "open64-x64-elf",

@@ -6,7 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from test_cpp_artifacts_gui import compile_open64_object, run
+from test_cpp_artifacts_gui import (
+    ANDROID_TARGETS,
+    compile_android,
+    compile_open64_object,
+    run,
+)
 from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_verify
 
 pytestmark = pytest.mark.skipif(
@@ -15,6 +20,12 @@ pytestmark = pytest.mark.skipif(
 
 
 def compile_elf(compiler, stripped, tmp_path, source, runtime_args=()):
+    if compiler.startswith("android-"):
+        case = compiler + "-elf" + ("-stripped" if stripped else "")
+        output, symbols = compile_android(
+            case, tmp_path, FIXTURES / source, symbols=True
+        )
+        return symbols, output.splitlines()
     settings = ["CPP_WSL_DISTRO"]
     arm = compiler.endswith("-arm")
     if arm:
@@ -132,6 +143,7 @@ def compile_elf(compiler, stripped, tmp_path, source, runtime_args=()):
         "icpx26",
         "nvhpc26",
         "zig017",
+        *("android-" + arch for arch in ANDROID_TARGETS),
         "clang35",
         "open64",
         "open64-424",
@@ -140,7 +152,7 @@ def compile_elf(compiler, stripped, tmp_path, source, runtime_args=()):
     ],
 )
 def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatch):
-    arm = compiler.endswith("-arm")
+    arm = compiler.endswith(("-arm", "-thumb"))
     symbols, output = compile_elf(
         compiler, stripped, tmp_path, "cpp_static_lifetime.cpp"
     )
@@ -256,6 +268,40 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
             assert "guard_acquire" in {
                 e["kind"] for e in events
             } and "guard_release" not in {e["kind"] for e in events}
+        if compiler.startswith("android-") and stripped:
+            target = hex(symbols["__cxa_atexit"] & mask)
+            detail = client.call("cpp_evidence", addr=target, scope="symbols")
+            assert (
+                detail["runtime_evidence"] == "android_ndk_runtime_match"
+                and detail["reference_runtime"] == "Android NDK r30"
+            )
+            assert detail["address"] == registration["target"]
+            owner = int(detail["android_ident_note"], 16) + 12
+            client.python(
+                f"import ida_bytes;assert ida_bytes.get_byte({owner})==ord('A');ida_bytes.patch_byte({owner},0)"
+            )
+            assert not client.call("cpp_evidence", addr=target, scope="symbols")[
+                "recognized"
+            ]
+            client.python(f"import ida_bytes;ida_bytes.patch_byte({owner},ord('A'))")
+            assert client.call("cpp_evidence", addr=target, scope="symbols")[
+                "recognized"
+            ]
+            # Offset eight is outside the prefix and every relocation in these four helpers.
+            site = int(target, 16) + 8
+            client.python(
+                f"import ida_bytes;ida_bytes.patch_byte({site}, ida_bytes.get_byte({site}) ^ 1)"
+            )
+            assert not client.call("cpp_evidence", addr=target, scope="symbols")[
+                "recognized"
+            ]
+            events = client.call(
+                "cpp_evidence",
+                addr=hex(symbols["first_static"] & mask),
+                scope="function",
+            )["observations"]
+            assert "guard_release" in {e["kind"] for e in events}
+            assert all(e["kind"] != "atexit_registration" for e in events)
         if compiler.startswith("open64") and stripped:
             callsite = int(registration["callback_callsite"], 16)
             client.python(f"""import ida_bytes
@@ -285,6 +331,7 @@ ida_bytes.patch_byte(load + 2, 0xc6)  # Write RSI instead of the first argument 
         "icpx26",
         "nvhpc26",
         "zig017",
+        *("android-" + arch for arch in ANDROID_TARGETS),
         "clang35",
         "open64",
         "open64-424",
@@ -305,7 +352,7 @@ def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
     )
     assert output == (["31 43 11 17 1"] if language_only else ["31 43 11 17 1 53"])
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
-    mask = ~1 if compiler.endswith("-arm") else -1
+    mask = ~1 if compiler.endswith(("-arm", "-thumb")) else -1
     saved = tmp_path / "throw.i64"
 
     def verify(client):
@@ -362,6 +409,41 @@ def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
         save_and_verify(client, saved)
     with live_session(saved, load_exports=False) as client:
         verify(client)
+        if compiler.startswith("android-") and stripped:
+            detail = client.call(
+                "cpp_evidence", addr=hex(symbols["__cxa_throw"] & mask), scope="symbols"
+            )
+            assert detail["kind"] == "throw"
+            initializer = symbols["__cxa_init_primary_exception"] & mask
+            assert detail["primary_initializer"] == hex(initializer)
+            if compiler == "android-thumb":
+                ea = symbols["raise_number"] & mask
+                row = client.call("cpp_evidence", addr=hex(ea), scope="function")
+                assert row["function_bounds_evidence"] == "called_thumb_throw_paths"
+                assert not client.call(
+                    "cpp_evidence", addr=hex(ea + 2), scope="function"
+                )["recognized"]
+                call = int(row["observations"][0]["ea"], 16)
+                client.python(f"""import idautils,ida_ua,ida_bytes
+loads = [idautils.DecodeInstruction(x) for x in idautils.Heads({ea},{call})]
+literal, = [i.ops[1].addr for i in loads if i.get_canon_mnem() == "LDR" and i.ops[0].reg == 1 and i.ops[1].type == ida_ua.o_mem]
+ida_bytes.patch_dword(literal,0x50000000)""")
+                (damaged,) = client.call(
+                    "cpp_evidence", addr=hex(ea), scope="function"
+                )["observations"]
+                assert (
+                    damaged["kind"] == "throw"
+                    and "type_descriptor" not in damaged
+                    and "type_name" not in damaged
+                )
+            if detail["runtime_evidence"] == "android_ndk_runtime_match":
+                site = initializer + 8
+                client.python(
+                    f"import ida_bytes;ida_bytes.patch_byte({site},ida_bytes.get_byte({site}) ^ 1)"
+                )
+                assert not client.call(
+                    "cpp_evidence", addr=detail["address"], scope="symbols"
+                )["recognized"]
         if compiler == "zig017" and stripped:
             target = hex(symbols["__cxa_throw"])
             detail = client.call("cpp_evidence", addr=target, scope="symbols")

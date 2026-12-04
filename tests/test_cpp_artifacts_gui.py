@@ -63,8 +63,21 @@ CROSS_ELF = {
     "gcc-ppc32-elf-stripped": ("PPC32", "GXX"),
 }
 
+ANDROID_TARGETS = {
+    "x86": ("i686-linux-android", "CPP_WSL_QEMU_I386"),
+    "x64": ("x86_64-linux-android", None),
+    "arm64": ("aarch64-linux-android", "CPP_WSL_QEMU_ARM64"),
+    "thumb": ("armv7a-linux-androideabi", "CPP_WSL_QEMU_ARM32"),
+}
+ANDROID_CASES = tuple(
+    f"android-{arch}-elf{suffix}"
+    for arch in ANDROID_TARGETS
+    for suffix in ("", "-stripped")
+)
+
 CASES = (
     *ARM32,
+    *ANDROID_CASES,
     *CROSS_ELF,
     "gcc33-ppc32-elf",
     "gcc33-ppc32-elf-stripped",
@@ -273,6 +286,50 @@ with tempfile.TemporaryDirectory() as work:
     )
 
 
+def compile_android(case, folder, src, *, symbols=False):
+    """Run the Android API 24 executable using the NDK's own static C++ and C runtimes."""
+    arch = case.split("-")[1]
+    triple, emulator = ANDROID_TARGETS[arch]
+    required = ["CPP_WSL_DISTRO", "CPP_WSL_ANDROID_NDK_BIN"]
+    if emulator:
+        required.append(emulator)
+    for name in required:
+        if not os.environ.get(name):
+            pytest.skip("set " + name)
+    wsl = ["wsl", "-d", os.environ["CPP_WSL_DISTRO"], "--exec"]
+    bindir = os.environ["CPP_WSL_ANDROID_NDK_BIN"]
+    source = run([*wsl, "wslpath", "-a", src.as_posix()], folder).strip()
+    run(
+        [
+            *wsl,
+            f"{bindir}/{triple}24-clang++",
+            "-O1",
+            "-fno-inline",
+            *(["-mthumb"] if arch == "thumb" else []),
+            "-static",
+            "-no-pie",
+            source,
+            "-o",
+            "fixture",
+        ],
+        folder,
+    )
+    runner = [os.environ[emulator]] if emulator else []
+    output = run([*wsl, *runner, "./fixture"], folder)
+    names = {}
+    if symbols:
+        names = {
+            parts[2]: int(parts[0], 16)
+            for line in run(
+                [*wsl, bindir + "/llvm-nm", "--defined-only", "fixture"], folder
+            ).splitlines()
+            if len(parts := line.split()) == 3
+        }
+    if "stripped" in case:
+        run([*wsl, bindir + "/llvm-strip", "--strip-all", "fixture"], folder)
+    return output, names
+
+
 def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=()):
     src = src or FIXTURES / "cpp_artifacts.cpp"
     no_rtti = "no-rtti" in case
@@ -303,7 +360,10 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
             lld.append(
                 "-Wl,--section-start=.text=0x300000,--section-start=.rodata=0x400000"
             )
-    if case == "atfe-thumb-elf":
+    if case.startswith("android-"):
+        oracle, _ = compile_android(case, folder, src)
+        binary = folder / "fixture"
+    elif case == "atfe-thumb-elf":
         binary, oracle = compile_atfe(src, folder)
     elif case.startswith("open64-"):
         small = "-i386-" in case
@@ -878,7 +938,12 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
     saved = tmp_path / "cpp.i64"
     windows = "elf" not in case
     msabi = windows and not case.startswith("mingw")
-    code_mask = ~1 if case in ARM32 else -1
+    arm_mode = (
+        "-mthumb"
+        if case.startswith("android-thumb-")
+        else ARM32.get(case, (None, None))[1]
+    )
+    code_mask = ~1 if arm_mode else -1
     with live_session(binary, load_exports=False) as c:
         image = (
             int(c.python("import ida_nalt\nprint(ida_nalt.get_imagebase())"))
@@ -942,7 +1007,7 @@ def test_cpp_artifacts(case, tmp_path, monkeypatch):
                     assert int(slot["raw_target"], 16) == target
                     assert slot["instruction_set"] == ("thumb" if target & 1 else "arm")
                     if label == "primary":
-                        assert bool(target & 1) == (ARM32[case][1] == "-mthumb")
+                        assert bool(target & 1) == (arm_mode == "-mthumb")
                 assert row["vfptr_offset"] == disp
                 assert row["base_count"] == len(row["bases"])
                 if label == "primary":

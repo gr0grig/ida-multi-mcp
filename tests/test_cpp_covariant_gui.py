@@ -50,7 +50,9 @@ def check_tables(client, case, native, width):
             assert symbol["adjustment_evidence"] == "itanium_symbol"
             evidence.append(symbol)
         for item in evidence:
-            assert int(item["implementation_target"], 16) == image + method, item
+            assert int(item["implementation_target"], 16) == image + (
+                method & ~1 if "thumb" in case else method
+            ), item
             for kind, base, expected, fixed, virtual in (
                 (kinds[0], table, receiver_delta, "this_adjustment", "vcall_offset"),
                 (
@@ -76,6 +78,10 @@ def check_tables(client, case, native, width):
 @pytest.mark.parametrize(
     "case",
     (
+        "android-x64-elf",
+        "android-x86-elf",
+        "android-arm64-elf",
+        "android-thumb-elf",
         "gcc-elf",
         "open64-i386-elf",
         "open64-x64-elf",
