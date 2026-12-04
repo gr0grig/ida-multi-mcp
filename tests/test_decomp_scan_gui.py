@@ -295,6 +295,28 @@ def test_headless_close_persists_edits(build):
         )
 
 
+def test_rename_auto_named_function_keeps_function_tree(build, tmp_path):
+    src = build("decomp_scan")
+    saved = tmp_path / "function-tree.i64"
+    with live_session(src) as c:
+        ea = next(iter(c.exports.values()))
+        c.python(f"""import idc, ida_bytes, ida_name, ida_dirtree as dt
+assert ida_name.set_name({ea}, "", ida_name.SN_NOWARN)
+assert not ida_bytes.has_user_name(ida_bytes.get_flags({ea}))
+assert not dt.get_std_dirtree(dt.DIRTREE_FUNCS).isdir('/vibe')
+""")
+        row = c.call("rename", batch={"func": {"addr": ea, "name": "restored_function"}})["func"][0]
+        assert row["ok"]
+        save_and_verify(c, saved)
+    with live_session(saved, load_exports=False) as c:
+        c.python(f"""import idc, ida_dirtree as dt
+tree = dt.get_std_dirtree(dt.DIRTREE_FUNCS)
+assert idc.get_name({ea}) == "restored_function"
+assert tree.resolve_path("/restored_function").idx == {ea}
+assert not tree.isdir("/vibe")
+""")
+
+
 def test_rename_duplicate_local_settings(build, tmp_path):
     src = build("decomp_record64", "x64", "/O1")
     saved = tmp_path / "duplicate-locals.i64"
