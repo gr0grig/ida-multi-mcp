@@ -108,6 +108,33 @@ class TestParseAddress:
         with pytest.raises(IDAError, match="out of range"):
             parse_address(-1)
 
+def test_pseudocode_name_fallback_requires_typed_entry_and_round_trip(monkeypatch):
+    from types import SimpleNamespace
+
+    names = {"___report_gsfailure": 0x401000}
+    monkeypatch.setattr(utils.idaapi, "get_name_ea", lambda bad, name: names.get(name, bad))
+    fn = SimpleNamespace(start_ea=0x401000)
+    monkeypatch.setattr(utils.ida_funcs, "get_func", lambda ea: fn)
+    monkeypatch.setattr(utils.ida_nalt, "get_tinfo", lambda tif, ea: True)
+    def decorate(name, encode, cc, tif):
+        return "_" + name if encode else name[1:]
+    monkeypatch.setattr(utils.ida_typeinf, "decorate_name", decorate)
+
+    query = "__report_gsfailure"
+    with pytest.raises(IDAError, match="Not found"):
+        parse_address(query)
+    assert parse_address(query, function_names=True) == 0x401000
+    fn.start_ea -= 4
+    with pytest.raises(IDAError, match="Not found"):
+        parse_address(query, function_names=True)
+    fn.start_ea += 4
+    monkeypatch.setattr(utils.ida_typeinf, "decorate_name", lambda n, enc, cc, t: "_" + n if enc else "other")
+    with pytest.raises(IDAError, match="Not found"):
+        parse_address(query, function_names=True)
+    names[query] = 0x402000
+    assert parse_address(query, function_names=True) == 0x402000
+
+
 class TestBssSafeReads:
     def test_read_bytes_bss_safe_zero_fills_unloaded(self):
         load_map = {0x1000: True, 0x1001: False, 0x1002: True, 0x1003: False}

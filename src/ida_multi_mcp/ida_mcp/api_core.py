@@ -160,6 +160,7 @@ from .utils import (
     ListQuery,
     get_image_size,
     parse_address,
+    resolve_function_name,
     normalize_list_input,
     normalize_dict_list,
     get_function,
@@ -202,8 +203,7 @@ def lookup_funcs(
 ) -> list[dict]:
     """Resolve functions by address or by name; the form is auto-detected.
 
-    Accepts 0x-prefixed addresses, sub_XXXX names, or real symbol names. Use
-    this to turn a name from decompiler output into an address to work with."""
+    Accepts 0x-prefixed addresses, sub_XXXX names, or exact IDB names. Also accepts the undecorated C name from pseudocode when IDA confirms the typed function's spelling."""
     queries = normalize_list_input(queries)
 
     # Treat empty/"*" as "all functions" - but add limit
@@ -223,7 +223,7 @@ def lookup_funcs(
 
             # Slow path: name lookup
             if ea == idaapi.BADADDR:
-                ea = idaapi.get_name_ea(idaapi.BADADDR, query)
+                ea = resolve_function_name(query.strip())
 
             if ea != idaapi.BADADDR:
                 func = get_function(ea, raise_error=False)

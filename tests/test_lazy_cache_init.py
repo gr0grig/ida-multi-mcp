@@ -99,6 +99,7 @@ def ida_mcp_modules(monkeypatch):
     utils.RenameBatch = dict
     utils.get_image_size = lambda *_args, **_kwargs: 0
     utils.parse_address = lambda value: int(value, 0) if isinstance(value, str) and value else value
+    utils.resolve_function_name = lambda name: -1
     utils.normalize_list_input = lambda value, max_items=500: value
     utils.normalize_dict_list = (
         lambda value, str_to_dict=None, max_items=500:

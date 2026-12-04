@@ -458,7 +458,31 @@ def get_image_size() -> int:
 _MAX_ADDRESS = 0xFFFFFFFFFFFFFFFF  # 64-bit max
 
 
-def parse_address(addr: str | int) -> int:
+def resolve_function_name(name: str) -> int:
+    """Resolve an exact IDB name or a typed C function's undecorated spelling."""
+    bad = idaapi.BADADDR
+    ea = idaapi.get_name_ea(bad, name)
+    if ea != bad or not name.isidentifier():
+        return ea
+    cc = ida_typeinf.CM_CC_CDECL
+    tif = ida_typeinf.tinfo_t()
+    decorated = ida_typeinf.decorate_name(name, True, cc, tif)
+    if not decorated or decorated == name:
+        return bad
+    ea = idaapi.get_name_ea(bad, decorated)
+    fn = ida_funcs.get_func(ea) if ea != bad else None
+    if fn is None or fn.start_ea != ea or not ida_nalt.get_tinfo(tif, ea):
+        return bad
+    details = ida_typeinf.func_type_data_t()
+    if not tif.get_func_details(details):
+        return bad
+    actual_cc = details.get_explicit_cc()
+    if ida_typeinf.decorate_name(decorated, False, actual_cc, tif) == name:
+        return ea
+    return bad
+
+
+def parse_address(addr: str | int, *, function_names: bool = False) -> int:
     if isinstance(addr, int):
         result = addr
     else:
@@ -466,7 +490,7 @@ def parse_address(addr: str | int) -> int:
         try:
             result = int(text, 0)
         except ValueError:
-            ea = idaapi.get_name_ea(idaapi.BADADDR, text)
+            ea = resolve_function_name(text) if function_names else idaapi.get_name_ea(idaapi.BADADDR, text)
             if ea != idaapi.BADADDR:
                 result = ea
             else:

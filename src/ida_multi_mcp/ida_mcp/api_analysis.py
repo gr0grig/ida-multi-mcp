@@ -176,7 +176,7 @@ def _resolve_immediate_insn_start(
 @idasync
 @tool_timeout(90.0)
 def decompile(
-    addr: Annotated[str, "Function address to decompile"],
+    addr: Annotated[str, "Function address, exact IDB name or undecorated C name from pseudocode"],
     match: Annotated[str, "Return a window around a literal substring in pseudocode"] = "",
     at_ea: Annotated[str, "Return a window around a ctree item at this exact instruction address"] = "",
     context_lines: Annotated[int, "Lines on either side of the selected line"] = 4,
@@ -188,7 +188,7 @@ def decompile(
     Hex-Rays decompiler. For many functions at once use decompile_to_file —
     decompiling in a loop blocks the instance for every other caller."""
     try:
-        start = parse_address(addr)
+        start = parse_address(addr, function_names=True)
         code = decompile_function_safe(start, fresh=True)
         if code is None:
             return {"addr": addr, "code": None, "error": "Decompilation failed"}
@@ -225,7 +225,7 @@ def decompile(
 @idasync
 @tool_timeout(90.0)
 def disasm(
-    addr: Annotated[str, "Function address to disassemble"],
+    addr: Annotated[str, "Function address, exact IDB name or undecorated C name from pseudocode"],
     max_instructions: Annotated[
         int, "Max instructions per function (default: 5000, max: 50000)"
     ] = 5000,
@@ -244,7 +244,7 @@ def disasm(
 
 
     try:
-        start = parse_address(addr)
+        start = parse_address(addr, function_names=True)
         func = idaapi.get_func(start)
 
         # Get segment info

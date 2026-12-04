@@ -1158,7 +1158,7 @@
       "properties": {
         "addr": {
           "type": "string",
-          "description": "Function address to decompile"
+          "description": "Function address, exact IDB name or undecorated C name from pseudocode"
         },
         "match": {
           "type": "string",
@@ -1511,7 +1511,7 @@
       "properties": {
         "addr": {
           "type": "string",
-          "description": "Function address to disassemble"
+          "description": "Function address, exact IDB name or undecorated C name from pseudocode"
         },
         "max_instructions": {
           "type": "integer",
@@ -2869,7 +2869,7 @@
   },
   {
     "name": "lookup_funcs",
-    "description": "Resolve functions by address or by name; the form is auto-detected.\n\n    Accepts 0x-prefixed addresses, sub_XXXX names, or real symbol names. Use\n    this to turn a name from decompiler output into an address to work with.",
+    "description": "Resolve functions by address or by name; the form is auto-detected.\n\n    Accepts 0x-prefixed addresses, sub_XXXX names, or exact IDB names. Also accepts the undecorated C name from pseudocode when IDA confirms the typed function's spelling.",
     "inputSchema": {
       "type": "object",
       "properties": {

@@ -23,6 +23,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 | `set_type` for indirect calls | Set a function pointer type at an indirect call or an indirect tail jump that Hex-Rays displays as a call. Inspect the callee and argument count in fresh pseudocode. Different calls through a shared pointer can use different prototypes. When such a call forwards a callback, `decomp_scan` checks its type against the parameter declared at that instruction. |
 | `union_selection` (new) | Inspect overlapping members in pseudocode, including global union stores whose address belongs to the enclosing assignment. Select a specific expression and verify the resulting line. |
 | `analyze_batch` | Request a warning-only summary with per-function failures. |
+| `lookup_funcs`, `decompile`, `disasm` | Accept undecorated C function names copied from pseudocode and give exact IDB names priority. |
 | `decompile` | Read fresh pseudocode after type edits and select a window around a literal match or mapped instruction address. |
 | `diff_before_after` | Request a unified diff with configurable context after applying a change. |
 | `find_bytes` | Handles IDA 9 search results, hex bytes, wildcards, quoted UTF-8 strings and `L"…"` UTF-16LE strings. Invalid patterns return an error without opening an IDA dialog. |
