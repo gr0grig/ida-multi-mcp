@@ -121,6 +121,8 @@ A `kind=global` type edit accepts the start of a data item or an undefined mappe
 
 `set_comments` writes the disassembly comment and attempts to mirror it in Hex-Rays. Check the per-item `disassembly` and `decompiler` flags for the result. Unrelated orphaned comments survive placement and clearing. `append_comments` with `scope="line"` appends to the disassembly comment only. Use `scope="func"` for a function comment. Repeating an existing single line is skipped by default.
 
+Use `infer_types` at a function entry or the start of a data item. The result preserves any stored declaration, including qualifiers, and reports `method: "existing"`. For an untyped item, `ida` and `hexrays` identify which API supplied the guess. A low-confidence `size_based` guess uses the extent of a defined data item. Unmapped addresses, points inside items, and untyped instructions within a function return a null type.
+
 When a shared pointer serves multiple callback prototypes, use `set_type` with `{"kind":"callsite","addr":"0x401020","ty":"Callback"}` in `edits`. Supply the address of the single-operand indirect call instruction. The tool verifies the callee type against the decompiled expression and returns the expression and actual argument count. If verification fails it restores the previous operand type. The [live tests](../tests/test_decomp_scan_gui.py) cover two calls through the same union on x86 and x64 and check the saved database after reopening it.
 
 ### Live recovery tests

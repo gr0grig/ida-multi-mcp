@@ -210,3 +210,21 @@ def test_types_resource_uses_compat_ordinal_limit(load):
     ns = {"compat": compat, "ida_typeinf": ti}
     exec(compile(ast.Module([node], []), str(source), "exec"), ns)
     assert [r["ordinal"] for r in ns["types_resource"]()] == [1, 3]
+
+@pytest.mark.parametrize(("rc", "confidence"), [(1, "low"), (2, "medium"), (True, "medium")])
+def test_type_guess_reports_native_source_and_quality(load, rc, confidence):
+    compat = load()
+    sdk = sys.modules["ida_typeinf"]
+    sdk.GUESS_FUNC_TRIVIAL = 1
+    sdk.guess_tinfo.return_value = rc
+    assert compat.guess_tinfo_source(object(), 0x1000) == ("ida", confidence)
+    sys.modules["ida_hexrays"].guess_tinfo.assert_not_called()
+
+
+def test_type_guess_reports_legacy_source_only_on_success(load):
+    compat = load(absent=("ida_typeinf.guess_tinfo",))
+    legacy = sys.modules["ida_hexrays"]
+    legacy.init_hexrays_plugin.return_value = True
+    legacy.guess_tinfo.side_effect = [True, False]
+    assert compat.guess_tinfo_source(object(), 0x1000) == ("hexrays", "medium")
+    assert compat.guess_tinfo(object(), 0x1000) is False

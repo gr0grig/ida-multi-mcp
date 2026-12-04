@@ -391,6 +391,27 @@ print(sorted(s.cmt for s in settings.lvvec if s.name == "case_distance"))
 
 
 @pytest.mark.parametrize("architecture", ["x86", "x64"])
+def test_infer_types_preserves_declarations_and_rejects_non_items(build, architecture):
+    with live_session(build("decomp_callsite", architecture)) as c:
+        data = c.exports["active_kernel"]
+        fn = c.exports["one_value"]
+        c.declare("typedef int (__fastcall *Unary)(int);", "union Kernels { Unary unary; };")
+        c.edit("set_type", edits={"kind": "global", "addr": data, "ty": "volatile Kernels"})
+        c.types(one_value="unsigned int __cdecl one_value(unsigned int value)")
+        insn = c.python(f"import idautils\nprint(hex(list(idautils.FuncItems({fn}))[1]))")
+        queries = [data, fn, "0x0", hex(int(data, 16) + 1), insn]
+        c.server._refresh_tools()
+        rows = c.call("infer_types", addrs=queries)["result"]
+        assert [row["addr"] for row in rows] == queries
+        stored = [c.python(f"import idc\nprint(idc.get_type({ea}))") for ea in (data, fn)]
+        assert "volatile" in stored[0] and "unsigned" in stored[1]
+        assert [row["inferred_type"] for row in rows[:2]] == stored
+        assert all(row["method"] == "existing" and row["confidence"] == "high" for row in rows[:2])
+        for row in rows[2:]:
+            assert row["inferred_type"] is None and row["method"] is None and row["confidence"] == "none"
+
+
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
 def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architecture):
     src = build("decomp_callsite", architecture)
     saved = tmp_path / "callsite.i64"

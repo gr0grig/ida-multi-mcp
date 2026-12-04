@@ -219,25 +219,28 @@ def tinfo_get_udm(
 # ---------------------------------------------------------------------------
 
 
-def guess_tinfo(tif: "ida_typeinf.tinfo_t", ea: int) -> bool:
+def guess_tinfo_source(tif: "ida_typeinf.tinfo_t", ea: int) -> tuple[str, str] | None:
     try:
         rc = ida_typeinf.guess_tinfo(tif, ea)
-        if isinstance(rc, bool):
-            if rc:
-                return True
-        elif int(rc) > 0:
-            return True
+        if isinstance(rc, bool) and rc:
+            return "ida", "medium"
+        if rc and int(rc) > 0:
+            trivial = rc == getattr(ida_typeinf, "GUESS_FUNC_TRIVIAL", 1)
+            return "ida", "low" if trivial else "medium"
     except Exception:
         pass
 
     if ida_hexrays is not None:
         try:
             if ida_hexrays.init_hexrays_plugin() and ida_hexrays.guess_tinfo(tif, ea):
-                return True
+                return "hexrays", "medium"
         except Exception:
             pass
+    return None
 
-    return False
+
+def guess_tinfo(tif: "ida_typeinf.tinfo_t", ea: int) -> bool:
+    return guess_tinfo_source(tif, ea) is not None
 
 
 # ---------------------------------------------------------------------------

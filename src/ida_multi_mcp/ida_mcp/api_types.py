@@ -791,88 +791,56 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
     return results
 
 
+def _infer_type_at(ea):
+    unknown = (None, None, "none")
+    if not idaapi.getseg(ea) or ida_bytes.get_item_head(ea) != ea:
+        return unknown
+
+    tif = ida_typeinf.tinfo_t()
+    if ida_nalt.get_tinfo(tif, ea):
+        confidence = "high" if ida_nalt.is_userti(ea) else "medium"
+        return str(tif), "existing", confidence
+
+    flags = ida_bytes.get_flags(ea)
+    data = ida_bytes.is_data(flags) and not ida_bytes.is_align(flags)
+    func = ida_funcs.get_func(ea)
+    if not data and not (func and func.start_ea == ea):
+        return unknown
+
+    evidence = compat.guess_tinfo_source(tif, ea)
+    if evidence:
+        method, confidence = evidence
+        return str(tif), method, confidence
+
+    if data:
+        size = ida_bytes.get_item_size(ea)
+        if size > 0:
+            widths = {1: "uint8_t", 2: "uint16_t", 4: "uint32_t", 8: "uint64_t"}
+            return widths.get(size, f"uint8_t[{size}]"), "size_based", "low"
+    return unknown
+
+
 @tool
 @idasync
 def infer_types(
     addrs: Annotated[list[str] | str, "Addresses to infer types for"],
 ) -> list[dict]:
-    """Infer the type of data or a function at an address.
+    """Read the stored type or infer one at an exact function or data start.
 
-    Asks Hex-Rays first and falls back to IDA's own guess. Returns the inferred
-    type plus a confidence label; a null type means neither could decide."""
-    addrs = normalize_list_input(addrs)
+    Reports the source as existing, ida, hexrays or size_based. Explicit IDB
+    declarations have high confidence. Only defined data items can use their
+    size as a fallback. Unmapped addresses, item interiors and untyped
+    instructions within a function return a null type with confidence none."""
     results = []
-
-    for addr in addrs:
+    for addr in normalize_list_input(addrs):
+        row = {"addr": addr}
         try:
-            ea = parse_address(addr)
-            tif = ida_typeinf.tinfo_t()
-
-            # Try type inference. guess_tinfo moved from ida_hexrays to
-            # ida_typeinf; compat prefers the modern location and falls back.
-            if compat.guess_tinfo(tif, ea):
-                results.append(
-                    {
-                        "addr": addr,
-                        "inferred_type": str(tif),
-                        "method": "hexrays",
-                        "confidence": "high",
-                    }
-                )
-                continue
-
-            # Try getting existing type info
-            if ida_nalt.get_tinfo(tif, ea):
-                results.append(
-                    {
-                        "addr": addr,
-                        "inferred_type": str(tif),
-                        "method": "existing",
-                        "confidence": "high",
-                    }
-                )
-                continue
-
-            # Try to guess from size
-            size = ida_bytes.get_item_size(ea)
-            if size > 0:
-                type_guess = {
-                    1: "uint8_t",
-                    2: "uint16_t",
-                    4: "uint32_t",
-                    8: "uint64_t",
-                }.get(size, f"uint8_t[{size}]")
-
-                results.append(
-                    {
-                        "addr": addr,
-                        "inferred_type": type_guess,
-                        "method": "size_based",
-                        "confidence": "low",
-                    }
-                )
-                continue
-
-            results.append(
-                {
-                    "addr": addr,
-                    "inferred_type": None,
-                    "method": None,
-                    "confidence": "none",
-                }
-            )
-
-        except Exception as e:
-            results.append(
-                {
-                    "addr": addr,
-                    "inferred_type": None,
-                    "method": None,
-                    "confidence": "none",
-                    "error": str(e),
-                }
-            )
-
+            inferred_type, method, confidence = _infer_type_at(parse_address(addr))
+        except Exception as exc:
+            inferred_type, method, confidence = None, None, "none"
+            row["error"] = str(exc)
+        row.update(inferred_type=inferred_type, method=method, confidence=confidence)
+        results.append(row)
     return results
 
 
