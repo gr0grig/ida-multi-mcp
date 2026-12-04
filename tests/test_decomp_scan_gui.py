@@ -52,6 +52,7 @@ RECOVERY_CASES = {
         "narrow_result": "return_width",
         "do_x87": "noreturn",
     },
+    "extra_registers": {"two_results": "additional_result"},
     "conflicting_types": {
         "forwarded": "type_conflict",
         "get_pair": "register_argument",

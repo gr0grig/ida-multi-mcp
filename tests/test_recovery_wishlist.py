@@ -70,3 +70,14 @@ def test_operand_member_path_signed_bias_and_reopen(build, tmp_path):
         assert applied["applied"] and c.call("idb_save", path=str(saved))["ok"]
     with live_session(saved) as c:
         assert c.call("operand_offset", addr=site, operand=1) == applied["after"]
+
+
+def test_extra_return_register_requires_callee_and_caller_evidence(build):
+    with live_session(build("decomp_return_results")) as c:
+        c.types(two_results="int __cdecl f(int value)", scratch_only="int __cdecl f(void)",
+                preserved_ebx="int __cdecl f(void)")
+        findings = c.scan(kinds="additional_result", addrs=[c.exports[n] for n in ("two_results", "scratch_only", "preserved_ebx")])["findings"]
+        assert [(r["function"], r["subject"]) for r in findings] == [(c.exports["two_results"], "ecx")]
+        assert "Direct call at" in findings[0]["evidence"]
+        c.types(two_results="unsigned __int64 __usercall f@<ecx:eax>(int value)")
+        assert not c.scan(kinds="additional_result", addrs=c.exports["two_results"])["findings"]
