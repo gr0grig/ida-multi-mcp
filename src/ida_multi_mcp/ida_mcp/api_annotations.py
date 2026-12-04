@@ -5,6 +5,7 @@ from typing import Annotated
 
 import ida_bytes
 import ida_funcs
+import ida_idaapi
 import ida_hexrays as hx
 import ida_typeinf
 import ida_lines
@@ -113,6 +114,7 @@ def set_instruction_intrinsic(
 
 def _literals(cf, ea, operand):
     result = []
+    items = []
     for item in cf.treeitems:
         if item.op != hx.cot_num or item.ea != ea:
             continue
@@ -120,8 +122,25 @@ def _literals(cf, ea, operand):
         number = expr.n
         op = ord(number.nf.opnum)
         if operand < 0 or operand == op:
+            items.append(item.index)
             result.append({"operand": op, "value": hex(expr.numval()),
                            "label": ida_lines.tag_remove(number._print(expr.type))})
+    values = {}
+    for row in result:
+        values.setdefault(row["operand"], set()).add(row["value"])
+    for row, index in zip(result, items):
+        if len(values[row["operand"]]) < 2:
+            continue
+        parent = cf.body.find_parent_of(cf.treeitems[index])
+        while parent is not None:
+            if parent.op >= hx.cit_empty:
+                if parent.ea != ida_idaapi.BADADDR:
+                    row["statement_addr"] = hex(parent.ea)
+                break
+            if hx.cot_eq <= parent.op <= hx.cot_ult and "comparison" not in row:
+                expr = cf.treeitems[parent.index].cexpr
+                row["comparison"] = ida_lines.tag_remove(expr.print1(cf))
+            parent = cf.body.find_parent_of(parent)
     return result
 
 
@@ -134,7 +153,7 @@ def set_pseudocode_constant(
     member: Annotated[str, "Exact enum member to display"] = "",
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
 ) -> dict:
-    """Name one pseudocode constant without changing its disassembly operand. Inspect returns values and labels at the instruction. Apply checks the enum value and the label in fresh pseudocode. Clear removes the saved pseudocode format. Preview shows the diff and restores the previous format."""
+    """Name one pseudocode constant without changing its disassembly operand. Inspect returns values and labels at the instruction. When different values share an operand, inspect also returns the enclosing comparison and statement_addr when available. Pass statement_addr to set_comments to annotate a comparison. Apply checks the enum value and the label in fresh pseudocode. Clear removes the saved pseudocode format. Preview shows the diff and restores the previous format."""
     ea, entry, _ = _instruction(addr)
     cf = _fresh(entry)
     before = _literals(cf, ea, operand)
@@ -159,7 +178,7 @@ def set_pseudocode_constant(
         if len(values) > 1:
             labels = ", ".join(hex(v) for v in sorted(values))
             raise IDAError(f"Hex-Rays shares operand {operand} at {ea:#x} across literals {labels}; "
-                           "a saved number format would affect all of them")
+                           "a saved number format would affect all of them. Inspect the enclosing statements for comment locations")
         if edm.value not in values:
             raise IDAError("The enum member value differs from the pseudocode literal")
         serial = next((i for i in range(256)
