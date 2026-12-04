@@ -2175,7 +2175,18 @@ def test_restore_callback_prototypes(build, tmp_path, architecture, optimization
         assert subjects(c, "wire_member") == {"field SourceHooks.run"}
         # Registration has two independent declarations, including on x64 where an indirect
         # call alone often leaves the argument and return widths ambiguous.
+        c.declare(f"typedef int ({cb_cc} *QualifiedCallback)(const Job *const job, volatile int value);")
+        c.types(wire_argument="void __cdecl f(Hooks *hooks, QualifiedCallback cb)")
+        assert not subjects(c, "wire_argument")
+        qualifier_decl = c.python("""
+import ida_typeinf as t
+v=t.tinfo_t(); assert v.get_named_type("QualifiedCallback")
+f=v.get_pointed_object()
+print((f.get_nth_arg(0).is_const(), f.get_nth_arg(0).get_pointed_object().is_const(), f.get_nth_arg(1).is_volatile()))
+""")
+        assert qualifier_decl == "(True, True, True)"
         invalid_signatures = [
+            f"int ({cb_cc} *BadPointee)(Job *, int)",
             f"int ({cb_cc} *BadArity)(const Job *)",
             f"__int64 ({cb_cc} *BadReturn)(const Job *, int)",
         ]

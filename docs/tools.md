@@ -48,6 +48,8 @@ A `type_conflict` cast review checks whether one record contains the other at of
 
 On 32-bit x86, the `noreturn` and `call_signature` checks inspect the predecessors of a return block. An isolated epilogue directly after a call to a known nonreturning function can remain in the IDB. A branch, independent code or data reference, user label or recorded exception range keeps the return eligible for review. Native Hex-Rays prototype warnings remain visible.
 
+Callback signature comparison ignores top-level `const` and `volatile` on by-value parameters. For example, `void *const p` and `void *p` accept the same argument. The qualifier in `const void *p` applies to the pointed-to object and remains significant.
+
 ## Call analysis
 
 `callgraph` traverses resolved calls breadth first, starting at the canonical entry of the supplied function. A depth of zero returns only that root. Recursive function calls produce self-edges. Internal jumps and calls to local labels do not imply recursion. Node and edge limits keep both endpoints in the returned graph. `per_func_capped` records whether a function had additional distinct targets beyond its per-function limit. Function summaries include each parent of a call instruction in a shared tail.
