@@ -1023,7 +1023,8 @@ def _function_evidence(ea, parser, offset, limit):
                 if base and not expr.x.type.is_union()
                 else None
             )
-        return _address(expr.x) if expr.op == hx.cot_ptr else _address(expr)
+        address = _address(expr.x if expr.op == hx.cot_ptr else expr)
+        return address[:2] if address else None
 
     def receiver(root):
         return locals_[root[1]].name if root[0] == "local" else hex(root[1])
@@ -1298,13 +1299,13 @@ def _function_evidence(ea, parser, offset, limit):
                 first = _bare(e.a[0])
                 arg = _address(first)
                 if arg:
-                    root, disp = arg
+                    root, disp, by_ref = arg
                     args = dict(argument_base=receiver(root), argument_offset=disp)
-                    if root[0] == "global" and first.op == hx.cot_ref:
+                    if root[0] == "global" and by_ref:
                         args["storage"] = "static"
                     elif root[0] == "local":
                         var = locals_[root[1]]
-                        if first.op == hx.cot_ref and var.is_stk_var():
+                        if by_ref and var.is_stk_var():
                             args["storage"] = "stack"
                         elif assigned.get(root[1]):
                             args["storage"] = "new_result"
