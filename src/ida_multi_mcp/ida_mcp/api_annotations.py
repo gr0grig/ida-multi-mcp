@@ -112,6 +112,75 @@ def set_instruction_intrinsic(
                     hx.mark_cfunc_dirty(entry)
 
 
+def _switch_at(cf, ea):
+    matches = [item.cinsn.cswitch for item in cf.treeitems
+               if item.op == hx.cit_switch and item.ea == ea]
+    if len(matches) != 1:
+        raise IDAError("Select the exact pseudocode address of one switch statement")
+    return matches[0]
+
+
+def _switch_cases(switch, enum_type=None):
+    rows = []
+    number = hx.cnumber_t()
+    number.nf = switch.mvnf.nf
+    for case in switch.cases:
+        target = hex(case.ea) if case.ea != ida_idaapi.BADADDR else None
+        if not len(case.values):
+            rows.append({"label": "default", "target": target})
+        for value in case.values:
+            number._value = value
+            label = ida_lines.tag_remove(number._print(switch.expr.type))
+            row = {"value": hex(value), "label": label, "target": target}
+            if enum_type is not None:
+                residual = value
+                for part in label.split("|"):
+                    name = part.strip().split("::")[-1]
+                    if name.isidentifier():
+                        idx, member = enum_type.get_edm(name)
+                        if idx >= 0:
+                            residual &= ~member.value
+                row["residual_bits"] = hex(residual)
+            rows.append(row)
+    return rows
+
+
+@tool
+@idasync
+def preview_switch_enum(
+    addr: Annotated[str, "Exact pseudocode address of the switch statement"],
+    enum_name: Annotated[str, "Name of the IDB enum to preview"],
+) -> dict:
+    """Preview an enum for every explicit switch case. Return original and proposed labels and branch targets, including explicit default branches. residual_bits are the value bits not accounted for by displayed enum members. Restore the original number format before returning."""
+    ea, entry, _ = _instruction(addr)
+    enum_type = ida_typeinf.tinfo_t()
+    if not enum_type.get_named_type(enum_name) or not enum_type.is_enum():
+        raise IDAError("Unknown enum")
+    cf = _fresh(entry)
+    switch = _switch_at(cf, ea)
+    before = _switch_cases(switch)
+    op = ord(switch.mvnf.nf.opnum)
+    key = hx.operand_locator_t(ea, op)
+    original = hx.restore_user_numforms(entry) or hx.user_numforms_t()
+    nf = hx.number_format_t(op)
+    nf.flags, nf.props = ida_bytes.enum_flag(), chr(hx.NF_FIXED | hx.NF_VALID)
+    nf.type_name = enum_name
+    if key in cf.numforms:
+        del cf.numforms[key]
+    cf.numforms[key] = nf
+    try:
+        cf.save_user_numforms()
+        after = _fresh(entry)
+        proposed = _switch_at(after, ea)
+        if proposed.mvnf.nf.type_name != enum_name:
+            raise IDAError("Hex-Rays did not display the requested switch enum")
+        cases = _switch_cases(proposed, enum_type)
+    finally:
+        hx.save_user_numforms(entry, original)
+        hx.mark_cfunc_dirty(entry)
+    return {"addr": hex(ea), "enum_name": enum_name, "before": before, "cases": cases}
+
+
 def _literals(cf, ea, operand):
     result = []
     items = []

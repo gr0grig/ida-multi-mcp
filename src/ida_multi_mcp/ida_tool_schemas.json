@@ -3146,6 +3146,30 @@
     }
   },
   {
+    "name": "preview_switch_enum",
+    "description": "Preview an enum for every explicit switch case. Return original and proposed labels and branch targets, including explicit default branches. residual_bits are the value bits not accounted for by displayed enum members. Restore the original number format before returning.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string",
+          "description": "Exact pseudocode address of the switch statement"
+        },
+        "enum_name": {
+          "type": "string",
+          "description": "Name of the IDB enum to preview"
+        }
+      },
+      "required": [
+        "addr",
+        "enum_name"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "put_int",
     "description": "Write integer values to memory addresses",
     "inputSchema": {

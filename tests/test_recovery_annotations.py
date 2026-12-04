@@ -60,6 +60,32 @@ print(hex(x.ea),ord(x.n.nf.opnum))
         assert c.call("set_pseudocode_constant", addr=site, operand=int(op), action="clear")["literals"] == before
 
 
+def test_switch_enum_preview_restores_previous_labels(build):
+    with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
+        addr = c.exports["integer_codes"]
+        c.declare("enum OriginalCases { Original65=65, Original66=66 };",
+                  "enum PreviewCases { Preview65=65, Preview67=67 };")
+        site = c.python(f"""
+import ida_bytes as b, ida_hexrays as h
+cf=h.decompile({addr}); cf.get_pseudocode()
+sw=next(i for i in cf.treeitems if i.op==h.cit_switch)
+op=ord(sw.cinsn.cswitch.mvnf.nf.opnum)
+nf=h.number_format_t(op); nf.flags=b.enum_flag(); nf.props=chr(h.NF_FIXED|h.NF_VALID)
+nf.type_name='OriginalCases'; cf.numforms[h.operand_locator_t(sw.ea,op)]=nf
+cf.save_user_numforms(); h.mark_cfunc_dirty({addr}); print(hex(sw.ea))
+""")
+        before = c.code("integer_codes")
+        assert "Original65" in before
+        preview = c.call("preview_switch_enum", addr=site, enum_name="PreviewCases")
+        cases = {int(r["value"], 16): r for r in preview["cases"] if "value" in r}
+        assert set(cases) == set(range(65, 70))
+        assert cases[65]["label"] == "Preview65" and cases[65]["residual_bits"] == "0x0"
+        assert int(cases[66]["residual_bits"], 16) != 0
+        assert [(r.get("value"), r["target"]) for r in preview["before"]] == [
+            (r.get("value"), r["target"]) for r in preview["cases"]]
+        assert c.code("integer_codes") == before
+
+
 def test_abi_export_names_scattered_fields_and_stack_arguments(build):
     with live_session(build("decomp_evidence")) as c:
         c.declare("struct DivParts { unsigned __int64 quotient, remainder; };")

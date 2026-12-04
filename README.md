@@ -10,6 +10,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 | `set_instruction_intrinsic` (new) | Preview, apply, inspect and clear a register-aware instruction model in Hex-Rays, including multi-register CPUID and XGETBV results. |
 | `operand_offset` (new) | Verify a signed operand reference or nested structure member path and preview the rendered instruction. |
 | `set_type` | Preview the physical extent, names, comments and references of a proposed global resize. Apply groups of direct or indirect call-site prototypes with joint verification and rollback. |
+| `preview_switch_enum` (new) | Preview case labels, branch targets and residual numeric bits for a proposed enum while preserving the original switch format. |
 | `set_pseudocode_constant` (new) | Apply a named enum member at a specific pseudocode operand and verify the resulting label. |
 | `export_funcs` | Export a compact physical ABI with argument registers, stack offsets and scattered return fields. |
 | `decomp_scan`, `review_finding` (new) | Record conclusions and their evidence in the IDB. Changed code, types or incoming references can reopen a finding. Mixed comparison chains report their remaining unnamed discriminants. On x86-32, caller reads and callee writes can identify missing result registers. |
