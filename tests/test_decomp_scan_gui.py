@@ -374,6 +374,46 @@ assert b.create_byte({owner}, 5)
         assert not query(start=owner, end=owner + 5)["matches"]
 
 
+def test_noreturn_epilogue_after_terminal_call(build):
+    with live_session(build("decomp_noreturn_epilogue")) as c:
+        terminal = int(c.exports["terminal_call"], 16)
+        # Keep the compiler epilogue inside the function even if IDA's initial
+        # analysis ended the function immediately after the nonreturning call.
+        c.types(terminal_loop="void __cdecl __noreturn f(void)",
+                terminal_call="void __cdecl __noreturn f(void)",
+                conditional_terminal="void __cdecl __noreturn f(void)")
+        c.python(f"""
+import idc, ida_bytes as b, ida_funcs as f, ida_ua, ida_auto
+ea = {terminal}
+for addr in (ea + 5, ea + 6):
+ if not b.is_code(b.get_flags(addr)):
+  assert ida_ua.create_insn(addr)
+if f.get_func(ea).end_ea != ea + 7:
+ assert f.set_func_end(ea, ea + 7)
+ida_auto.auto_wait()
+assert idc.print_insn_mnem(ea + 6) == 'retn' and f.get_func(ea + 6).start_ea == ea
+""")
+        def returns(name):
+            return c.scan(addrs=c.exports[name], kinds="noreturn")["findings"]
+        assert not returns("terminal_call")
+        assert len(returns("conditional_terminal")) == 1
+        # A recorded pointer into the epilogue supplies another possible entry.
+        c.python(f"""
+import ida_xref as x, ida_bytes as b, idc
+slot={int(c.exports["storage"], 16)}
+if not b.is_head(b.get_flags(slot)):
+ assert b.create_dword(slot, 4), (hex(slot), hex(b.get_flags(slot)))
+assert x.add_dref(slot, {terminal + 6}, x.dr_O | x.XREF_USER), (hex(slot), idc.get_item_head(slot), idc.get_item_size(slot))
+""")
+        assert len(returns("terminal_call")) == 1
+        c.types(terminal_call="void __stdcall __noreturn f(int argument)")
+        def mismatches():
+            return c.scan(addrs=c.exports["terminal_call"], kinds="call_signature")["findings"]
+        assert any("RET pops" in f["evidence"] for f in mismatches())
+        c.python(f"import ida_xref as x; x.del_dref({int(c.exports['storage'], 16)}, {terminal + 6})")
+        assert not any("RET pops" in f["evidence"] for f in mismatches())
+
+
 def test_type_conflict_checks_every_zero_offset_union_arm(build):
     with live_session(build("decomp_evidence")) as c:
         c.declare(

@@ -46,6 +46,8 @@ Local, cross-instance binary code similarity — no cloud, no external service. 
 
 A `type_conflict` cast review checks whether one record contains the other at offset zero. Members of anonymous or named unions and the first element of an embedded array participate. A pointer field or a member starting at a nonzero offset does not establish that relationship.
 
+On 32-bit x86, the `noreturn` and `call_signature` checks inspect the predecessors of a return block. An isolated epilogue directly after a call to a known nonreturning function can remain in the IDB. A branch, independent code or data reference, user label or recorded exception range keeps the return eligible for review. Native Hex-Rays prototype warnings remain visible.
+
 ## Call analysis
 
 `callgraph` traverses resolved calls breadth first, starting at the canonical entry of the supplied function. A depth of zero returns only that root. Recursive function calls produce self-edges. Internal jumps and calls to local labels do not imply recursion. Node and edge limits keep both endpoints in the returned graph. `per_func_capped` records whether a function had additional distinct targets beyond its per-function limit. Function summaries include each parent of a call instruction in a shared tail.

@@ -324,6 +324,28 @@ def _local_call_returns(ret_ea):
     return edges
 
 
+def _isolated_epilogue_after_noreturn(block, func):
+    """Recognize retained bytes immediately after an IDA-confirmed terminal call."""
+    start = block.start_ea
+    if start == func.start_ea or any(block.preds()):
+        return False
+    call_ea = ida_bytes.prev_head(start, 0)
+    insn = ida_ua.insn_t()
+    if (call_ea == BAD or not ida_funcs.func_contains(func, call_ea)
+            or not ida_ua.decode_insn(insn, call_ea) or call_ea + insn.size != start
+            or not ida_idp.is_call_insn(insn) or insn.ops[0].type != ida_ua.o_near):
+        return False
+    target = ida_funcs.get_func(insn.ops[0].addr)
+    if target is None or target.start_ea != insn.ops[0].addr or ida_funcs.func_does_return(target.start_ea):
+        return False
+    for ea in idautils.Heads(start, block.end_ea):
+        if (ida_tryblks.is_ea_tryblks(ea, ida_tryblks.TBEA_ANY)
+                or ida_bytes.has_user_name(ida_bytes.get_flags(ea))
+                or any(not start <= ref.frm < block.end_ea for ref in idautils.XrefsTo(ea, 0))):
+            return False
+    return True
+
+
 def _seh_filter_exit(block, entry, local_calls):
     """Only exempt exits whose incoming paths originate in recorded SEH filters."""
     pending = [block]
@@ -815,6 +837,8 @@ class Inspection:
                 continue
             pop = insn.ops[0].value if insn.ops[0].type == ida_ua.o_imm else 0
             if (noret or pop != size) and _seh_filter_exit(block, self.func.start_ea, _local_call_returns(ea)):
+                continue
+            if (noret or pop != size) and _isolated_epilogue_after_noreturn(block, self.func):
                 continue
             if noret:
                 self.add(
@@ -1494,7 +1518,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0
