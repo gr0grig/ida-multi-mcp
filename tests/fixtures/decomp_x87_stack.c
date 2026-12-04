@@ -1,0 +1,35 @@
+#define API __declspec(noinline) __declspec(dllexport)
+
+API __declspec(naked) void x87_scale_input(void) {
+    __asm { fldl2e }
+    __asm { xor edx, edx }
+    __asm { fmulp st(1), st(0) }
+    __asm { ret }
+}
+API __declspec(naked) void x87_replace_input(void) {
+    __asm { fld1 }
+    __asm { fst st(1) }
+    __asm { fstp st(0) }
+    __asm { ret }
+}
+API __declspec(naked) void x87_replace_after_pop(void) {
+    __asm { fstp st(0) }
+    __asm { fst st(1) }
+    __asm { ret }
+}
+API __declspec(naked) void x87_copy_input(void) {
+    __asm { fld st(1) }
+    __asm { fst st(2) }
+    __asm { ret }
+}
+API __declspec(naked) void x87_replace_after_compare(void) {
+    __asm { fcompp }
+    __asm { fst st(1) }
+    __asm { ret }
+}
+API __declspec(naked) void x87_rotate_stack(void) {
+    __asm { fincstp }
+    __asm { fst st(1) }
+    __asm { xor edx, edx }
+    __asm { ret }
+}

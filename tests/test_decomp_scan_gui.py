@@ -1489,6 +1489,29 @@ ida_nalt.set_userti({base})
         assert hex(base + 16) in found(base + 16)
 
 
+def test_x87_register_argument_tracks_stack_slots(build):
+    with live_session(build("decomp_x87_stack")) as c:
+        c.types(
+            x87_scale_input="double __usercall f@<st0>(double value@<st0>, int unused@<edx>)",
+            x87_replace_input="double __usercall f@<st0>(double value@<st0>)",
+            x87_replace_after_pop="double __usercall f@<st0>(double value@<st2>)",
+            x87_copy_input="double __usercall f@<st0>(double value@<st1>)",
+            x87_replace_after_compare="double __usercall f@<st0>(double value@<st3>)",
+            x87_rotate_stack="double __usercall f@<st0>(double value@<st1>, int unused@<edx>)",
+        )
+        assert not c.scan(kinds="register_argument", addrs=c.exports["x87_copy_input"])["findings"]
+        for name, argument, register, instruction in (
+            ("x87_scale_input", "unused", "edx", "xor"),
+            ("x87_replace_input", "value", "st0", "fst"),
+            ("x87_replace_after_pop", "value", "st2", "fst"),
+            ("x87_replace_after_compare", "value", "st3", "fst"),
+            ("x87_rotate_stack", "unused", "edx", "xor"),
+        ):
+            (row,) = c.scan(kinds="register_argument", addrs=c.exports[name])["findings"]
+            assert f"Incoming {argument} in {register}" in row["evidence"]
+            assert f"overwritten by {instruction} before any read" in row["evidence"]
+
+
 def test_restore_abi_data_and_bounds(build, tmp_path):
     src = build("decomp_evidence")
     saved = tmp_path / "restored.i64"

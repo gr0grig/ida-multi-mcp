@@ -70,6 +70,17 @@ AUTO_FN = re.compile(
 PLACEHOLDER = re.compile(r"(?:field|gap|pad|unk)_[0-9a-fA-F]+")
 STUB = re.compile(r"(?:_+purecall|nullsub_\d+|ret[01]_?\w*)")
 NUMBERED_ROLE = re.compile(r"(?:handler|callback|hook|group|func)_?(\d+)", re.I)
+X87_PUSH = {"fld", "fild", "fbld", "fld1", "fldz", "fldpi", "fldl2e", "fldl2t", "fldlg2", "fldln2"}
+X87_POP = {
+    "fstp", "fstp1", "fstp8", "fstp9", "fistp", "fisttp", "fbstp", "faddp", "fmulp",
+    "fsubp", "fsubrp", "fdivp", "fdivrp", "fcomp", "fcomp3", "fcomp5", "ficomp",
+    "fucomp", "fcomip", "fucomip", "fpatan", "fyl2x", "fyl2xp1",
+}
+# The instruction may rotate, reset or restore the stack, or push conditionally.
+X87_UNTRACKED = {
+    "fincstp", "fdecstp", "ffree", "ffreep", "fsincos", "fptan", "fxtract", "frstor",
+    "fldenv", "finit", "fninit", "fsave", "fnsave", "emms", "femms",
+}
 RULES = {rule for rules in GROUPS.values() for rule in rules}
 KIND_HELP = "Select all, a group, or individual rules. " + ". ".join(
     f"{group}: {', '.join(rules)}" for group, rules in GROUPS.items()
@@ -147,6 +158,16 @@ def _bare(e):
     while e.op == hx.cot_cast:
         e = e.x
     return e
+
+
+def _shift_x87_arguments(pending, st0, delta):
+    """Move the surviving incoming values to their new TOP-relative register numbers."""
+    floating = [(reg, arg) for reg, arg in pending.items() if st0 <= reg < st0 + 8]
+    for reg, _ in floating:
+        del pending[reg]
+    for reg, arg in floating:
+        if st0 <= reg + delta < st0 + 8:
+            pending[reg + delta] = arg
 
 
 def _data_segment(seg):
@@ -791,6 +812,8 @@ class Inspection:
         if not block or block.start_ea != self.ea:
             return
         pending = {arg.argloc.reg1(): arg for arg in args if arg.argloc.is_reg1()}
+        st0 = ida_idp.str2reg("st0")
+        tracks_x87 = any(st0 <= reg < st0 + 8 for reg in pending)
         eax = ida_idp.str2reg("eax")
         # A custom return location need not be EAX. Only apply the standard return check
         # to a return value which Hex-Rays explicitly locates there.
@@ -808,7 +831,8 @@ class Inspection:
             insn = ida_ua.insn_t()
             if not ida_ua.decode_insn(insn, ea) or ida_idp.is_call_insn(insn):
                 return
-            if insn.get_canon_mnem() in ("ret", "retn"):
+            mnemonic = insn.get_canon_mnem()
+            if mnemonic in ("ret", "retn"):
                 if check_width and 0 < written < 0xFFFFFFFF:
                     self.add(
                         "return_width",
@@ -820,7 +844,7 @@ class Inspection:
             if ida_idp.ph_get_reg_accesses(accesses, insn, 0) <= 0:
                 return
             zeroing = (
-                insn.get_canon_mnem() in ("xor", "sub")
+                mnemonic in ("xor", "sub")
                 and insn.ops[0].type == ida_ua.o_reg
                 and insn.ops[1].type == ida_ua.o_reg
                 and insn.ops[0].reg == insn.ops[1].reg
@@ -833,6 +857,13 @@ class Inspection:
                     pending.pop(access.regnum, None)
                     if access.regnum == eax and written == 0:
                         check_width = False
+            if tracks_x87:
+                if mnemonic in X87_PUSH:
+                    # The source of FLD ST(i) is read before the new ST(0) is written.
+                    _shift_x87_arguments(pending, st0, 1)
+                elif mnemonic in X87_UNTRACKED or mnemonic.startswith(("fxrstor", "xrstor", "fcmov")):
+                    pending = {reg: arg for reg, arg in pending.items() if not st0 <= reg < st0 + 8}
+                    tracks_x87 = False
             for access in accesses:
                 if not access.access_type & ida_idp.WRITE_ACCESS:
                     continue
@@ -841,13 +872,18 @@ class Inspection:
                     written |= ((1 << bits) - 1) << start
                 arg = pending.get(access.regnum)
                 if arg and start == 0 and bits >= 8 * arg.type.get_size():
-                    reg = ida_idp.get_reg_name(access.regnum, arg.type.get_size())
+                    reg = ida_idp.get_reg_name(arg.argloc.reg1(), arg.type.get_size())
                     self.add(
                         "register_argument",
                         ea,
-                        f"Incoming {arg.name or 'argument'} in {reg} overwritten by {insn.get_canon_mnem()} before any read",
+                        f"Incoming {arg.name or 'argument'} in {reg} overwritten by {mnemonic} before any read",
                     )
                     del pending[access.regnum]
+            if tracks_x87:
+                if mnemonic in X87_POP:
+                    _shift_x87_arguments(pending, st0, -1)
+                elif mnemonic in ("fcompp", "fucompp"):
+                    _shift_x87_arguments(pending, st0, -2)
             if not pending and (not check_width or written == 0xFFFFFFFF):
                 return
 
@@ -1419,7 +1455,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0
