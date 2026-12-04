@@ -155,7 +155,12 @@ def set_pseudocode_constant(
         idx, edm = tif.get_edm(member)
         if idx < 0 or not edm:
             raise IDAError("Unknown enum member")
-        if any(int(row["value"], 16) != edm.value for row in before):
+        values = {int(row["value"], 16) for row in before}
+        if len(values) > 1:
+            labels = ", ".join(hex(v) for v in sorted(values))
+            raise IDAError(f"Hex-Rays shares operand {operand} at {ea:#x} across literals {labels}; "
+                           "a saved number format would affect all of them")
+        if edm.value not in values:
             raise IDAError("The enum member value differs from the pseudocode literal")
         serial = next((i for i in range(256)
                        if tif.get_edm_by_value(edm.value, ida_typeinf.DEFMASK64, i)[0] == idx), None)
