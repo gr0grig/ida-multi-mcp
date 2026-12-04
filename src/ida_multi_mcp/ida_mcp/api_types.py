@@ -597,6 +597,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
 
     Global edits return the resolved address and current name. If addr and name
     resolve to different objects, the edit fails before applying the type.
+    A function signature can also annotate a named, unbacked address in a code
+    or external segment when the implementation lives in a different module.
     For kind=callsite, pass the exact indirect call address and a function pointer
     type in ty. The result includes the verified expression and argument count."""
 
@@ -641,14 +643,28 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
             elif kind == "callsite":
                 results.append(_set_callsite_type(edit))
             elif kind == "function":
-                func = idaapi.get_func(parse_address(edit["addr"]))
-                if not func:
-                    results.append({"edit": edit, "error": "Function not found"})
-                    continue
-
+                ea = parse_address(edit["addr"])
+                func = idaapi.get_func(ea)
                 tif = ida_typeinf.tinfo_t(edit["signature"], None, ida_typeinf.PT_SIL)
                 if not tif.is_func():
                     results.append({"edit": edit, "error": "Not a function type"})
+                    continue
+
+                if not func:
+                    seg = idaapi.getseg(ea)
+                    existing = ida_typeinf.tinfo_t()
+                    if not (seg and seg.type in (idaapi.SEG_CODE, idaapi.SEG_XTRN)
+                            and idc.get_name(ea) and not ida_bytes.is_loaded(ea)
+                            and ida_bytes.is_unknown(ida_bytes.get_flags(ea))
+                            and not (ida_nalt.get_tinfo(existing, ea) and not existing.is_func())):
+                        results.append({"edit": edit, "error": "Function not found"})
+                        continue
+                    # apply_tinfo also tries to create an instruction at this address.
+                    # Store the external declaration without creating bytes or a function.
+                    if not ida_nalt.set_tinfo(ea, tif):
+                        raise ValueError("IDA rejected the external function signature")
+                    ida_nalt.set_userti(ea)
+                    results.append({"edit": edit, "addr": hex(ea), "external": True, "ok": True})
                     continue
 
                 previous = ida_typeinf.tinfo_t()

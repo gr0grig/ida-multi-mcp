@@ -3321,7 +3321,7 @@
   },
   {
     "name": "set_comments",
-    "description": "Set comments at addresses (both disassembly and decompiler views)",
+    "description": "Set disassembly comments and mirror them at representable Hex-Rays locations. Each result reports disassembly and decompiler writes separately. An empty string clears the annotation. Unrelated orphaned Hex-Rays comments are preserved.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3390,7 +3390,7 @@
   },
   {
     "name": "set_type",
-    "description": "Apply function, global, local, stack or named field types. Field edits require expected_type.\n\n    Global edits return the resolved address and current name. If addr and name\n    resolve to different objects, the edit fails before applying the type.\n    For kind=callsite, pass the exact indirect call address and a function pointer\n    type in ty. The result includes the verified expression and argument count.",
+    "description": "Apply function, global, local, stack or named field types. Field edits require expected_type.\n\n    Global edits return the resolved address and current name. If addr and name\n    resolve to different objects, the edit fails before applying the type.\n    A function signature can also annotate a named, unbacked address in a code\n    or external segment when the implementation lives in a different module.\n    For kind=callsite, pass the exact indirect call address and a function pointer\n    type in ty. The result includes the verified expression and argument count.",
     "inputSchema": {
       "type": "object",
       "properties": {

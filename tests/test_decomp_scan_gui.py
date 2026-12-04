@@ -428,6 +428,78 @@ def save_and_verify(c, path):
     assert result["ok"] and path.is_file(), result
 
 
+def test_comments_preserve_orphans_and_unicode(build, tmp_path):
+    src = build("decomp_callsite", "x86")
+    saved = tmp_path / "comments.i64"
+    text = "Счётчик — 測試 ✓"
+    note = "Дополнение — ё"
+    with live_session(src) as c:
+        entry = c.exports["raw_value"]
+        addr = c.python(f"""import idautils, idc, ida_hexrays as h
+cf = h.decompile({entry})
+tl = h.treeloc_t()
+tl.ea = {entry} - 1
+tl.itp = h.ITP_SEMI
+cf.set_user_cmt(tl, 'keep orphan')
+cf.save_user_cmts()
+print(hex(next(e for e in idautils.FuncItems({entry}) if idc.print_insn_mnem(e) == 'call')))
+""")
+        (row,) = c.call("set_comments", items={"addr": addr, "comment": text})
+        assert row["ok"] and row["disassembly"] and row["decompiler"]
+        for ea, scope in ((entry, "func"), (addr, "line")):
+            edit = {"addr": ea, "scope": scope, "comment": note}
+            assert c.call("append_comments", items=edit)[0]["appended"]
+            assert c.call("append_comments", items=edit)[0]["skipped"]
+        save_and_verify(c, saved)
+    with live_session(saved) as c:
+        c.python(f"""import idc, ida_hexrays as h, ida_lines
+cf = h.decompile({entry})
+lines = [ida_lines.tag_remove(l.line) for l in cf.get_pseudocode()]
+assert idc.get_cmt({addr}, 0) == {text!r} + '\\n' + {note!r}
+assert idc.get_func_cmt({entry}, 0) == {note!r}
+assert any({text!r} in line for line in lines)
+assert any(k.ea == {entry}-1 and v.c_str() == 'keep orphan' for k,v in cf.user_cmts.items())
+""")
+        assert c.call("set_comments", items={"addr": addr, "comment": ""})[0]["decompiler"]
+        c.python(f"""import idc, ida_hexrays as h
+cf = h.decompile({entry}, None, h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+assert not idc.get_cmt({addr}, 0)
+assert [(k.ea, v.c_str()) for k,v in cf.user_cmts.items()] == [({entry}-1, 'keep orphan')]
+""")
+
+
+def test_external_function_signature_survives_reopen(build, tmp_path):
+    src = build("decomp_callsite", "x86")
+    saved = tmp_path / "external.i64"
+    with live_session(src) as c:
+        c.python("""import ida_segment, ida_name, ida_bytes, ida_nalt, ida_typeinf
+assert ida_segment.add_segm(0, 0x30000000, 0x30001000, "host_image", "CODE")
+assert ida_name.set_name(0x30000010, "host_log")
+assert ida_name.set_name(0x30000020, "host_data")
+assert ida_bytes.create_dword(0x30000020, 4)
+assert ida_name.set_name(0x30000040, "host_pointer")
+assert ida_nalt.set_tinfo(0x30000040, ida_typeinf.tinfo_t("void *"))
+""")
+        signature = "int __cdecl f(const char *format, ...)"
+        rows = c.call("set_type", edits=[{"kind": "function", "addr": hex(ea), "signature": signature}
+                                         for ea in (0x30000010, 0x30000020, 0x30000030, 0x30000040)])
+        assert rows[0]["external"] and rows[0]["ok"]
+        assert all(r.get("error") for r in rows[1:])
+        c.edit("set_type", edits={"kind": "function", "addr": "0x30000010", "signature": signature})
+        save_and_verify(c, saved)
+    with live_session(saved) as c:
+        c.python("""import ida_nalt, ida_funcs, ida_typeinf, ida_bytes
+ea = 0x30000010
+t = ida_typeinf.tinfo_t()
+assert ida_nalt.get_tinfo(t, ea) and ida_nalt.is_userti(ea)
+assert t.is_func() and t.is_vararg_cc()
+assert not ida_bytes.is_loaded(ea) and not ida_funcs.get_func(ea)
+assert not ida_nalt.is_userti(0x30000020) and not ida_nalt.is_userti(0x30000030)
+assert ida_nalt.get_tinfo(t, 0x30000040) and t.is_ptr()
+""")
+
+
 @pytest.mark.parametrize("architecture", ["x86", "x64"])
 @pytest.mark.parametrize("optimization", ["/O1", "/O2"])
 def test_restore_inheritance_and_nested_arrays(

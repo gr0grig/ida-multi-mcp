@@ -59,10 +59,41 @@ class DefineResult(TypedDict, total=False):
 _MAX_BATCH_SIZE = 500
 
 
+def _set_tree_comment(cfunc, ea, comment):
+    tl = ida_hexrays.treeloc_t()
+    tl.ea = ea
+    cfunc.get_pseudocode()
+    existing = {key.itp: (value.c_str(), value.used)
+                for key, value in cfunc.user_cmts.items() if key.ea == ea} if cfunc.user_cmts else {}
+    for itp in range(idaapi.ITP_SEMI, idaapi.ITP_COLON):
+        tl.itp = itp
+        previous, used = existing.get(itp, ("", False))
+        if previous and not used:
+            continue
+        if not comment and not previous:
+            continue
+        saved = False
+        try:
+            cfunc.set_user_cmt(tl, comment)
+            cfunc.refresh_func_ctext()
+            cfunc.get_pseudocode()
+            if not comment or cfunc.user_cmts.at(tl).used:
+                cfunc.save_user_cmts()
+                saved = True
+                return True
+        finally:
+            # Only discard a failed placement. Other user comments can already
+            # be orphaned, including after a change to the function's types.
+            if not saved:
+                cfunc.set_user_cmt(tl, previous)
+                cfunc.refresh_func_ctext()
+    return not comment
+
+
 @tool
 @idasync
 def set_comments(items: list[CommentOp] | CommentOp) -> list[dict]:
-    """Set comments at addresses (both disassembly and decompiler views)"""
+    """Set disassembly comments and mirror them at representable Hex-Rays locations. Each result reports disassembly and decompiler writes separately. An empty string clears the annotation. Unrelated orphaned Hex-Rays comments are preserved."""
     if isinstance(items, dict):
         items = [items]
 
@@ -78,7 +109,7 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[dict]:
         try:
             ea = parse_address(addr_str)
 
-            if not idaapi.set_cmt(ea, comment, False):
+            if not ida_bytes.is_mapped(ea) or not idaapi.set_cmt(ea, comment, False):
                 results.append(
                     {
                         "addr": addr_str,
@@ -88,19 +119,19 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[dict]:
                 continue
 
             if not ida_hexrays.init_hexrays_plugin():
-                results.append({"addr": addr_str, "ok": True})
+                results.append({"addr": addr_str, "ok": True, "disassembly": True, "decompiler": False})
                 continue
 
             try:
                 cfunc = decompile_checked(ea)
             except IDAError:
-                results.append({"addr": addr_str, "ok": True})
+                results.append({"addr": addr_str, "ok": True, "disassembly": True, "decompiler": False})
                 continue
 
             if ea == cfunc.entry_ea:
-                idc.set_func_cmt(ea, comment, True)
+                applied = bool(idc.set_func_cmt(ea, comment, True))
                 cfunc.refresh_func_ctext()
-                results.append({"addr": addr_str, "ok": True})
+                results.append({"addr": addr_str, "ok": applied, "disassembly": True, "decompiler": applied})
                 continue
 
             eamap = cfunc.get_eamap()
@@ -108,34 +139,20 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[dict]:
                 results.append(
                     {
                         "addr": addr_str,
-                        "ok": True,
+                        "ok": False, "disassembly": True, "decompiler": False,
                         "error": f"Failed to set decompiler comment at {hex(ea)}",
                     }
                 )
                 continue
             nearest_ea = eamap[ea][0].ea
 
-            if cfunc.has_orphan_cmts():
-                cfunc.del_orphan_cmts()
-                cfunc.save_user_cmts()
-
-            tl = idaapi.treeloc_t()
-            tl.ea = nearest_ea
-            for itp in range(idaapi.ITP_SEMI, idaapi.ITP_COLON):
-                tl.itp = itp
-                cfunc.set_user_cmt(tl, comment)
-                cfunc.save_user_cmts()
-                cfunc.refresh_func_ctext()
-                if not cfunc.has_orphan_cmts():
-                    results.append({"addr": addr_str, "ok": True})
-                    break
-                cfunc.del_orphan_cmts()
-                cfunc.save_user_cmts()
+            if _set_tree_comment(cfunc, nearest_ea, comment):
+                results.append({"addr": addr_str, "ok": True, "disassembly": True, "decompiler": True})
             else:
                 results.append(
                     {
                         "addr": addr_str,
-                        "ok": True,
+                        "ok": False, "disassembly": True, "decompiler": False,
                         "error": f"Failed to set decompiler comment at {hex(ea)}",
                     }
                 )
@@ -501,6 +518,9 @@ def append_comments(
             ea = parse_address(addr_str)
             if scope not in {"auto", "func", "line"}:
                 results.append({"addr": addr_str, "error": f"Unsupported scope: {scope}"})
+                continue
+            if not ida_bytes.is_mapped(ea):
+                results.append({"addr": addr_str, "error": f"Unmapped address {ea:#x}"})
                 continue
 
             fn = idaapi.get_func(ea)
