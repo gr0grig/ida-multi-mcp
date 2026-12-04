@@ -897,6 +897,14 @@ def _symbol_detail(ea, parser, ident, offset, limit):
     return info
 
 
+def _libcpp_runtime(ea):
+    if cpp_coroutine.supported():
+        from .cpp_libcpp_eh import throw
+        from .cpp_libcpp_guard import guard
+
+        return guard(ea) or throw(ea)
+
+
 def _function_evidence(ea, parser, offset, limit):
     if ida_ida.inf_get_procname().lower() == "hppa":
         from .cpp_hppa import function_evidence
@@ -1181,6 +1189,7 @@ def _function_evidence(ea, parser, offset, limit):
                 return disp
         return None
 
+    static_runtime = {}
     matched = {}
     assigned = {}
     local_uses = None
@@ -1262,6 +1271,19 @@ def _function_evidence(ea, parser, offset, limit):
                         role = "receiver_call"
                     if not role and args.get("storage") == "new_result":
                         role = "call_on_new_result"
+            if role is None:
+                if dest not in static_runtime:
+                    static_runtime[dest] = _libcpp_runtime(dest)
+                info = static_runtime[dest]
+                if info:
+                    role = info["kind"]
+                    args.update({k: v for k, v in info.items() if k != "kind"})
+                    if (
+                        role.startswith("guard_")
+                        and len(e.a) == 1
+                        and (g := fixed_argument(e.a[0]))
+                    ):
+                        args["guard_address"] = hex(g)
             if role:
                 if role in (
                     "atexit_registration",
@@ -1270,7 +1292,7 @@ def _function_evidence(ea, parser, offset, limit):
                     "dynamic_cast",
                     "exception_match",
                 ):
-                    args.update(runtime_args(e, name, role))
+                    args.update(runtime_args(e, args.get("runtime_api", name), role))
                 event(e, role, target=hex(dest), symbol=name, **args)
         elif parser.relative and target.op == hx.cot_add:
             disp = relative_dispatch(target)
@@ -1397,7 +1419,7 @@ def cpp_evidence(
         "Optional address of a known null data-member pointer of the same type in x86/x64 PE. Disambiguates compact zero or minus-one offsets.",
     ] = "",
 ) -> dict:
-    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. TenDRA i386 ELF tables expose a class descriptor, base access, virtual-base links and signed method receiver adjustments, including in stripped binaries. TenDRA type descriptors expose qualified subtypes, array bounds and C or C++ function parameters. member_value decodes TenDRA field offsets and direct or virtual methods. Named TenDRA runtime calls expose the class used for a dynamic cast, throw or catch and the destructor passed to a throw. GNU 2 x86 ELF, Motorola 680x0 ELF, SuperH ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. MinGW GCC 2.95 PE32 also supports padded 16-byte huge-object records. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. SuperH ELF32 function queries trace register-indirect calls and tail jumps from first-argument vtables and callback fields, including the delay slot. Fixed and vcall thunks expose the receiver adjustment and tail target from instructions. GNU 2 getters use register and delay-slot arguments to validate class RTTI initializers. PA-RISC ELF32 slots expose the tagged pointer, procedure label, executable entry and global pointer. Function scope recognizes GNU indirect-call helpers and their virtual slots. Windows IA-64 PE32+ slots expose the function_descriptor, code target and global_pointer. Function scope traces entry and gp loads to the same descriptor and reports virtual-style slot offsets. Single-bundle IA-64 receiver thunks expose the signed adjustment and tail-branch target. Clang AIX XCOFF32/64 slots expose relocated function_descriptor, toc and code target. A descriptor callback loaded directly from the first argument reports descriptor_field_offset. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target, including instruction-based receiver and null-preserving return adjustments. Itanium covariant thunk symbols encode separate this_adjustment and return_adjustment values, optional vcall_offset and return_vbase_offset, and an implementation_target when resolvable. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86, x64 and IA-64 ThrowInfo exposes catchable types, copy routines and the destructor. IA-64 copy and destructor entries include their function descriptor addresses. On x86 and x64 PE with imported MSVC or clang-cl frame types, function and symbol queries link coroutine entries using the two header stores. Auto scope also reads a captured PE frame. On x86-64 ELF, function scope links named C++20 coroutine ramp, resume and destroy entries. Symbol and function queries also identify LLVM cleanup entries and initial, user and final await-suspend wrappers from owner references. Auto scope recognizes a mapped frame header that matches these entries, including a null resume pointer after completion. With include_candidates, exact function and mapped frame queries can report stripped x86-64 ELF coroutine candidates from allocation, paired header stores, state-dependent completion and destruction instructions. The candidate reports allocation_size, completion_store and destroy_evidence, including inlined cleanup. On x86-64 ELF, a validated static libc++ allocation retry loop and bounded delete thunks can report allocation_evidence=libcpp_malloc_retry and destroy_evidence=sized_delete_to_free. Relative virtual dispatch can use a typed vfptr member. A stack-spilled ELF factory can also report allocation_call, resume_store, destroy_store, return_loads, state_offset, self_pointer_offset and destroy_call. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. For a small x86-64 ELF exit callback that calls one function on a fixed object, callback_callee and callback_object identify the inner call. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
+    """Inspect C++ vtables, RTTI, bases, thunks and method slots for Microsoft, Itanium, GNU 2, Cfront, Watcom, Borland, Digital Mars and Metrowerks PowerPC. TenDRA i386 ELF tables expose a class descriptor, base access, virtual-base links and signed method receiver adjustments, including in stripped binaries. TenDRA type descriptors expose qualified subtypes, array bounds and C or C++ function parameters. member_value decodes TenDRA field offsets and direct or virtual methods. Named TenDRA runtime calls expose the class used for a dynamic cast, throw or catch and the destructor passed to a throw. GNU 2 x86 ELF, Motorola 680x0 ELF, SuperH ELF and DJGPP COFF slots include thunk pointers or per-method this adjustments. MinGW GCC 2.95 PE32 also supports padded 16-byte huge-object records. GCC 2.7 descriptors expose their startup initializer. Optimized GNU 2 bases can expose an inlined initializer call instead of a standalone getter. Motorola 680x0 ELF supports two-byte-aligned tables, call and tail-jump dispatch, and a fast_path_target when a slot is compared with a directly branched-to override. Clang x86-64, AArch64 and RISC-V ELF64 relative vtables expose relative32 slots, signed offsets and RTTI proxies. SuperH ELF32 function queries trace register-indirect calls and tail jumps from first-argument vtables and callback fields, including the delay slot. Fixed and vcall thunks expose the receiver adjustment and tail target from instructions. GNU 2 getters use register and delay-slot arguments to validate class RTTI initializers. PA-RISC ELF32 slots expose the tagged pointer, procedure label, executable entry and global pointer. Function scope recognizes GNU indirect-call helpers and their virtual slots. Windows IA-64 PE32+ slots expose the function_descriptor, code target and global_pointer. Function scope traces entry and gp loads to the same descriptor and reports virtual-style slot offsets. Single-bundle IA-64 receiver thunks expose the signed adjustment and tail-branch target. Clang AIX XCOFF32/64 slots expose relocated function_descriptor, toc and code target. A descriptor callback loaded directly from the first argument reports descriptor_field_offset. PowerPC64 ELFv1 slots expose the .opd function_descriptor, toc and code target, including instruction-based receiver and null-preserving return adjustments. Itanium covariant thunk symbols encode separate this_adjustment and return_adjustment values, optional vcall_offset and return_vbase_offset, and an implementation_target when resolvable. RISC-V ELF64 slots identify fixed and virtual this adjustments and thunk destinations from instructions, including stripped binaries. Linked TI C6000 ELF exposes Itanium RTTI, method slots and C6000 exception scopes, catch types and landing pads. ARM/Thumb slots include the stored pointer and code address. AArch32 ELF unwind decodes EHABI scopes and GNU catch tables. Windows unwind decodes x86 FuncInfo catch and cleanup maps and x64 PE FH3/FH4 handlers, cleanups and instruction states. Windows x86, x64 and IA-64 ThrowInfo exposes catchable types, copy routines and the destructor. IA-64 copy and destructor entries include their function descriptor addresses. On x86 and x64 PE with imported MSVC or clang-cl frame types, function and symbol queries link coroutine entries using the two header stores. Auto scope also reads a captured PE frame. On x86-64 ELF, function scope links named C++20 coroutine ramp, resume and destroy entries. Symbol and function queries also identify LLVM cleanup entries and initial, user and final await-suspend wrappers from owner references. Auto scope recognizes a mapped frame header that matches these entries, including a null resume pointer after completion. With include_candidates, exact function and mapped frame queries can report stripped x86-64 ELF coroutine candidates from allocation, paired header stores, state-dependent completion and destruction instructions. The candidate reports allocation_size, completion_store and destroy_evidence, including inlined cleanup. On x86-64 ELF, a validated static libc++ allocation retry loop and bounded delete thunks can report allocation_evidence=libcpp_malloc_retry and destroy_evidence=sized_delete_to_free. Relative virtual dispatch can use a typed vfptr member. For x86-64 ELF relative-vtable code linked with pointer-width libc++abi tables, member-pointer RTTI can be identified from the native table and its metaclass. A stack-spilled ELF factory can also report allocation_call, resume_store, destroy_store, return_loads, state_offset, self_pointer_offset and destroy_call. Function scope reports table stores, dispatch, static destructor registrations and resolved __cxa_throw types or candidates. On x86-64 ELF, callers and exact symbol queries can identify stripped static libc++abi local guards by first-byte access, diagnostics and pthread calls, and primary throws by exception-header initialization and the unwind handoff. For a small x86-64 ELF exit callback that calls one function on a fixed object, callback_callee and callback_object identify the inner call. Set include_candidates for DOS near/far tables. Call analysis_wait first. Follow next_start even on empty pages and next_offset for details. Symbol-only and candidate evidence carry no confirmed class layout."""
     if member_null and (not member_value or ida_ida.inf_get_filetype() != ida_ida.f_PE):
         raise ValueError("member_null requires a stored PE data-member pointer")
     if member_value and (
@@ -1727,6 +1749,10 @@ def cpp_evidence(
         if not identified and scope != "tables":
             name = ida_name.get_ea_name(ea)
             ident = _tendra_symbol(parser, ea, name) or _symbol(name)
+            if not ident and (runtime := _libcpp_runtime(ea)):
+                row = _symbol_row(ea, name, ("itanium", runtime["kind"]))
+                row.update(runtime, evidence=runtime["runtime_evidence"])
+                return dict(recognized=True, **row)
             if not ident and (pe_width := cpp_coroutine_pe.width()):
                 coroutine = cpp_coroutine_pe.function(ea, pe_width)
                 if coroutine:

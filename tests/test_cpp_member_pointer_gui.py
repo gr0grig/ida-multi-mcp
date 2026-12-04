@@ -136,6 +136,7 @@ def check_values(c, case, native, width, obj):
         "nvhpc26-x64-elf-pie-stripped",
         "zig017-x64-elf",
         "zig017-x64-elf-pie-stripped",
+        "zig017-x64-elf-relative-pie-stripped",
         "icpx26-x64-elf",
         "icpx26-x64-elf-pie-stripped",
         "icpx26-x64-elf-relative-pie-stripped",
@@ -194,6 +195,44 @@ def test_member_pointer_values(case, tmp_path, monkeypatch):
         save_and_verify(c, saved)
     with live_session(saved, load_exports=False) as c:
         check_values(c, case, native, width, obj)
+        if case == "zig017-x64-elf-relative-pie-stripped":
+            td = image + native["types"][0]
+            args = dict(addr=hex(td), member_value=hex(image + native["values"][0]))
+
+            def word(ea):
+                return int(
+                    c.python(f"import ida_bytes;print(ida_bytes.get_qword({ea}))")
+                )
+
+            # Relative user RTTI points at the native table's metadata cell.
+            cell = word(td)
+            meta = word(cell)
+            assert word(cell - width) == 0
+            name = word(meta + width)
+            assert (
+                c.python(
+                    f"print(ida_bytes.get_strlit_contents({name}, -1, 0).decode())"
+                ).strip()
+                == "N10__cxxabiv129__pointer_to_member_type_infoE"
+            )
+            # IDA may independently synthesize a standard name during analysis.
+            # Exercise byte-only recovery even with that alternate source removed.
+            c.python(
+                f"import ida_name;assert ida_name.set_name({cell - width}, 'runtime_table_fixture', ida_name.SN_NOWARN)"
+            )
+            assert c.call("cpp_evidence", **args)["recognized"]
+            root = word(word(meta) - width)
+            for site, replacement in (
+                (cell - width, 16),
+                (cell + width, td),
+                (root, 0),
+            ):
+                original = word(site)
+                c.python(f"ida_bytes.patch_qword({site}, {replacement})")
+                row = c.call("cpp_evidence", **args)
+                assert not row["recognized"], (hex(site), hex(cell), hex(root), row)
+                c.python(f"ida_bytes.patch_qword({site}, {original})")
+                assert c.call("cpp_evidence", **args)["recognized"]
 
 
 def test_damaged_member_pointer(tmp_path, monkeypatch):

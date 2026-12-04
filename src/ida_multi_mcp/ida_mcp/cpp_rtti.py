@@ -279,6 +279,50 @@ class ItaniumRtti:
             pointer &= (1 << 63) - 1
         return read_cstring(pointer)
 
+    def native_runtime_kind(self, vptr):
+        """Check pointer-width libc++abi tables linked into a relative-vtable ELF."""
+        w = self.width
+        if not (
+            self.component == 4
+            and w == 8
+            and ida_ida.inf_get_filetype() == ida_ida.f_ELF
+            and ida_ida.inf_get_procname().lower() == "metapc"
+            and vptr % w == 0
+        ):
+            return None
+        # The relative frontend points eight bytes into the table. RTTI
+        # supplied by the native runtime still points at its first method.
+        cell = vptr if read_pointer(vptr - w, w) == 0 else vptr - w
+        if read_pointer(cell - w, w) != 0:
+            return None
+        meta = read_pointer(cell, w)
+        if not meta or meta % w:
+            return None
+        kind = _ITANIUM_KINDS.get(self.encoded_name(meta))
+        if not kind:
+            return None
+        for slot in (cell + w, cell + 2 * w):
+            method = read_pointer(slot, w)
+            seg = ida_segment.getseg(method) if method else None
+            if (
+                not seg
+                or not seg.perm & ida_segment.SEGPERM_EXEC
+                or not ida_bytes.is_code(ida_bytes.get_flags(method))
+            ):
+                return None
+        # These runtime implementation classes use the native single-inheritance
+        # metaclass. Its descriptor points back to its own method address point.
+        ap = read_pointer(meta, w)
+        if not ap or ap % w or read_pointer(ap - 2 * w, w) != 0:
+            return None
+        root = read_pointer(ap - w, w)
+        if (
+            root
+            and read_pointer(root, w) == ap
+            and self.encoded_name(root) == "N10__cxxabiv120__si_class_type_infoE"
+        ):
+            return kind
+
     def type_header(self, td):
         w = self.width
         vptr = read_pointer(td, w)
@@ -310,13 +354,18 @@ class ItaniumRtti:
                 kind = _ITANIUM_KINDS.get(alias[4:])
         if not kind:
             # Statically linked and stripped: identify the runtime type by its own RTTI.
-            meta, _ = self.descriptor_at(vptr)
+            try:
+                meta, _ = self.descriptor_at(vptr)
+            except InvalidLayout:
+                meta = None
             encoded = self.encoded_name(meta) if meta else ""
             kind = _ITANIUM_KINDS.get(encoded)
             if encoded.startswith("$__cxxabiv1@"):
                 # Clang-enhanced BCC32 retains Borland names in Itanium type_info.
                 impl = encoded.split("@", 1)[1]
                 kind = _ITANIUM_KINDS.get(f"N10__cxxabiv1{len(impl)}{impl}E")
+        if not kind:
+            kind = self.native_runtime_kind(vptr)
         if not kind:
             raise InvalidLayout("Unresolved Itanium class_type_info implementation")
         raw = self.encoded_name(td).removeprefix("*")

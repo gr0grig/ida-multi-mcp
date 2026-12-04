@@ -119,27 +119,24 @@ def compile_elf(compiler, stripped, tmp_path, source, runtime_args=()):
     return symbols, output
 
 
+@pytest.mark.parametrize("stripped", [False, True])
 @pytest.mark.parametrize(
-    "compiler,stripped",
+    "compiler",
     [
-        (compiler, stripped)
-        for compiler in [
-            "gcc",
-            "gcc15",
-            "gcc16",
-            "clang22",
-            "clang23",
-            "icpx26",
-            "nvhpc26",
-            "clang35",
-            "open64",
-            "open64-424",
-            "gcc-arm",
-            "clang-arm",
-        ]
-        for stripped in (False, True)
-    ]
-    + [("zig017", False)],
+        "gcc",
+        "gcc15",
+        "gcc16",
+        "clang22",
+        "clang23",
+        "icpx26",
+        "nvhpc26",
+        "zig017",
+        "clang35",
+        "open64",
+        "open64-424",
+        "gcc-arm",
+        "clang-arm",
+    ],
 )
 def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatch):
     arm = compiler.endswith("-arm")
@@ -191,6 +188,22 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
                 assert registration["object_address"] == instance
             assert registration["dso_handle"] == hex(symbols["__dso_handle"])
             assert {"guard_acquire", "guard_release"} <= {e["kind"] for e in events}
+            if compiler == "zig017" and stripped:
+                for e in events:
+                    if e["kind"] in ("guard_acquire", "guard_release"):
+                        assert e["runtime_evidence"] == "libcpp_guard_byte_and_pthread"
+                        assert e["runtime_api"] == "__cxa_" + e["kind"]
+                        assert e["target"] == hex(symbols[e["runtime_api"]])
+                        assert e["guard_address"] == hex(
+                            symbols[f"_ZGVZ{len(func)}{func}E8instance"]
+                        )
+                        row = client.call(
+                            "cpp_evidence", addr=e["target"], scope="symbols"
+                        )
+                        assert (
+                            row["kind"] == e["kind"]
+                            and row["diagnostic_string"] == e["diagnostic_string"]
+                        )
             callers.add(function)
         cursor = 0
         actual = set()
@@ -228,6 +241,20 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
         save_and_verify(client, saved)
     with live_session(saved, load_exports=False) as client:
         registration = verify(client)
+        if compiler == "zig017" and stripped:
+            target = hex(symbols["__cxa_guard_release"])
+            detail = client.call("cpp_evidence", addr=target, scope="symbols")
+            site = int(detail["diagnostic_string"], 16)
+            client.python(f"import ida_bytes; ida_bytes.patch_byte({site},0)")
+            assert not client.call("cpp_evidence", addr=target, scope="symbols")[
+                "recognized"
+            ]
+            events = client.call(
+                "cpp_evidence", addr=hex(symbols["first_static"]), scope="function"
+            )["observations"]
+            assert "guard_acquire" in {
+                e["kind"] for e in events
+            } and "guard_release" not in {e["kind"] for e in events}
         if compiler.startswith("open64") and stripped:
             callsite = int(registration["callback_callsite"], 16)
             client.python(f"""import ida_bytes
@@ -244,28 +271,25 @@ ida_bytes.patch_byte(load + 2, 0xc6)  # Write RSI instead of the first argument 
             assert "callback_callee" not in updated and "callback_object" not in updated
 
 
+@pytest.mark.parametrize("stripped", [False, True])
 @pytest.mark.parametrize(
-    "compiler,stripped",
+    "compiler",
     [
-        (compiler, stripped)
-        for compiler in [
-            "gcc",
-            "gcc15",
-            "gcc16",
-            "clang",
-            "clang22",
-            "clang23",
-            "icpx26",
-            "nvhpc26",
-            "clang35",
-            "open64",
-            "open64-424",
-            "gcc-arm",
-            "clang-arm",
-        ]
-        for stripped in (False, True)
-    ]
-    + [("zig017", False)],
+        "gcc",
+        "gcc15",
+        "gcc16",
+        "clang",
+        "clang22",
+        "clang23",
+        "icpx26",
+        "nvhpc26",
+        "zig017",
+        "clang35",
+        "open64",
+        "open64-424",
+        "gcc-arm",
+        "clang-arm",
+    ],
 )
 def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
     # The NVIDIA host build terminates at the direct ABI call. Its ordinary
@@ -291,6 +315,17 @@ def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
             return [r for r in function["observations"] if r["kind"] == "throw"]
 
         (obj,) = throws("raise_object")
+        if compiler == "zig017" and stripped:
+            assert obj["target"] == hex(symbols["__cxa_throw"])
+            assert obj["runtime_evidence"] == "libcpp_primary_exception"
+            assert obj["primary_initializer"] == hex(
+                symbols["__cxa_init_primary_exception"]
+            )
+            detail = client.call("cpp_evidence", addr=obj["target"], scope="symbols")
+            assert (
+                detail["kind"] == "throw"
+                and detail["exception_class_load"] == obj["exception_class_load"]
+            )
         assert obj["type_name"] == "Error" and obj["type_evidence"] == "type_info", obj
         assert obj["type_descriptor"] == hex(symbols["_ZTI5Error"])
         assert int(obj["destructor"], 16) in {
@@ -326,3 +361,22 @@ def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
         save_and_verify(client, saved)
     with live_session(saved, load_exports=False) as client:
         verify(client)
+        if compiler == "zig017" and stripped:
+            target = hex(symbols["__cxa_throw"])
+            detail = client.call("cpp_evidence", addr=target, scope="symbols")
+            insn = int(detail["exception_class_load"], 16)
+            site = int(
+                client.python(
+                    f"import idautils; print({insn}+idautils.DecodeInstruction({insn}).ops[1].offb)"
+                )
+            )
+            client.python(
+                f"import ida_bytes; ida_bytes.patch_byte({site},ida_bytes.get_byte({site})^1)"
+            )
+            assert not client.call("cpp_evidence", addr=target, scope="symbols")[
+                "recognized"
+            ]
+            events = client.call(
+                "cpp_evidence", addr=hex(symbols["raise_object"]), scope="function"
+            )["observations"]
+            assert all(e["kind"] != "throw" for e in events)
