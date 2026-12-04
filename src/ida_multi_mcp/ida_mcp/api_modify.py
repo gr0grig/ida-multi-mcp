@@ -206,6 +206,15 @@ def _rename_local(ea: int, old: str, new: str) -> None:
     try:
         if not ida_hexrays.rename_lvar(ea, old, new):
             raise ValueError("Hex-Rays rejected the local name")
+        # Older IDBs can contain multiple named entries for one exact locator.
+        # The SDK may update only the first, while Hex-Rays prints the last.
+        if sum(s.ll.compare(locator) == 0 for s in previous.lvvec) > 1:
+            updated = ida_hexrays.lvar_uservec_t()
+            ida_hexrays.restore_user_lvar_settings(updated, ea)
+            for entry in updated.lvvec:
+                if entry.ll.compare(locator) == 0 and entry.name:
+                    entry.name = new
+            ida_hexrays.save_user_lvar_settings(ea, updated)
         # rename_lvar can return true even if printing the ctree discards the name.
         ida_hexrays.mark_cfunc_dirty(ea)
         fresh = decompile_checked(ea)

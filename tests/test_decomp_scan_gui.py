@@ -295,6 +295,42 @@ def test_headless_close_persists_edits(build):
         )
 
 
+def test_rename_duplicate_local_settings(build, tmp_path):
+    src = build("decomp_record64", "x64", "/O1")
+    saved = tmp_path / "duplicate-locals.i64"
+    with live_session(src) as c:
+        ea = c.exports["transform"]
+        c.python(f"""import ida_hexrays as h
+cf = h.decompile({ea})
+cf.get_pseudocode()
+var = next(v for v in cf.get_lvars() if v.name and not v.is_arg_var)
+settings = h.lvar_uservec_t()
+h.restore_user_lvar_settings(settings, {ea})
+for name in ("early_name", "late_name"):
+    entry = h.lvar_saved_info_t()
+    entry.ll = h.lvar_locator_t(var.location, var.defea)
+    entry.name = name
+    entry.cmt = name + "_comment"
+    settings.lvvec.push_back(entry)
+h.save_user_lvar_settings({ea}, settings)
+h.mark_cfunc_dirty({ea})
+""")
+        body = c.code("transform")
+        old = next(n for n in ("early_name", "late_name") if re.search(rf"\b{n}\b", body))
+        edit = {"func_addr": ea, "old": old, "new": "case_distance"}
+        assert c.call("rename", batch={"local": edit})["local"][0]["ok"]
+        assert "case_distance" in c.code("transform")
+        save_and_verify(c, saved)
+    with live_session(saved) as c:
+        assert "case_distance" in c.code("transform")
+        records = c.python(f"""import ida_hexrays as h
+settings = h.lvar_uservec_t()
+h.restore_user_lvar_settings(settings, {ea})
+print(sorted(s.cmt for s in settings.lvvec if s.name == "case_distance"))
+""")
+        assert ast.literal_eval(records) == ["early_name_comment", "late_name_comment"]
+
+
 def save_and_verify(c, path):
     result = c.call("idb_save", path=str(path))
     assert result["ok"] and path.is_file(), result

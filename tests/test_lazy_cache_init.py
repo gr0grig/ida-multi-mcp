@@ -46,6 +46,7 @@ def ida_mcp_modules(monkeypatch):
         "ida_funcs",
         "ida_hexrays",
         "ida_loader",
+        "ida_kernwin",
         "idaapi",
         "idautils",
         "ida_nalt",
