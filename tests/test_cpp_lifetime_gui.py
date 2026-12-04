@@ -1,6 +1,7 @@
 """Check static destruction and throw arguments against ELF symbols and live C++ programs."""
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -378,5 +379,154 @@ def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
             ]
             events = client.call(
                 "cpp_evidence", addr=hex(symbols["raise_object"]), scope="function"
+            )["observations"]
+            assert all(e["kind"] != "throw" for e in events)
+
+
+@pytest.mark.parametrize("target", ["i686", "x86_64"])
+@pytest.mark.parametrize("stripped", [False, True])
+@pytest.mark.parametrize("static", [False, True], ids=["dll", "static"])
+def test_mingw_throw_types(target, stripped, static, tmp_path, monkeypatch):
+    setting = os.environ.get("CPP_LLVM_MINGW_BIN")
+    if not setting:
+        pytest.skip("set CPP_LLVM_MINGW_BIN")
+    bindir = Path(setting)
+    prefix = target + "-w64-mingw32"
+    width = 4 if target == "i686" else 8
+    binary = tmp_path / "throw.exe"
+    run(
+        [
+            bindir / (prefix + "-clang++.exe"),
+            "-O1",
+            "-fno-inline",
+            *(["-static"] if static else []),
+            FIXTURES / "itanium_throw.cpp",
+            "-o",
+            binary,
+        ],
+        tmp_path,
+    )
+    target_bin = bindir.parent / prefix / "bin"
+    env = dict(
+        os.environ,
+        PATH=os.pathsep.join([str(target_bin), str(bindir), os.environ["PATH"]]),
+    )
+    assert run([binary], tmp_path, env=env).split() == [
+        "31",
+        "43",
+        "11",
+        "17",
+        "1",
+        "53",
+    ]
+    lines = run([bindir / "llvm-nm.exe", "-n", binary], tmp_path).splitlines()
+    symbols = {
+        parts[2].removeprefix("_") if width == 4 else parts[2]: int(parts[0], 16)
+        for line in lines
+        if len(parts := line.split()) == 3
+    }
+    if not static:
+        headers = run(
+            [bindir / "llvm-readobj.exe", "--file-headers", "--coff-imports", binary],
+            tmp_path,
+        )
+        base = int(re.search(r"ImageBase: (0x[0-9a-fA-F]+)", headers)[1], 16)
+        (module,) = [
+            rec for rec in headers.split("Import {") if "Name: libc++.dll" in rec
+        ]
+        names = re.findall(r"Symbol: (\S+) ", module)
+        slot = (
+            base
+            + int(re.search(r"ImportAddressTableRVA: (0x[0-9A-Fa-f]+)", module)[1], 16)
+            + width * names.index("_ZTIi")
+        )
+    if stripped:
+        run([bindir / "llvm-strip.exe", "--strip-all", binary], tmp_path)
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    saved = tmp_path / "throw.i64"
+
+    def verify(client):
+        def throws(name):
+            result = client.call(
+                "cpp_evidence", addr=hex(symbols[name]), scope="function"
+            )
+            return [e for e in result["observations"] if e["kind"] == "throw"]
+
+        (scalar,) = throws("raise_number")
+        assert scalar["type_name"] == "int" and scalar["raw_name"] == "i"
+        assert scalar["destructor"] is None
+        if static:
+            assert scalar["type_evidence"] == "type_info" and scalar[
+                "type_descriptor"
+            ] == hex(symbols["_ZTIi"])
+            assert scalar["target"] == hex(symbols["__cxa_throw"])
+            assert scalar["runtime_evidence"] == "libcpp_primary_exception"
+            assert scalar["unwind_target"] == hex(symbols["_Unwind_RaiseException"])
+            assert scalar["primary_initializer"] == hex(
+                symbols["__cxa_init_primary_exception"]
+            )
+        else:
+            assert scalar["type_evidence"] == "pe_import" and scalar[
+                "type_import_address"
+            ] == hex(slot)
+            assert scalar["import_module"].lower() in ("libc++", "libc++.dll")
+            assert "type_descriptor" not in scalar and scalar["destructor"] is None
+        (obj,) = throws("raise_object")
+        assert obj["type_name"] == "Error" and obj["type_descriptor"] == hex(
+            symbols["_ZTI5Error"]
+        )
+        assert obj["destructor"] == hex(symbols["_ZN5ErrorD1Ev"])
+        choices = throws("raise_choice")
+        recovered = {
+            t["type_descriptor"]
+            for event in choices
+            for t in event.get("type_candidates", [event])
+        }
+        assert recovered == {hex(symbols["_ZTI1A"]), hex(symbols["_ZTI1B"])}
+        for name in ("raise_dynamic", "raise_selected"):
+            (unknown,) = throws(name)
+            assert {
+                "type_descriptor",
+                "type_candidates",
+                "type_import_address",
+                "type_name",
+            }.isdisjoint(unknown)
+        return scalar
+
+    with live_session(binary, load_exports=False) as client:
+        verify(client)
+        save_and_verify(client, saved)
+    with live_session(saved, load_exports=False) as client:
+        scalar = verify(client)
+        if static:
+            detail = client.call("cpp_evidence", addr=scalar["target"], scope="symbols")
+            assert (
+                detail["kind"] == "throw"
+                and detail["exception_class_load"] == scalar["exception_class_load"]
+            )
+            call = int(detail["unwind_call"], 16)
+            other = symbols["raise_number"]
+            client.python(f"""import ida_bytes
+assert ida_bytes.get_byte({call}) == 0xe8
+ida_bytes.patch_dword({call}+1, ({other}-{call}-5) & 0xffffffff)""")
+            assert not client.call(
+                "cpp_evidence", addr=scalar["target"], scope="symbols"
+            )["recognized"]
+            dest = int(detail["unwind_target"], 16)
+            client.python(
+                f"import ida_bytes;ida_bytes.patch_dword({call}+1, ({dest}-{call}-5) & 0xffffffff)"
+            )
+            assert client.call("cpp_evidence", addr=scalar["target"], scope="symbols")[
+                "recognized"
+            ]
+            tag = int(detail["exception_class_load"], 16)
+            client.python(f"""import idautils, ida_bytes
+site = {tag} + idautils.DecodeInstruction({tag}).ops[1].offb
+ida_bytes.patch_byte(site, ida_bytes.get_byte(site) ^ 1)""")
+            assert not client.call(
+                "cpp_evidence", addr=scalar["target"], scope="symbols"
+            )["recognized"]
+            events = client.call(
+                "cpp_evidence", addr=hex(symbols["raise_number"]), scope="function"
             )["observations"]
             assert all(e["kind"] != "throw" for e in events)

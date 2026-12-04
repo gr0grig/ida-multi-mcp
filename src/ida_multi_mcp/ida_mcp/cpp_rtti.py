@@ -248,6 +248,7 @@ class ItaniumRtti:
         self.copy_names = None
         self.hppa = width == 4 and ida_ida.inf_get_procname().lower() == "hppa"
         self.import_vptrs = None
+        self.type_imports = None
         self.width = width
         self.nodes = {}
         # Darwin arm64 libc++ marks non-unique RTTI names with the pointer's top bit.
@@ -410,6 +411,38 @@ class ItaniumRtti:
             "typeinfo name for "
         )
         return qualifiers + name, raw, kind
+
+    def pe_type_import(self, ea):
+        if ida_ida.inf_get_filetype() != ida_ida.f_PE:
+            return {}
+        if self.type_imports is None:
+            self.type_imports = {}
+            for i in range(ida_nalt.get_import_module_qty()):
+                module = ida_nalt.get_import_module_name(i)
+
+                def visit(slot, name, ordinal):
+                    if name and name.startswith("_ZTI"):
+                        self.type_imports[slot] = (name, module)
+                    return True
+
+                ida_nalt.enum_import_names(i, visit)
+        imported = self.type_imports.get(ea)
+        if not imported:
+            return {}
+        symbol, module = imported
+        raw = symbol[4:]
+        pretty = ida_name.demangle_name("_ZTS" + raw, ida_name.MNG_SHORT_FORM)
+        if not pretty:
+            return {}
+        return dict(
+            type_name=pretty.removeprefix("`typeinfo name for'").removeprefix(
+                "typeinfo name for "
+            ),
+            raw_name=raw,
+            type_evidence="pe_import",
+            type_import_address=hex(ea),
+            import_module=module,
+        )
 
     def exception_type(self, td):
         result = dict(type_descriptor=hex(td))

@@ -28,14 +28,35 @@ extern "C" __attribute__((noinline)) void raise_choice(bool first) {
   throw value;
 }
 
+#ifdef _LIBCXXABI_DTOR_FUNC
+typedef void (_LIBCXXABI_DTOR_FUNC *Cleanup)(void *);
+#else
+typedef void (*Cleanup)(void *);
+#endif
+
 extern "C" __attribute__((noinline)) void raise_dynamic(int n, std::type_info *type,
-                                                         void (*cleanup)(void *)) {
+                                                         Cleanup cleanup) {
   void *storage = __cxxabiv1::__cxa_allocate_exception(sizeof(int));
   *static_cast<int *>(storage) = n;
   __cxxabiv1::__cxa_throw(storage, type, cleanup);
 }
 
+#if defined(_WIN32) && defined(_LIBCPP_VERSION)
+// This ordinary pointer can change at runtime. Its initial value is not proof
+// of the descriptor passed by a later call.
+static std::type_info *volatile selected_type;
+extern "C" __attribute__((noinline)) void raise_selected() {
+  void *storage = __cxxabiv1::__cxa_allocate_exception(sizeof(int));
+  *static_cast<int *>(storage) = 59;
+  __cxxabiv1::__cxa_throw(storage, selected_type, 0);
+}
+#endif
+
 int main(int argc, char **argv) {
+#if defined(_WIN32) && defined(_LIBCPP_VERSION)
+  selected_type = const_cast<std::type_info *>(&typeid(int));
+  try { raise_selected(); } catch (int n) { if (n != 59) return 2; }
+#endif
   int object = 0, number = 0, a = 0, b = 0;
   try { raise_object(); } catch (const Error &e) { object = e.value; }
   try { raise_number(); } catch (int n) { number = n; }
