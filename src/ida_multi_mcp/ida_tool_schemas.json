@@ -4174,7 +4174,7 @@
   },
   {
     "name": "union_selection",
-    "description": "Inspect union accesses at an instruction or select a member for one expression.\n    Returns the verified pseudocode line. Conflicting address-wide choices are rolled back.",
+    "description": "Inspect union accesses at an instruction or select a member for one expression.\n    For a member without its own address, use its nearest addressed ancestor.\n    Returns the verified pseudocode line. Conflicting address-wide choices are rolled back.",
     "inputSchema": {
       "type": "object",
       "properties": {

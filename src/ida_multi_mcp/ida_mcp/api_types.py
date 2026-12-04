@@ -426,9 +426,25 @@ def _set_callsite_type(edit):
 def _union_accesses(cf, ea):
     lines = cf.get_pseudocode()
     accesses = []
-    for item in cf.treeitems:
-        if item.ea != ea or item.op not in (ida_hexrays.cot_memptr, ida_hexrays.cot_memref):
-            continue
+    member_indices = []
+
+    class InstructionMembers(ida_hexrays.ctree_visitor_t):
+        def visit_expr(self, expr):
+            if expr.op in (ida_hexrays.cot_memptr, ida_hexrays.cot_memref):
+                owner_ea = expr.ea
+                if owner_ea == idaapi.BADADDR:
+                    # A global union store can put the address on the assignment.
+                    for parent in reversed(self.parents):
+                        if parent.ea != idaapi.BADADDR:
+                            owner_ea = parent.ea
+                            break
+                if owner_ea == ea:
+                    member_indices.append(expr.index)
+            return 0
+
+    InstructionMembers(ida_hexrays.CV_PARENTS).apply_to(cf.body, None)
+    for index in member_indices:
+        item = cf.treeitems[index]
         expr = item.cexpr
         node = expr
         indices = []
@@ -476,6 +492,7 @@ def union_selection(
     member_index: Annotated[int, "Member index from inspection; omit to list expressions"] = -1,
 ) -> dict:
     """Inspect union accesses at an instruction or select a member for one expression.
+    For a member without its own address, use its nearest addressed ancestor.
     Returns the verified pseudocode line. Conflicting address-wide choices are rolled back."""
     ea = parse_address(addr)
     cf = ida_hexrays.decompile(ea)

@@ -16,7 +16,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 | `analysis_snapshot` (new) | Capture a baseline, report changed sections, and request before/after details for an individual function. |
 | `set_type`, `ida://struct/{name}` | Preview and verify individual member type edits, inspect exact bit offsets and widths, and clear the stale IDA function flag when a replacement prototype removes an explicit `__noreturn`. |
 | `set_type` for indirect calls | Set a function pointer type at one call instruction and verify the callee and argument count in fresh pseudocode. Different calls through a shared pointer can use different prototypes. |
-| `union_selection` (new) | Inspect overlapping members in pseudocode, select a specific expression, and verify the resulting line. |
+| `union_selection` (new) | Inspect overlapping members in pseudocode, including global union stores whose address belongs to the enclosing assignment. Select a specific expression and verify the resulting line. |
 | `analyze_batch` | Request a warning-only summary with per-function failures. |
 | `decompile` | Read fresh pseudocode after type edits and select a window around a literal match or mapped instruction address. |
 | `diff_before_after` | Request a unified diff with configurable context after applying a change. |

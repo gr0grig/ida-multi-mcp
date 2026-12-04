@@ -366,6 +366,27 @@ def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architectur
                   "typedef int (__fastcall *Ternary)(int, int, int);",
                   "union Kernels { Unary unary; Ternary ternary; };")
         c.edit("set_type", edits={"kind": "global", "addr": c.exports["active_kernel"], "ty": "Kernels"})
+        c.edit("set_type", edits={"kind": "global", "addr": c.exports["pending_kernel"], "ty": "volatile Kernels"})
+        c.edit("set_type", edits={"kind": "function", "addr": c.exports["set_handlers"],
+                                 "signature": "void __cdecl set_handlers(Unary first, Ternary second)"})
+        stores = ast.literal_eval(c.python(
+            "import idautils, idc\n"
+            f"print([hex(ea) for ea in idautils.FuncItems({c.exports['set_handlers']}) "
+            f"if {c.exports['pending_kernel']} in idautils.DataRefsFrom(ea) "
+            "and idc.print_insn_mnem(ea) == 'mov'])"
+        ))
+        assert len(stores) == 2
+        def store_expression(client, addr):
+            rows = client.call("union_selection", addr=addr)["expressions"]
+            assert len(rows) == 1, (addr, client.code("set_handlers"), rows)
+            return rows[0]
+        first_member = store_expression(c, stores[0])["selected"]
+        second_store = store_expression(c, stores[1])
+        selected = 1 - second_store["selected"]
+        changed = c.call("union_selection", addr=stores[1],
+                         expression_id=second_store["expression_id"], member_index=selected)
+        assert changed["changed"] and changed["member"]["index"] == selected
+        assert store_expression(c, stores[0])["selected"] == first_member
         def find_call(name):
             return c.python(f"import idautils, idc\n"
                             f"print(hex(next(e for e in idautils.FuncItems({c.exports[name]}) "
@@ -383,6 +404,7 @@ def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architectur
         assert inspect(c, first) == first_before
         save_and_verify(c, saved)
     with live_session(saved) as c:
+        assert [store_expression(c, addr)["selected"] for addr in stores] == [first_member, selected]
         assert inspect(c, third) == "True Ternary" and inspect(c, first) == first_before
         assert ".ternary(" in c.code("three_values") and ".unary(" in c.code("one_value")
 
