@@ -25,6 +25,7 @@ from .utils import (
     normalize_list_input,
     normalize_dict_list,
     parse_address,
+    local_id,
     get_type_by_name,
     StructureMember,
     StructureDefinition,
@@ -296,18 +297,6 @@ def search_structs(
 # ============================================================================
 
 
-def _local_id(ea, var):
-    if var.is_stk_var():
-        loc = f"s{var.get_stkoff():x}"
-    elif var.is_reg1():
-        loc = f"r{var.get_reg1()}"
-    elif var.is_reg2():
-        loc = f"r{var.get_reg1()},{var.get_reg2()}"
-    else:
-        loc = ida_hexrays.print_vdloc(var.location, var.width)
-    return f"{ea:x}:{var.defea:x}:{loc}"
-
-
 @tool
 @idasync
 def list_locals(
@@ -317,7 +306,7 @@ def list_locals(
 ) -> dict:
     """List current Hex-Rays locals, including automatic temporaries and arguments.
 
-    Pass local_id to set_type to select the definition and storage in this IDB.
+    Pass local_id to set_type or use it as old in a local rename.
     """
     if offset < 0 or count < 1:
         return {"error": "Expected nonnegative offset and positive count"}
@@ -328,7 +317,7 @@ def list_locals(
     rows = []
     for i in range(offset, end):
         var = vars_[i]
-        rows.append({"local_id": _local_id(cf.entry_ea, var), "name": var.name,
+        rows.append({"local_id": local_id(cf.entry_ea, var), "name": var.name,
                      "type": str(var.type()), "width": var.width,
                      "location": ida_hexrays.print_vdloc(var.location, var.width),
                      "argument": var.is_arg_var, "user_type": var.has_user_type})
@@ -342,7 +331,7 @@ def _set_local_type(ea, edit):
     key = edit.get("local_id")
     name = edit.get("variable")
     matches = [v for v in cf.get_lvars()
-               if (key or name) and (not key or _local_id(ea, v) == key)
+               if (key or name) and (not key or local_id(ea, v) == key)
                and (not name or v.name == name)]
     if len(matches) != 1:
         raise ValueError("Expected one current local; refresh list_locals and select its local_id")
@@ -375,7 +364,7 @@ def _set_local_type(ea, edit):
         if len(current) != 1 or not current[0].has_user_type or not current[0].type().equals_to(tif):
             raise ValueError("Fresh pseudocode did not confirm the requested local type")
         return {"edit": edit, "ok": True, "error": None, "type": str(current[0].type()),
-                "local_id": _local_id(ea, current[0])}
+                "local_id": local_id(ea, current[0])}
     except BaseException:
         ida_hexrays.save_user_lvar_settings(ea, previous)
         ida_hexrays.mark_cfunc_dirty(ea)

@@ -219,6 +219,8 @@ Pass `warnings_only=true` to `analyze_batch` to freshly decompile each supplied 
 
 Call `list_locals(addr)` for names, types, storage and per-function local IDs. Page with `offset` and `count`. Pass the ID as `local_id` in a `set_type` edit with the same function address and a `ty`. A unique current `variable` name also works. A stale or ambiguous selection returns an error. Success requires a fresh decompilation that confirms the saved type. After a verification error, inspect the current locals before retrying.
 
+For `rename`, pass the same ID in `batch.local[].old` to target the definition and storage even when an earlier edit changed an automatic name. [Implementation](../src/ida_multi_mcp/ida_mcp/api_modify.py)
+
 ## Comparing analysis snapshots
 
 Create a `py_context`, then call `analysis_snapshot(action="capture", context_id=ctx, addrs=[...])`. After editing the IDB, use `action="compare"` with the same context and omit `addrs`. Each changed function lists the affected sections: prototype, locals, layouts of structures or enums seen on local variables or expressions, call-site types, warnings and rendered pseudocode. The context retains compressed section data. To inspect one function, call `analysis_snapshot(action="details", context_id=ctx, addrs=["0x420020"])`. Changed locals include their definition addresses and before/after types; changed pseudocode is a unified diff. The comparison decompiles the selected functions again even when their bytes are unchanged.

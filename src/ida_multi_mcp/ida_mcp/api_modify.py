@@ -18,6 +18,7 @@ from .api_core import invalidate_funcs_cache, invalidate_globals_cache
 from .utils import (
     parse_address,
     decompile_checked,
+    local_id,
     refresh_decompiler_ctext,
     CommentOp,
     CommentAppendOp,
@@ -194,16 +195,26 @@ def _rename_local(ea: int, old: str, new: str) -> None:
     cf = decompile_checked(ea)
     cf.get_pseudocode()
     matches = [v for v in cf.get_lvars() if v.name == old]
+    by_id = not matches and ":" in old
+    if by_id:
+        matches = [v for v in cf.get_lvars() if local_id(ea, v) == old]
     if not old or len(matches) != 1:
-        raise ValueError("Expected one current local with the supplied name")
-    if new and new != old and any(v.name == new for v in cf.get_lvars()):
+        raise ValueError("Expected one current local with the supplied name or local_id")
+    if new and new != matches[0].name and any(v.name == new for v in cf.get_lvars()):
         raise ValueError("Another local or argument already uses the requested name")
     locator = ida_hexrays.lvar_locator_t(matches[0].location, matches[0].defea)
     previous = ida_hexrays.lvar_uservec_t()
     ida_hexrays.restore_user_lvar_settings(previous, ea)
     verified = False
     try:
-        if not ida_hexrays.rename_lvar(ea, old, new):
+        if by_id:
+            edit = ida_hexrays.lvar_saved_info_t()
+            edit.ll = locator
+            edit.name = new
+            renamed = ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_NAME, edit)
+        else:
+            renamed = ida_hexrays.rename_lvar(ea, old, new)
+        if not renamed:
             raise ValueError("Hex-Rays rejected the local name")
         # Older IDBs can contain multiple named entries for one exact locator.
         # The SDK may update only the first, while Hex-Rays prints the last.
@@ -236,7 +247,7 @@ def _rename_local(ea: int, old: str, new: str) -> None:
 @tool
 @idasync
 def rename(batch: RenameBatch) -> dict:
-    """Rename functions, globals, locals, and stack variables. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings."""
+    """Rename functions, globals, locals, and stack variables. For locals, old accepts the current name or a local_id from list_locals. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""

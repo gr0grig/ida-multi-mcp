@@ -1674,13 +1674,13 @@ def _referenced_layout(tif, cache):
 
 
 def _snapshot_function(cf, layout_cache):
-    from .api_types import _local_id
+    from .utils import local_id
 
     layouts = {}
     locals_ = {}
     calls = {}
     for var in cf.get_lvars():
-        locals_.setdefault(_local_id(cf.entry_ea, var), []).append({
+        locals_.setdefault(local_id(cf.entry_ea, var), []).append({
             "name": var.name, "type": str(var.type()), "definition": hex(var.defea),
             "user_type": var.has_user_type})
         layout = _referenced_layout(var.type(), layout_cache)

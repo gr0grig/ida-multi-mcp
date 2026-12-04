@@ -341,6 +341,11 @@ h.mark_cfunc_dirty({ea})
         body = c.code("transform")
         old = next(n for n in ("early_name", "late_name") if re.search(rf"\b{n}\b", body))
         edit = {"func_addr": ea, "old": old, "new": "case_distance"}
+        local_id = next(v["local_id"] for v in c.call("list_locals", addr=ea)["locals"] if v["name"] == old)
+        batch = [dict(edit, old=local_id + "x"), dict(edit, old=local_id, new="temp_distance")]
+        rejected, renamed = c.call("rename", batch={"local": batch})["local"]
+        assert not rejected["ok"] and renamed["ok"]
+        assert c.call("rename", batch={"local": dict(edit, old=local_id, new=old)})["local"][0]["ok"]
         assert c.call("rename", batch={"local": edit})["local"][0]["ok"]
         assert "case_distance" in c.code("transform")
         c.edit("set_type", edits={"kind": "local", "addr": ea,

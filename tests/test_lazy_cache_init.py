@@ -110,6 +110,7 @@ def ida_mcp_modules(monkeypatch):
     }
     utils.pattern_filter = lambda data, _pattern, _field: data
     utils.decompile_checked = lambda _ea: None
+    utils.local_id = MagicMock()
     utils.refresh_decompiler_ctext = lambda _ea: None
     monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp.utils", utils)
 

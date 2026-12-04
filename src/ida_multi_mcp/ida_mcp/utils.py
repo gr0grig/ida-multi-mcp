@@ -139,7 +139,7 @@ class LocalRename(TypedDict):
     """Local variable rename operation"""
 
     func_addr: Annotated[str, "Function address containing the local variable"]
-    old: Annotated[str, "Current variable name"]
+    old: Annotated[str, "Current variable name or local_id from list_locals"]
     new: Annotated[str, "New variable name"]
 
 
@@ -935,6 +935,18 @@ def compact_whitespace(line: str) -> str:
         return " "
 
     return lead + _STRING_OR_SPACES_RE.sub(_repl, stripped)
+
+
+def local_id(ea, var):
+    if var.is_stk_var():
+        loc = f"s{var.get_stkoff():x}"
+    elif var.is_reg1():
+        loc = f"r{var.get_reg1()}"
+    elif var.is_reg2():
+        loc = f"r{var.get_reg1()},{var.get_reg2()}"
+    else:
+        loc = ida_hexrays.print_vdloc(var.location, var.width)
+    return f"{ea:x}:{var.defea:x}:{loc}"
 
 
 def decompile_checked(addr: int):
