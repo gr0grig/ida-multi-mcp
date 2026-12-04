@@ -472,6 +472,42 @@ def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architectur
         assert ".ternary(" in c.code("three_values") and ".unary(" in c.code("one_value")
 
 
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+def test_callsite_type_on_tail_jump(build, tmp_path, architecture):
+    path = build("decomp_tailcall", architecture, "/O2")
+    saved = tmp_path / "tailcall.i64"
+    with live_session(path) as c:
+        c.declare("typedef int (__cdecl *TailHandler)(int value);")
+        c.types(tail_value="int __cdecl f(int value)")
+        c.edit("set_type", edits={"kind": "global", "addr": "tail_handler", "ty": "void *"})
+        tail = c.exports["tail_value"]
+        switch = c.exports["branch_value"]
+        jump = c.python(f"""import idautils, ida_idp, ida_ua, ida_nalt
+def jumps(fn):
+    found = []
+    insn = ida_ua.insn_t()
+    for addr in idautils.FuncItems(fn):
+        if ida_ua.decode_insn(insn, addr) and ida_idp.is_indirect_jump_insn(insn):
+            found.append(addr)
+    return found
+target, = jumps({tail})
+branch, = [addr for addr in jumps({switch}) if ida_nalt.get_switch_info(addr)]
+print(hex(target), hex(branch))
+""")
+        target, branch = jump.split()
+        edit = {"kind": "callsite", "addr": target, "ty": "TailHandler"}
+        row, = c.call("set_type", edits=edit)
+        assert row.get("ok") and row["argument_count"] == 1, row
+        bad, = c.call("set_type", edits=dict(edit, addr=branch))
+        assert "error" in bad
+        assert c.python(f"import ida_nalt, ida_typeinf as t\nprint(ida_nalt.get_op_tinfo(t.tinfo_t(), {branch}, 0))") == "False"
+        assert not c.scan(kinds="call_signature", addrs=tail)["findings"]
+        save_and_verify(c, saved)
+    with live_session(saved) as c:
+        assert c.python(f"import ida_nalt, ida_typeinf as t\na=t.tinfo_t()\nassert ida_nalt.get_op_tinfo(a,{target},0)\nprint(a)") == "TailHandler"
+        assert not c.scan(kinds="call_signature", addrs=tail)["findings"]
+
+
 def save_and_verify(c, path):
     result = c.call("idb_save", path=str(path))
     assert result["ok"] and path.is_file(), result

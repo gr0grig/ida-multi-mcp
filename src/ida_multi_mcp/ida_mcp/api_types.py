@@ -378,10 +378,18 @@ def _set_callsite_type(edit):
     func = ida_funcs.get_func(ea)
     insn = ida_ua.insn_t()
     if not (func and ida_bytes.is_code(ida_bytes.get_flags(ea))
-            and ida_ua.decode_insn(insn, ea) and ida_idp.is_call_insn(insn)
+            and ida_ua.decode_insn(insn, ea)
             and insn.ops[0].type in (ida_ua.o_reg, ida_ua.o_mem, ida_ua.o_phrase, ida_ua.o_displ)
             and insn.ops[1].type == ida_ua.o_void):
-        raise ValueError("Expected the address of a single-operand indirect call instruction")
+        raise ValueError("Expected a single-operand indirect call or tail jump")
+    if not ida_idp.is_call_insn(insn):
+        if not (ida_idp.is_indirect_jump_insn(insn) and insn.get_canon_feature() & ida_idp.CF_STOP
+                and not ida_nalt.get_switch_info(ea)):
+            raise ValueError("Expected an indirect call or unconditional indirect tail jump")
+        before = decompile_checked(func.start_ea, fresh=True)
+        before.get_pseudocode()
+        if sum(item.ea == ea and item.op == ida_hexrays.cot_call for item in before.treeitems) != 1:
+            raise ValueError("Hex-Rays did not identify one call at the indirect jump")
     pointer = get_type_by_name(edit["ty"])
     if not pointer.is_funcptr():
         raise ValueError("Expected a function pointer type for the call operand")
@@ -621,7 +629,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
     A function signature can also annotate a named, unbacked address in a code
     or external segment when the implementation lives in a different module.
     Function edits accept named C declarations and prototypes from export_funcs.
-    For kind=callsite, pass the exact indirect call address and a function pointer
+    For kind=callsite, pass the exact indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
     type in ty. The result includes the verified expression and argument count."""
 
     def parse_addr_type(s: str) -> dict:

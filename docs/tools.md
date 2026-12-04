@@ -123,7 +123,7 @@ A `kind=global` type edit accepts the start of a data item or an undefined mappe
 
 Use `infer_types` at a function entry or the start of a data item. The result preserves any stored declaration, including qualifiers, and reports `method: "existing"`. For an untyped item, `ida` and `hexrays` identify which API supplied the guess. A low-confidence `size_based` guess uses the extent of a defined data item. Unmapped addresses, points inside items, and untyped instructions within a function return a null type.
 
-When a shared pointer serves multiple callback prototypes, use `set_type` with `{"kind":"callsite","addr":"0x401020","ty":"Callback"}` in `edits`. Supply the address of the single-operand indirect call instruction. The tool verifies the callee type against the decompiled expression and returns the expression and actual argument count. If verification fails it restores the previous operand type. The [live tests](../tests/test_decomp_scan_gui.py) cover two calls through the same union on x86 and x64 and check the saved database after reopening it.
+When a shared pointer serves multiple callback prototypes, use `set_type` with `{"kind":"callsite","addr":"0x401020","ty":"Callback"}` in `edits`. Supply the address of the single-operand indirect call. An unconditional indirect jump also qualifies if fresh pseudocode already contains one call at that instruction. Switch dispatch is excluded. The tool verifies the callee type against the decompiled expression and returns the expression and actual argument count. If verification fails it restores the previous operand type. The [live tests](../tests/test_decomp_scan_gui.py) cover two calls through the same union on x86 and x64 and check the saved database after reopening it.
 
 ### Live recovery tests
 
