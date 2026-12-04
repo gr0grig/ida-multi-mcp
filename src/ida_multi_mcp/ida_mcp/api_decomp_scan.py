@@ -280,6 +280,14 @@ def _scale(t):
     return 1
 
 
+def _named_enum_literal(e):
+    e = _bare(e)
+    if e.op != hx.cot_num or not (e.n.nf.is_enum() or e.type.is_enum()):
+        return False
+    label = ida_lines.tag_remove(e.n._print(e.type))
+    return all(part.isidentifier() for part in label.split("::"))
+
+
 def _number(e):
     e = _bare(e)
     if e.op != hx.cot_num:
@@ -1341,7 +1349,7 @@ class Inspection:
             self.call(e)
         elif op == hx.cot_cast:
             self.cast(e)
-        elif hx.is_relational(op):
+        elif "untyped_constant" in self.selected and hx.is_relational(op):
             for left, right in ((e.x, e.y), (e.y, e.x)):
                 root, n = _root(_bare(left)), _number(right)
                 if (
@@ -1350,7 +1358,7 @@ class Inspection:
                     and 255 < n < 0x80000000
                     and not left.type.is_enum()
                 ):
-                    self.comparisons[root].add(n)
+                    self.comparisons[root].add((n, _named_enum_literal(right)))
         elif op == hx.cot_bor:
             for a, b in ((e.x, e.y), (e.y, e.x)):
                 a, b = _bare(a), _bare(b)
@@ -1396,13 +1404,16 @@ class Inspection:
         for cond in self.conditions:
             e = cond.x if cond.op == hx.cot_lnot else cond
             value = 0
+            named = False
             if e.op in (hx.cot_eq, hx.cot_ne):
-                lhs, rhs = e.x, _number(e.y)
-                if rhs is None:
-                    lhs, rhs = e.y, _number(e.x)
-                if rhs is None:
+                lhs, literal = e.x, e.y
+                if _number(literal) is None:
+                    lhs, literal = literal, lhs
+                value = _number(literal)
+                if value is None:
                     continue
-                e, value = lhs, rhs
+                named = _named_enum_literal(literal)
+                e = lhs
             visited = set()
             while len(visited) <= 32:
                 if e.op == hx.cot_cast and e.type.get_size() == e.x.type.get_size():
@@ -1412,6 +1423,8 @@ class Inspection:
                     delta = _number(e.y)
                     if delta is None:
                         break
+                    if delta:
+                        named = value == 0 and e.op == hx.cot_sub and _named_enum_literal(e.y)
                     value += delta if e.op == hx.cot_sub else -delta
                     e = e.x
                     continue
@@ -1420,7 +1433,7 @@ class Inspection:
                 idx = e.v.idx
                 if self.locals[idx].is_arg_var:
                     if e.type.is_integral() and not e.type.is_enum():
-                        choices[idx].add(value)
+                        choices[idx].add((value, named))
                     break
                 visited.add(idx)
                 source = self.definitions.get(idx)
@@ -1428,7 +1441,7 @@ class Inspection:
                     break
                 e = source
         for idx, values in choices.items():
-            if len(values) >= 3:
+            if len({value for value, _ in values}) >= 3:
                 self.comparisons[("local", idx)].update(values)
 
     def table_store(self, left, right, e):
@@ -1771,8 +1784,9 @@ class Inspection:
                 if source:
                     evidence += f", source {_text(source[0], self.cf)}"
                 self.add("object_type", self.anchor(accesses[0][2]), evidence)
-        for root, values in self.comparisons.items():
-            if len(values) >= 2:
+        for root, comparisons in self.comparisons.items():
+            values = {v for v, named in comparisons if not named}
+            if values and len({v for v, _ in comparisons}) >= 2:
                 name, tif = self.describe_root(root)
                 if not tif.is_enum():
                     self.add(
@@ -1806,7 +1820,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. argument_type keeps SIMD byte-buffer views in library-identified memset, memcpy and memmove as remnants when the entry matches a base type library. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. An x86-32 stack-local warning remains available as a remnant when an unconditional x87 control-word store, pop and low-register read prove initialization. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. An in-bounds access through the address of an integral register local is a partial_value remnant when it covers only part of the register value. Using the integer itself as a memory address still supplies raw_fields evidence. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. argument_type keeps SIMD byte-buffer views in library-identified memset, memcpy and memmove as remnants when the entry matches a base type library. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. An x86-32 stack-local warning remains available as a remnant when an unconditional x87 control-word store, pop and low-register read prove initialization. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant omits comparison values already displayed as named enum members and reports remaining numeric values in a mixed chain. It displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. An in-bounds access through the address of an integral register local is a partial_value remnant when it covers only part of the register value. Using the integer itself as a memory address still supplies raw_fields evidence. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0

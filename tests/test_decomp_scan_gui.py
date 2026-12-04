@@ -653,6 +653,45 @@ def test_arm64_direct_callees_use_the_processor_module(tmp_path, monkeypatch):
         assert "direct_call" in summary["callers"]
 
 
+def test_comparison_findings_omit_named_enum_operands(build):
+    with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
+        c.declare("enum Choice { SmallA=3, SmallB=5, SmallC=7, LargeA=601, LargeB=701, LargeC=801 };")
+        for name, values in (("large_comparisons", [601, 701, 801]), ("small_comparisons", [3, 5, 7])):
+            ea = c.exports[name]
+            c.types(**{name: "unsigned __cdecl f(int key, unsigned value)"})
+            def findings():
+                return c.scan(kinds="untyped_constant", addrs=ea)["findings"]
+            rows = findings()
+            assert len(rows) == 1 and str(values) in rows[0]["evidence"], (rows, c.code(name))
+            for i, value in enumerate(values):
+                c.python(f"""
+import ida_hexrays as h, ida_bytes
+cf = h.decompile({ea})
+cf.get_pseudocode()
+sites = set()
+for item in cf.treeitems:
+    if item.op not in (h.cot_eq, h.cot_ne):
+        continue
+    for literal in (item.cexpr.x, item.cexpr.y):
+        if literal.op == h.cot_num and literal.numval() == {value}:
+            sites.add((literal.ea, ord(literal.n.nf.opnum)))
+assert sites
+for addr, op in sites:
+    nf = h.number_format_t(op)
+    nf.flags = ida_bytes.enum_flag()
+    nf.props = chr(h.NF_FIXED | h.NF_VALID)
+    nf.type_name = 'Choice'
+    cf.numforms[h.operand_locator_t(addr, op)] = nf
+cf.save_user_numforms()
+h.mark_cfunc_dirty({ea})
+""")
+                rows = findings()
+                if i < 2:
+                    assert len(rows) == 1 and str(values[i + 1:]) in rows[0]["evidence"]
+                else:
+                    assert not rows
+
+
 def test_switch_findings_follow_displayed_case_labels(build):
     with live_session(build("decomp_switch_labels")) as c:
         c.types(

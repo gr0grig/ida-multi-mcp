@@ -26,3 +26,14 @@ __declspec(dllexport) unsigned mixed_codes(char key, unsigned value)
 {
     switch (key) { ARMS(30, 31, ' ', '!', '"') }
 }
+
+#define COMPARE(name, a, b, c) \
+    __declspec(dllexport) unsigned name(int key, unsigned value) { \
+        volatile unsigned result = value; \
+        if (key == a) result += 5; \
+        if (key == b) result *= 7; \
+        if (key == c) result ^= 19; \
+        return result; \
+    }
+COMPARE(large_comparisons, 601, 701, 801)
+COMPARE(small_comparisons, 3, 5, 7)
