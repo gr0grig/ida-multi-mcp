@@ -336,6 +336,73 @@ def list_locals(
             "next_offset": end if end < len(vars_) else None}
 
 
+def _stack_use_page(cf, location, offset, limit):
+    """Report the ctree's binding at each occurrence and its native control-flow context."""
+    from bisect import bisect_right
+    import ida_gdl
+
+    h = ida_hexrays
+    variables = {i: (local_id(cf.entry_ea, v), v.name) for i, v in enumerate(cf.get_lvars())
+                 if v.location.compare(location) == 0}
+    flow = ida_gdl.FlowChart(ida_funcs.get_func(cf.entry_ea), flags=ida_gdl.FC_PREDS)
+    blocks = sorted(flow, key=lambda b: b.start_ea)
+    starts = [b.start_ea for b in blocks]
+    successors = {b.start_ea: [s.start_ea for s in b.succs()] for b in blocks}
+    context = {}
+    rows = []
+    total = 0
+
+    def block_context(ea):
+        index = bisect_right(starts, ea) - 1
+        if index < 0 or ea >= blocks[index].end_ea:
+            return None
+        block = blocks[index]
+        start = block.start_ea
+        if start not in context:
+            pending = list(successors[start])
+            visited = set()
+            while pending and start not in visited:
+                node = pending.pop()
+                if node not in visited:
+                    visited.add(node)
+                    pending.extend(successors.get(node, ()))
+            context[start] = {"start": hex(start), "predecessors": [hex(p.start_ea) for p in block.preds()],
+                              "in_cycle": start in visited}
+        return hex(start)
+
+    class Uses(h.ctree_visitor_t):
+        def visit_expr(self, e):
+            nonlocal total
+            if e.op != h.cot_var or e.v.idx not in variables:
+                return 0
+            total += 1
+            if not offset < total <= offset + limit:
+                return 0
+            parents = list(reversed(self.parents))
+            owner = next((p for p in parents if p.is_expr()), None)
+            addr = next((p.ea for p in [e, *parents] if p.ea != idaapi.BADADDR), None)
+            local, name = variables[e.v.idx]
+            role = "read"
+            if owner:
+                op = owner.cexpr
+                if op.op == h.cot_ref:
+                    role = "address"
+                elif h.is_assignment(op.op) and op.x.index == e.index:
+                    role = "write" if op.op == h.cot_asg else "read_write"
+                elif op.op in (h.cot_preinc, h.cot_predec, h.cot_postinc, h.cot_postdec):
+                    role = "read_write"
+            row = {"local_id": local, "name": name, "access": role, "ea": hex(addr) if addr is not None else None,
+                   "expression": ida_lines.tag_remove((owner.cexpr if owner else e).print1(cf))}
+            if addr is not None:
+                row["block"] = block_context(addr)
+            rows.append(row)
+            return 0
+
+    Uses(h.CV_PARENTS).apply_to(cf.body, None)
+    return {"uses": rows, "blocks": list(context.values()), "total": total,
+            "next_offset": offset + limit if offset + limit < total else None}
+
+
 def _assigned_stack_local(cf, site):
     """Match a whole stack slot, including its single offset-zero wrapper field."""
     matches = []
@@ -363,6 +430,8 @@ def split_stack_local(
     local: Annotated[str, "Exact local_id from list_locals for the reused stack slot"],
     at: Annotated[str, "Instruction address of the full-width assignment starting the new lifetime"],
     preview: Annotated[bool, "Return the verified result and restore the original settings"] = False,
+    use_offset: Annotated[int, "First ctree occurrence on each preview page"] = 0,
+    use_limit: Annotated[int, "Occurrences per page with local identity and control flow (1..200)"] = 40,
 ) -> dict:
     """Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.
 
@@ -370,6 +439,8 @@ def split_stack_local(
     split. Use the IDs with set_type or rename. A repeated split is idempotent.
     An unconfirmed split and a preview restore all prior local settings.
     """
+    if use_offset < 0 or not 1 <= use_limit <= 200:
+        raise IDAError("Expected use_offset >= 0 and use_limit in 1..200")
     cf = decompile_checked(parse_address(addr), fresh=True)
     cf.get_pseudocode()
     ea, site = cf.entry_ea, parse_address(at)
@@ -383,10 +454,13 @@ def split_stack_local(
     assigned, before = _assigned_stack_local(cf, site)
     if assigned.location.compare(var.location) != 0:
         raise IDAError("The assignment writes a different stack local")
+    usage = {"uses_before": _stack_use_page(cf, var.location, use_offset, use_limit)} if preview else {}
     if assigned.is_split_var() and assigned.defea == site:
+        if preview:
+            usage["uses_after"] = usage["uses_before"]
         return {"ok": True, "already_split": True, "at": hex(site),
                 "original": _local_row(ea, var), "new": _local_row(ea, assigned),
-                "assignment": before}
+                "assignment": before, **usage}
     if local_id(ea, assigned) != local or var.defea == site:
         raise IDAError("The assignment must start a new lifetime of the selected local")
 
@@ -409,6 +483,8 @@ def split_stack_local(
             raise IDAError("Fresh pseudocode did not confirm two distinct stack lifetimes")
         result = {"ok": True, "preview": preview, "at": hex(site), "before": before,
                   "assignment": after, "original": _local_row(ea, original), "new": _local_row(ea, new)}
+        if preview:
+            result.update(usage, uses_after=_stack_use_page(fresh, new.location, use_offset, use_limit))
         keep = not preview
         return result
     finally:

@@ -15,10 +15,17 @@ API __declspec(naked) int reused(void *first, void *second) {
         mov [ebp-8], eax
         mov eax, [ebp+12]
         mov [ebp-4], eax
+    again:
+        cmp dword ptr [ebp-8], 0
+        je use_slot
+        inc dword ptr [ebp-8]
+    use_slot:
         lea eax, [ebp-4]
         push eax
         call inspect
         add esp, 4
+        cmp eax, 7
+        je again
         add eax, [ebp-8]
         mov esp, ebp
         pop ebp

@@ -562,6 +562,12 @@ print((cf.get_lvars()[pair[0][1]].name, hex(pair[1][0]), hex(next(a for a, i in 
         preview = c.call("split_stack_local", **args, preview=True)
         assert preview["preview"] and preview["original"]["local_id"] == old["local_id"]
         assert preview["new"]["split_at"] == site and preview["new"]["local_id"] != old["local_id"]
+        usage = preview["uses_after"]
+        assert {u["local_id"] for u in usage["uses"]} == {old["local_id"], preview["new"]["local_id"]}
+        joins = {b["start"] for b in usage["blocks"] if len(b["predecessors"]) > 1 and b["in_cycle"]}
+        assert any(u["block"] in joins and u["local_id"] == preview["new"]["local_id"] for u in usage["uses"])
+        paged = c.call("split_stack_local", **args, preview=True, use_limit=1)["uses_after"]
+        assert paged["next_offset"] == 1 and paged["uses"] == usage["uses"][:1]
         assert locals_now() == before
         with pytest.raises(AssertionError, match="instruction head"):
             c.call("split_stack_local", **dict(args, at=hex(int(site, 16) + 1)))
