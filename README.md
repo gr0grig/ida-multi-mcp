@@ -23,7 +23,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 | `diff_before_after` | Request a unified diff with configurable context after applying a change. |
 | `find_bytes` | Handles IDA 9 search results, hex bytes, wildcards, quoted UTF-8 strings and `L"…"` UTF-16LE strings. Invalid patterns return an error without opening an IDA dialog. |
 | `find` | String and immediate searches use IDA’s compiled-pattern API. Invalid immediate values return an explicit error. |
-| `insn_query` | Accepts hexadecimal operand filters such as `"0x20"` and applies the requested `offset` and `count` when scanning instructions. |
+| `insn_query` | Search defined instructions across all chunks of a function, including shared tails. Match hexadecimal values, register numbers and memory displacements. Resume a limited scan with its cursor. |
 | `disasm` | Return the declared arguments and return type even when IDA cannot calculate their register or stack locations. Tested on TI C66x in both byte orders. |
 | `export_funcs` | With `format="c_header"`, typed functions use IDA’s C declaration printer, which places the function name correctly in the prototype. |
 | `get_string` | Reads NUL-terminated data with an explicit encoding and byte limit, including UTF-8, UTF-16LE and Windows-1251. This also works for addresses IDA has not marked as strings. |

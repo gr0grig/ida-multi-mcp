@@ -195,21 +195,24 @@ class InsnPattern(TypedDict, total=False):
     """Instruction pattern for operand search"""
 
     mnem: Annotated[str, "Instruction mnemonic to match"]
-    op0: Annotated[int, "Value to match in first operand"]
-    op1: Annotated[int, "Value to match in second operand"]
-    op2: Annotated[int, "Value to match in third operand"]
-    op_any: Annotated[int, "Value to match in any operand"]
-    func: Annotated[str, "Function address to scope the scan"]
+    op0: Annotated[int | str, "First operand value, integer or hexadecimal string"]
+    op1: Annotated[int | str, "Second operand value, integer or hexadecimal string"]
+    op2: Annotated[int | str, "Third operand value, integer or hexadecimal string"]
+    op_any: Annotated[int | str, "Match any operand value, integer or hexadecimal string"]
+    func: Annotated[str | int, "Function name or address to scope the scan"]
     segment: Annotated[str, "Segment name to scope the scan"]
-    start: Annotated[str, "Start address (hex/dec) to scope the scan"]
-    end: Annotated[str, "End address (hex/dec, exclusive) to scope the scan"]
+    start: Annotated[str | int, "Inclusive start address"]
+    end: Annotated[str | int, "Exclusive end address"]
     max_scan_insns: Annotated[
-        int, "Max instructions to scan (default: 200000, max: 2000000)"
+        int, "Item heads to inspect per request (default 500000, maximum 2000000)"
     ]
     allow_broad: Annotated[
         bool,
-        "Allow scans without scope (default: false). Use with care on large binaries.",
+        "Allow a global scan. Defaults to true for queries without a mnemonic.",
     ]
+    offset: Annotated[int, "Number of matches to skip"]
+    count: Annotated[int, "Maximum returned matches (default 500, maximum 5000)"]
+    resume_from: Annotated[str | int, "Inclusive address from next_cursor, within the original scope"]
 
 
 class NumberConversion(TypedDict, total=False):
@@ -646,7 +649,7 @@ def get_function(addr, *, raise_error=True):
 
     # Always report the canonical entry point: callers pass arbitrary
     # addresses inside the function (e.g. xref sources).
-    return Function(addr=hex(fn.start_ea), name=name, size=hex(fn.end_ea - fn.start_ea))
+    return Function(addr=hex(fn.start_ea), name=name, size=hex(ida_funcs.calc_func_size(fn)))
 
 
 def get_prototype(fn: ida_funcs.func_t) -> Optional[str]:

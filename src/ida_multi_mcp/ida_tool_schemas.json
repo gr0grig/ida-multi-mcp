@@ -2356,7 +2356,7 @@
   },
   {
     "name": "insn_query",
-    "description": "Search instructions by mnemonic and/or operand values within a function,\n    segment, or global scope. Uses existing scan infrastructure.\n    Example: {mnem: 'call', func: '0x401000'} or {mnem: 'syscall'}",
+    "description": "Search defined instruction heads by mnemonic and IDA operand value. Function scope includes all its chunks in address order. Merge next_cursor into the same query to continue after a page or scan limit, including empty pages. Example: {mnem: 'call', func: '0x401000'}.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2365,14 +2365,246 @@
             {
               "type": "array",
               "items": {
-                "type": "object"
+                "type": "object",
+                "properties": {
+                  "mnem": {
+                    "type": "string",
+                    "description": "Instruction mnemonic to match"
+                  },
+                  "op0": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "description": "First operand value, integer or hexadecimal string"
+                  },
+                  "op1": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "description": "Second operand value, integer or hexadecimal string"
+                  },
+                  "op2": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "description": "Third operand value, integer or hexadecimal string"
+                  },
+                  "op_any": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "description": "Match any operand value, integer or hexadecimal string"
+                  },
+                  "func": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ],
+                    "description": "Function name or address to scope the scan"
+                  },
+                  "segment": {
+                    "type": "string",
+                    "description": "Segment name to scope the scan"
+                  },
+                  "start": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ],
+                    "description": "Inclusive start address"
+                  },
+                  "end": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ],
+                    "description": "Exclusive end address"
+                  },
+                  "max_scan_insns": {
+                    "type": "integer",
+                    "description": "Item heads to inspect per request (default 500000, maximum 2000000)"
+                  },
+                  "allow_broad": {
+                    "type": "boolean",
+                    "description": "Allow a global scan. Defaults to true for queries without a mnemonic."
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "description": "Number of matches to skip"
+                  },
+                  "count": {
+                    "type": "integer",
+                    "description": "Maximum returned matches (default 500, maximum 5000)"
+                  },
+                  "resume_from": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ],
+                    "description": "Inclusive address from next_cursor, within the original scope"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
               }
             },
             {
-              "type": "object"
+              "type": "object",
+              "properties": {
+                "mnem": {
+                  "type": "string",
+                  "description": "Instruction mnemonic to match"
+                },
+                "op0": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "description": "First operand value, integer or hexadecimal string"
+                },
+                "op1": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "description": "Second operand value, integer or hexadecimal string"
+                },
+                "op2": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "description": "Third operand value, integer or hexadecimal string"
+                },
+                "op_any": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "description": "Match any operand value, integer or hexadecimal string"
+                },
+                "func": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Function name or address to scope the scan"
+                },
+                "segment": {
+                  "type": "string",
+                  "description": "Segment name to scope the scan"
+                },
+                "start": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Inclusive start address"
+                },
+                "end": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Exclusive end address"
+                },
+                "max_scan_insns": {
+                  "type": "integer",
+                  "description": "Item heads to inspect per request (default 500000, maximum 2000000)"
+                },
+                "allow_broad": {
+                  "type": "boolean",
+                  "description": "Allow a global scan. Defaults to true for queries without a mnemonic."
+                },
+                "offset": {
+                  "type": "integer",
+                  "description": "Number of matches to skip"
+                },
+                "count": {
+                  "type": "integer",
+                  "description": "Maximum returned matches (default 500, maximum 5000)"
+                },
+                "resume_from": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "description": "Inclusive address from next_cursor, within the original scope"
+                }
+              },
+              "required": [],
+              "additionalProperties": false
             }
           ],
-          "description": "Instruction pattern: mnem, op0, op1, op2, op_any, func, segment, offset, count"
+          "description": "One instruction pattern or a batch"
         }
       },
       "required": [

@@ -113,6 +113,7 @@ def test_instruction_query_calls_scanner_and_paginates():
         normalize_dict_list=lambda x:x if isinstance(x,list) else [x],
         _resolve_insn_scan_ranges=lambda p,allow_broad:([(0x1000,0x1004)],None),
         _decode_insn_at=lambda ea:insns.get(ea), _insn_mnem=lambda insn:insn,
+        ida_bytes=SimpleNamespace(get_flags=lambda ea: 1, is_code=bool),
         _next_head=lambda ea,end:ea+1,
         compact_whitespace=lambda x:x, get_function=lambda ea,raise_error:None,
         idaapi=SimpleNamespace(BADADDR=-1,is_loaded=lambda ea:True),

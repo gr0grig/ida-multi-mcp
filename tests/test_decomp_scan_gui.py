@@ -274,6 +274,56 @@ def build(tmp_path, monkeypatch):
     return compile_sample
 
 
+def test_insn_query_scopes_operands_and_continuations(build):
+    with live_session(build("insn_query_chunks")) as c:
+        owner, other, tail = (int(c.exports[n], 16) for n in ("owner", "other_owner", "shared_tail"))
+        addresses = ast.literal_eval(c.python(f"""
+import ida_funcs as f, idc, idautils
+start = {tail}
+end = f.get_func(start).end_ea
+assert f.del_func(start)
+for entry in ({owner}, {other}):
+    assert f.append_func_tail(f.get_func(entry), start, end), (hex(entry), hex(start), hex(end), list(idautils.Chunks(entry)))
+print(sorted(idautils.FuncItems({owner})))
+"""))
+
+        def query(**pattern):
+            page = c.call("insn_query", queries=pattern)[0]
+            assert "error" not in page, page
+            return page
+
+        for func in (owner, other):
+            (row,) = query(func=func, mnem="mov", op1="0x8")["matches"]
+            assert row["addr"] == hex(tail)
+            assert row["fn"]["addr"] == hex(func)
+            assert int(row["fn"]["size"], 16) == (14 if func == owner else 9)
+        # Both ECX as a register and [ECX] as a phrase have SDK value 1 on x86.
+        operand_hits = query(func=owner, mnem="mov", op1=1)["matches"]
+        assert {int(r["addr"], 16) for r in operand_hits} == {owner + 5, tail + 3}
+
+        cursor = {"offset": 1}
+        seen = []
+        empty_pages = 0
+        while cursor is not None:
+            page = query(func=owner, count=1, max_scan_insns=1, **cursor)
+            seen.extend(int(r["addr"], 16) for r in page["matches"])
+            empty_pages += not page["matches"]
+            previous = cursor
+            cursor = page["next_cursor"]
+            if cursor and "resume_from" in previous:
+                assert int(cursor["resume_from"], 16) > int(previous["resume_from"], 16)
+        assert empty_pages > 0 and seen == sorted(addresses)[1:]
+        # The immediate bytes inside MOV EDX, 11223344h can also be decoded
+        # as instructions when a range starts in the middle of that item.
+        assert not query(start=owner + 1, end=owner + 5)["matches"]
+        c.python(f"""
+import ida_bytes as b
+assert b.del_items({owner}, b.DELIT_SIMPLE, 5)
+assert b.create_byte({owner}, 5)
+""")
+        assert not query(start=owner, end=owner + 5)["matches"]
+
+
 def test_switch_findings_follow_displayed_case_labels(build):
     with live_session(build("decomp_switch_labels")) as c:
         c.types(

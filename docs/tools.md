@@ -44,6 +44,12 @@ Local, cross-instance binary code similarity — no cloud, no external service. 
 - **`similar_functions(instance_id, func, top_k=20, scope="binary"|"instances"|"all")`** — rank the most similar functions within the binary or across instances; returns a per-signal breakdown and confidence label.
 - **`compare_functions(a, b)`** — direct pairwise similarity between two functions (optionally across instances).
 
+## Searching instructions
+
+`insn_query` accepts a single pattern or a batch in `queries`. For example, `{"func":"worker","mnem":"push","op0":"0x8"}` finds pushes whose first operand has IDA value 8, including a displacement of 8. Registers and register phrases use the processor module's numeric IDs. Only defined instructions are eligible.
+
+Function scope includes all of its chunks in ascending address order. A match in a shared chunk identifies the requested function in `fn`. Its size includes the chunk. Use `count` to limit returned matches or `max_scan_insns` to limit inspected heads. If `next_cursor` is present, merge its fields into the original pattern to continue. An empty page can have a cursor. For a database-wide mnemonic query, set `allow_broad` to true.
+
 ## Reading strings by address
 
 Use `get_string` with an address from the disassembly or decompiler. For example, `get_string(instance_id="…", addrs="0x401000", encoding="utf-8", max_length=256)` reads up to 256 bytes looking for the terminator. Omit `encoding` to use IDA’s string information. With an explicit encoding, inspect the per-address error if decoding fails or the terminator falls outside the byte limit. See [the implementation](../src/ida_multi_mcp/ida_mcp/api_memory.py).

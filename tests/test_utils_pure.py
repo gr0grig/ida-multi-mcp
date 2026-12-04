@@ -157,11 +157,12 @@ class TestGetFunction:
         fn.end_ea = 0x401080
         fn.get_name.return_value = "sub_401000"
         utils.idaapi.get_func.return_value = fn
+        utils.ida_funcs.calc_func_size.return_value = 0xA0
 
         result = get_function(0x401034)  # address inside the function body
 
         assert result["addr"] == "0x401000"
-        assert result["size"] == "0x80"
+        assert result["size"] == "0xa0"
 
     def test_missing_function_returns_none_when_not_raising(self):
         utils.idaapi.get_func.return_value = None

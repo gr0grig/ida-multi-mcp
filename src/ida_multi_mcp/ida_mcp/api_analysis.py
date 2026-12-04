@@ -71,9 +71,13 @@ def _operand_value(insn: ida_ua.insn_t, i: int) -> int | None:
     op = insn.ops[i]
     if op.type == ida_ua.o_void:
         return None
-    if op.type in (ida_ua.o_mem, ida_ua.o_far, ida_ua.o_near):
+    if op.type in (ida_ua.o_mem, ida_ua.o_far, ida_ua.o_near, ida_ua.o_displ):
         return op.addr
-    return op.value
+    if op.type == ida_ua.o_reg:
+        return op.reg
+    if op.type == ida_ua.o_phrase:
+        return op.phrase
+    return op.value if op.type == ida_ua.o_imm else None
 
 
 def _operand_type(insn: ida_ua.insn_t, i: int) -> int:
@@ -1100,7 +1104,7 @@ def _resolve_insn_scan_ranges(pattern: dict, allow_broad: bool) -> tuple[list[tu
             func = idaapi.get_func(ea)
             if not func:
                 return [], f"Function not found at {func_addr}"
-            return [(func.start_ea, func.end_ea)], None
+            return sorted(idautils.Chunks(func.start_ea)), None
         except Exception as e:
             return [], str(e)
 
@@ -1162,25 +1166,19 @@ def _scan_insn_ranges(
     limit: int,
     offset: int,
     max_scan_insns: int,
-) -> tuple[list[str], bool, int, bool, int | None]:
+) -> tuple[list[str], int, bool, dict | None]:
     matches: list[str] = []
     skipped = 0
     scanned = 0
-    more = False
-    truncated = False
-    next_start: int | None = None
-
     for start_ea, end_ea in ranges:
         ea = start_ea
         while ea < end_ea:
             if scanned >= max_scan_insns:
-                truncated = True
-                next_start = ea
-                break
+                return matches, scanned, True, {"resume_from": hex(ea), "offset": offset - skipped}
 
             scanned += 1
 
-            insn = _decode_insn_at(ea)
+            insn = _decode_insn_at(ea) if ida_bytes.is_code(ida_bytes.get_flags(ea)) else None
             if insn is None:
                 ea = _next_head(ea, end_ea)
                 if ea == idaapi.BADADDR:
@@ -1215,21 +1213,16 @@ def _scan_insn_ranges(
             if match:
                 if skipped < offset:
                     skipped += 1
+                elif len(matches) == limit:
+                    return matches, scanned, False, {"resume_from": hex(ea), "offset": 0}
                 else:
                     matches.append(hex(ea))
-                    if len(matches) > limit:
-                        more = True
-                        matches = matches[:limit]
-                        break
 
             ea = _next_head(ea, end_ea)
             if ea == idaapi.BADADDR:
                 break
 
-        if more or truncated:
-            break
-
-    return matches, more, scanned, truncated, next_start
+    return matches, scanned, False, None
 
 
 # ============================================================================
@@ -1517,19 +1510,14 @@ def xref_query(
 @idasync
 @tool_timeout(120.0)
 def insn_query(
-    queries: Annotated[list[dict] | dict,
-        "Instruction pattern: mnem, op0, op1, op2, op_any, func, segment, offset, count"],
+    queries: Annotated[list[InsnPattern] | InsnPattern, "One instruction pattern or a batch"],
 ) -> list[dict]:
-    """Search instructions by mnemonic and/or operand values within a function,
-    segment, or global scope. Uses existing scan infrastructure.
-    Example: {mnem: 'call', func: '0x401000'} or {mnem: 'syscall'}"""
+    """Search defined instruction heads by mnemonic and IDA operand value. Function scope includes all its chunks in address order. Merge next_cursor into the same query to continue after a page or scan limit, including empty pages. Example: {mnem: 'call', func: '0x401000'}."""
     queries = normalize_dict_list(queries)
     results = []
 
     for pattern in queries:
         mnem = str(pattern.get("mnem", "")).strip().lower()
-        offset = max(0, pattern.get("offset", 0))
-        count = max(1, min(pattern.get("count", 500), 5000))
 
         op0 = pattern.get("op0")
         op1 = pattern.get("op1")
@@ -1537,34 +1525,48 @@ def insn_query(
         op_any = pattern.get("op_any")
 
         try:
+            offset = max(0, pattern.get("offset", 0))
+            count = max(1, min(pattern.get("count", 500), 5000))
+            scan_limit = max(1, min(pattern.get("max_scan_insns", 500_000), 2_000_000))
             op0, op1, op2, op_any = [int(value, 0) if isinstance(value, str) else value
                                     for value in (op0, op1, op2, op_any)]
-            ranges, range_error = _resolve_insn_scan_ranges(pattern, allow_broad=not mnem)
+            ranges, range_error = _resolve_insn_scan_ranges(
+                pattern, allow_broad=pattern.get("allow_broad", not mnem)
+            )
             if range_error:
                 results.append({"pattern": pattern, "error": range_error, "matches": []})
                 continue
 
-            matched_addrs, more, scanned, capped, total = _scan_insn_ranges(
+            if pattern.get("resume_from") is not None:
+                resume = parse_address(pattern["resume_from"])
+                ranges = [(max(start, resume), end) for start, end in ranges if end > resume]
+            matched_addrs, scanned, capped, cursor = _scan_insn_ranges(
                 ranges, mnem, op0, op1, op2, op_any,
-                limit=count, offset=offset, max_scan_insns=500_000,
+                limit=count, offset=offset, max_scan_insns=scan_limit,
             )
 
             matches = []
+            scope = pattern.get("func")
+            scoped_fn = get_function(parse_address(scope)) if scope is not None and matched_addrs else None
             for addr_hex in matched_addrs:
                 ea = int(addr_hex, 16)
                 matches.append({
                     "addr": addr_hex,
                     "disasm": compact_whitespace(idc.GetDisasm(ea)) if idaapi.is_loaded(ea) else None,
-                    "fn": get_function(ea, raise_error=False),
+                    "fn": scoped_fn or get_function(ea, raise_error=False),
                 })
 
             results.append({
                 "pattern": pattern,
                 "matches": matches,
                 "count": len(matches),
-                "more": more,
+                "more": cursor is not None,
+                "next_cursor": cursor,
+                "truncated": capped,
                 "scanned": scanned,
             })
+        except CancelledError:
+            raise
         except Exception as e:
             results.append({"pattern": pattern, "error": str(e), "matches": []})
 
