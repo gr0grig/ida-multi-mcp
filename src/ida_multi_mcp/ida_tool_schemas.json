@@ -2235,7 +2235,7 @@
   },
   {
     "name": "idb_save",
-    "description": "Save active IDB to disk, with no dialogs. Call after renaming, retyping,\n    or commenting to persist changes. Optionally specify a custom output path\n    to write a copy instead, leaving the open database untouched.",
+    "description": "Save active IDB to disk, with no dialogs. Call after renaming, retyping,\n    or commenting to persist changes. In-place saves keep IDA's working files\n    open for subsequent edits and saves, including sparse data. Specify a\n    different path to write an independent snapshot.",
     "inputSchema": {
       "type": "object",
       "properties": {

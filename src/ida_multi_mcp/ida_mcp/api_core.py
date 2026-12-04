@@ -1,5 +1,6 @@
 """Core API Functions - IDB metadata and basic queries"""
 
+import os
 import re
 import time
 from typing import Annotated, Optional
@@ -810,8 +811,9 @@ def idb_save(
     path: Annotated[str, "Optional destination path (default: current IDB path)"] = "",
 ) -> dict:
     """Save active IDB to disk, with no dialogs. Call after renaming, retyping,
-    or commenting to persist changes. Optionally specify a custom output path
-    to write a copy instead, leaving the open database untouched."""
+    or commenting to persist changes. In-place saves keep IDA's working files
+    open for subsequent edits and saves, including sparse data. Specify a
+    different path to write an independent snapshot."""
     try:
         requested = path.strip() if path else ""
         current = ida_loader.get_path(ida_loader.PATH_TYPE_IDB)
@@ -824,24 +826,19 @@ def idb_save(
         except Exception:
             is_gui = False
 
-        saving_copy = bool(requested) and requested != current
+        saving_copy = bool(requested) and (
+            not current or os.path.normcase(os.path.realpath(requested))
+            != os.path.normcase(os.path.realpath(current))
+        )
 
         if saving_copy:
-            # Explicit different destination: write a compressed snapshot and
-            # leave the live working files alone.
+            # Collect garbage when writing a separate packed snapshot.
             flags = getattr(ida_loader, "DBFL_COMP", 0)
             ok = bool(ida_loader.save_database(save_path, flags))
-        elif is_gui:
-            # In the GUI the open database is backed by loose .id0/.id1/.id2/
-            # .nam/.til files that IDA is actively using. Pass None for the
-            # in-place save IDA itself performs on Ctrl+W; handing it an
-            # explicit path takes the save-as route instead.
-            ok = bool(ida_loader.save_database(None, 0))
         else:
-            # Headless: nothing else holds the working files, so pack into one
-            # compressed database.
-            flags = getattr(ida_loader, "DBFL_KILL", 0) | getattr(ida_loader, "DBFL_COMP", 0)
-            ok = bool(ida_loader.save_database(save_path, flags))
+            # Both GUI and idalib own open working files. DBFL_KILL unlinks
+            # sparse .id2 storage that later snapshots still need to pack.
+            ok = bool(ida_loader.save_database(None, 0))
 
         result: dict = {
             "ok": ok,

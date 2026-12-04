@@ -899,6 +899,39 @@ def save_and_verify(c, path):
     assert result["ok"] and path.is_file(), result
 
 
+def test_repeated_in_place_saves_preserve_sparse_flags(build, tmp_path):
+    import shutil
+
+    src = build("decomp_packed_bits.cpp", "x86", native_entry="check_fixture")
+    saved = tmp_path / "source.i64"
+    with live_session(src) as c:
+        addr = c.exports["sparse_data"]
+        c.python(f"""import idaapi, ida_bytes as b, idc
+assert b.change_storage_type({addr}, {addr} + 4, idaapi.STT_MM) == 0
+assert idc.set_name({addr}, "sparseMarker")
+""")
+        c.declare("struct SparsePair { unsigned short first; unsigned short second; };")
+        c.edit("set_type", edits={"kind": "global", "addr": addr, "ty": "SparsePair"})
+        save_and_verify(c, saved)
+
+    read_sparse = f"""import ida_bytes as b, idc
+print((idc.get_name({addr}), b.get_item_size({addr}), idc.get_type({addr}), [b.get_full_flags({addr}+i) for i in range(4)]))
+"""
+    with live_session(saved) as c:
+        expected = ast.literal_eval(c.python(read_sparse))
+        assert expected[:2] == ("sparseMarker", 4) and all(expected[3])
+        assert expected[2].removeprefix("struct ") == "SparsePair"
+        for i, args in enumerate(({}, {"path": str(saved)})):
+            entry = c.exports["read_delta"]
+            assert c.call("set_comments", items={"addr": entry, "comment": f"Save {i}"})[0]["ok"]
+            assert c.call("idb_save", **args)["ok"]
+            snapshot = tmp_path / f"save-{i}.i64"
+            shutil.copyfile(saved, snapshot)
+            with live_session(snapshot) as copy:
+                assert ast.literal_eval(copy.python(read_sparse)) == expected
+                assert copy.python(f"import idc\nprint(idc.get_cmt({entry}, 0))") == f"Save {i}"
+
+
 def test_comments_preserve_orphans_and_unicode(build, tmp_path):
     src = build("decomp_callsite", "x86")
     saved = tmp_path / "comments.i64"
