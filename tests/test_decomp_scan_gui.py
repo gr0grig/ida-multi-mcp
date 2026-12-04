@@ -2154,6 +2154,20 @@ assert not (f.get_func({client.exports["do_x87"]}).flags & f.FUNC_NORET)
         verify_abi(c)
 
 
+def test_x87_control_word_requires_a_matching_store_on_every_path(build):
+    with live_session(build("decomp_x87_control")) as c:
+        for name in ("control", "conditional", "other_slot", "full_dword"):
+            addr = c.exports[name]
+            exact = c.scan(addrs=addr, kinds="uninitialized_local")["findings"]
+            assert len(exact) == 1 and "possibly undefined" in exact[0]["evidence"]
+            default = c.scan(addrs=addr)["findings"]
+            if name == "control":
+                assert exact[0]["status"] == "remnant" and "control word stored at" in exact[0]["evidence"]
+                assert all(row["rule"] != "uninitialized_local" for row in default)
+            else:
+                assert exact[0]["status"] == "review" and exact[0] in default
+
+
 def test_register_storage_slice_and_integer_address(build):
     with live_session(build("decomp_register_slice")) as c:
         c.types(rounded="__int64 __cdecl f(float input)",
