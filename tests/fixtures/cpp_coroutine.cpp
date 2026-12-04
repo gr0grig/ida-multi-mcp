@@ -3,6 +3,12 @@
 #include <cstring>
 #include <exception>
 
+#if defined(_MSC_VER)
+#define CORO_NOINLINE __declspec(noinline)
+#else
+#define CORO_NOINLINE __attribute__((noinline))
+#endif
+
 struct Task {
     struct promise_type {
         Task get_return_object() {
@@ -18,15 +24,23 @@ struct Task {
 
 volatile int observed;
 
-__attribute__((noinline)) Task sequence(int value) {
+CORO_NOINLINE Task sequence(int value) {
     observed = value;
     co_await std::suspend_always{};
     observed = value + 1;
 }
 
+#ifdef CORO_FOLD_FIXTURE
+CORO_NOINLINE Task twin(int value) {
+    observed = -value;
+    co_await std::suspend_always{};
+    observed = value + 5;
+}
+#endif
+
 namespace jobs {
 struct Worker {
-    __attribute__((noinline)) Task run(int);
+    CORO_NOINLINE Task run(int);
 };
 
 Task Worker::run(int seed) {
@@ -43,14 +57,14 @@ struct Callbacks {
     int state;
 };
 
-__attribute__((noinline)) void ordinary_step(Callbacks *obj) {
+CORO_NOINLINE void ordinary_step(Callbacks *obj) {
     if (obj->state) obj->release = nullptr;
     else obj->state = 1;
 }
 
-__attribute__((noinline)) void ordinary_release(Callbacks *obj) { delete obj; }
+CORO_NOINLINE void ordinary_release(Callbacks *obj) { delete obj; }
 
-__attribute__((noinline)) Callbacks *ordinary_factory() {
+CORO_NOINLINE Callbacks *ordinary_factory() {
     return new Callbacks{ordinary_step, ordinary_release, 0};
 }
 
@@ -73,6 +87,16 @@ int main() {
     std::memcpy(slots, frame, sizeof slots);
     std::printf("completed %p %p\n", slots[0], slots[1]);
     task.handle.destroy();
+
+#ifdef CORO_FOLD_FIXTURE
+    auto second = twin(7);
+    std::memcpy(slots, second.handle.address(), sizeof slots);
+    std::printf("twin %p %p\n", slots[0], slots[1]);
+    second.handle.resume();
+    second.handle.resume();
+    if (!second.handle.done() || observed != 12) return 4;
+    second.handle.destroy();
+#endif
 
     jobs::Worker worker;
     auto other = worker.run(49);

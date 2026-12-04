@@ -1,4 +1,4 @@
-"""Read named C++20 coroutine entry points and mapped frame headers on x86-64 ELF."""
+"""Read named C++20 coroutine entry points and mapped frame headers in ELF and Windows PE databases."""
 
 from itertools import islice
 import re
@@ -10,6 +10,7 @@ import ida_idaapi
 import ida_name
 import idautils
 
+from . import cpp_coroutine_pe
 from .cpp_rtti import read_pointer
 
 
@@ -59,6 +60,9 @@ def group(name):
 
 
 def function(ea):
+    pe_width = cpp_coroutine_pe.width()
+    if pe_width:
+        return cpp_coroutine_pe.function(ea, pe_width)
     name = ida_name.get_ea_name(ea)
     linked = group(name)
     if linked:
@@ -98,6 +102,9 @@ def instruction_candidate(ea):
 
 
 def frame(ea, include_candidates=False):
+    pe_width = cpp_coroutine_pe.width()
+    if pe_width:
+        return cpp_coroutine_pe.frame(ea, pe_width)
     if ea % 8 or not supported():
         return None
     destroy = read_pointer(ea + 8, 8)

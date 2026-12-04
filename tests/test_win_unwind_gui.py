@@ -1,6 +1,5 @@
 """Cross-check Windows C++ exception metadata against native execution and the linker."""
 
-import os
 import re
 
 import pytest
@@ -33,6 +32,7 @@ def link_symbols(folder):
         ("clang-cl6-x64", (), "msvc_fh3"),
         ("msvc141-x64", (), "msvc_fh3"),
         ("clang-cl-x64", (), "msvc_fh3"),
+        ("clang-cl23-x64", (), "msvc_fh3"),
         ("msvc-x64", ("/d2FH4-",), "msvc_fh3"),
         ("msvc-x64", (), "msvc_fh4"),
     ],
@@ -209,8 +209,10 @@ def test_windows_cpp_exceptions(case, flags, model, tmp_path, monkeypatch):
         "clang-cl6-x86",
         "clang-cl6-x64",
         "clang-cl-x86",
+        "clang-cl23-x86",
         "clang-cl39-x64",
         "clang-cl-x64",
+        "clang-cl23-x64",
         "msvc-x86",
         "msvc-x64",
     ],
@@ -310,9 +312,11 @@ def test_windows_throw_info(case, tmp_path, monkeypatch):
         ("clang-cl39-x86", 3, False),
         ("clang-cl6-x86", 3, False),
         ("clang-cl-x86", 3, False),
+        ("clang-cl23-x86", 3, False),
         ("msvc141-x86", 3, True),
         ("msvc-x86", 3, True),
         ("clang-cl-x86", 3, True),
+        ("clang-cl23-x86", 3, True),
     ],
 )
 def test_windows_x86_frame_info(case, version, buffer, tmp_path, monkeypatch):
@@ -471,7 +475,10 @@ def test_windows_x86_frame_info(case, version, buffer, tmp_path, monkeypatch):
         "msvc-x64",
         "clang-cl6-x86",
         "clang-cl6-x64",
+        "clang-cl-x86",
         "clang-cl-x64",
+        "clang-cl23-x86",
+        "clang-cl23-x64",
     ],
 )
 @pytest.mark.parametrize("model", ["vmb", "vmg"])
@@ -654,7 +661,10 @@ def test_windows_member_pointer_evidence_requires_valid_bytes(tmp_path, monkeypa
         "clang-cl39-x86",
         "clang-cl6-x86",
         "clang-cl6-x64",
+        "clang-cl-x86",
         "clang-cl-x64",
+        "clang-cl23-x86",
+        "clang-cl23-x64",
     ],
 )
 @pytest.mark.parametrize("model", ["vmb", "vmg"])
@@ -776,7 +786,10 @@ def test_windows_data_member_pointer(case, model, tmp_path, monkeypatch):
         "wdk71-x64",
         "msvc-x64",
         "clang-cl6-x86",
+        "clang-cl-x86",
         "clang-cl-x64",
+        "clang-cl23-x86",
+        "clang-cl23-x64",
     ],
 )
 def test_windows_pointers_to_callback_array_and_method_fields(
