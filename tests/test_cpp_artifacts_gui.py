@@ -121,6 +121,8 @@ CASES = (
     "clang23-x64-elf-no-rtti",
     "clang23-x64-elf-relative-backward",
     "clang23-x64-elf-relative-pie-stripped",
+    "nvhpc26-x64-elf",
+    "nvhpc26-x64-elf-pie-stripped",
     "icpx26-x64-elf",
     "icpx26-x64-elf-pie-stripped",
     "icpx26-x64-elf-no-rtti",
@@ -432,6 +434,7 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
             "clang19",
             "clang22",
             "clang23",
+            "nvhpc26",
             "icpx26",
             "gcc15",
             "gcc16",
@@ -467,7 +470,7 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
                 *wsl,
                 compiler,
                 "-O1",
-                "-fno-inline",
+                "-Mnoautoinline" if family == "nvhpc26" else "-fno-inline",
                 *(
                     ["-march=armv7-a", "-mfpu=vfpv3-d16", ARM32[case][1]]
                     if case in ARM32
@@ -487,7 +490,7 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
             compiler
             if cross
             or relative_flags
-            or family in ("gcc15", "gcc16", "clang22", "clang23", "icpx26")
+            or family in ("gcc15", "gcc16", "clang22", "clang23", "icpx26", "nvhpc26")
             else "g++"
         )
         intel_lib = (
@@ -500,6 +503,7 @@ def compile_fixture(case, folder, *, src=None, compiler_flags=(), linker_flags=(
                 *wsl,
                 linker,
                 *lld,
+                *(["-fPIE"] if family == "nvhpc26" and "pie" in case else []),
                 "-pie" if "pie" in case else "-no-pie",
                 *(["-static"] if case == "musl32-elf" else []),
                 "fixture.o",

@@ -13,7 +13,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def compile_elf(compiler, stripped, tmp_path, source):
+def compile_elf(compiler, stripped, tmp_path, source, runtime_args=()):
     settings = ["CPP_WSL_DISTRO"]
     arm = compiler.endswith("-arm")
     if arm:
@@ -24,7 +24,15 @@ def compile_elf(compiler, stripped, tmp_path, source):
     )
     if open64:
         settings.append(open64)
-    if compiler in ("clang35", "clang22", "clang23", "icpx26", "gcc15", "gcc16"):
+    if compiler in (
+        "clang35",
+        "clang22",
+        "clang23",
+        "icpx26",
+        "nvhpc26",
+        "gcc15",
+        "gcc16",
+    ):
         settings.append("CPP_WSL_" + compiler.upper())
     if stripped:
         settings.append("CPP_LLVM_BIN")
@@ -60,14 +68,14 @@ def compile_elf(compiler, stripped, tmp_path, source):
         driver_path = "clang++" if compiler == "clang" else "g++"
         if arm:
             driver_path = os.environ[driver]
-        elif compiler in ("clang22", "clang23", "icpx26", "gcc15", "gcc16"):
+        elif compiler in ("clang22", "clang23", "icpx26", "nvhpc26", "gcc15", "gcc16"):
             driver_path = os.environ["CPP_WSL_" + compiler.upper()]
         run(
             [
                 *wsl,
                 driver_path,
                 "-O1",
-                "-fno-inline",
+                "-Mnoautoinline" if compiler == "nvhpc26" else "-fno-inline",
                 "-no-pie",
                 "-fno-pie",
                 *(["-mthumb"] if arm else []),
@@ -82,7 +90,7 @@ def compile_elf(compiler, stripped, tmp_path, source):
         if arm
         else []
     )
-    output = run([*wsl, *runner, "./fixture"], tmp_path).splitlines()
+    output = run([*wsl, *runner, "./fixture", *runtime_args], tmp_path).splitlines()
     symbols = {
         parts[2].split("@", 1)[0]: int(parts[0], 16)
         for line in run(
@@ -112,6 +120,7 @@ def compile_elf(compiler, stripped, tmp_path, source):
         "clang22",
         "clang23",
         "icpx26",
+        "nvhpc26",
         "clang35",
         "open64",
         "open64-424",
@@ -143,12 +152,13 @@ def test_static_destructor_registration(compiler, stripped, tmp_path, monkeypatc
             assert registration["registration_api"] == (
                 "aeabi_atexit" if compiler == "gcc-arm" else "cxa_atexit"
             ), registration
-            # For this class the complete and base destructors share a body. Clang
-            # ARM emits only D2. Require it to agree with D1 whenever both exist.
+            # Static objects use the complete destructor. NVIDIA emits separate D1
+            # and D2 entries. Clang ARM exposes only the shared D2 symbol.
             destructor = (
-                symbols.get("_ZN7TrackedD2Ev", symbols.get("_ZN7TrackedD1Ev")) & mask
+                symbols.get("_ZN7TrackedD1Ev", symbols.get("_ZN7TrackedD2Ev")) & mask
             )
-            assert symbols.get("_ZN7TrackedD1Ev", destructor) & mask == destructor
+            if compiler != "nvhpc26":
+                assert symbols.get("_ZN7TrackedD2Ev", destructor) & mask == destructor
             local = f"_ZZ{len(func)}{func}E8instance"
             instances = [
                 addr
@@ -232,6 +242,7 @@ ida_bytes.patch_byte(load + 2, 0xc6)  # Write RSI instead of the first argument 
         "clang22",
         "clang23",
         "icpx26",
+        "nvhpc26",
         "clang35",
         "open64",
         "open64-424",
@@ -240,8 +251,17 @@ ida_bytes.patch_byte(load + 2, 0xc6)  # Write RSI instead of the first argument 
     ],
 )
 def test_itanium_throw_arguments(compiler, stripped, tmp_path, monkeypatch):
-    symbols, output = compile_elf(compiler, stripped, tmp_path, "itanium_throw.cpp")
-    assert output == ["31 43 11 17 1 53"]
+    # The NVIDIA host build terminates at the direct ABI call. Its ordinary
+    # throw/catch paths run, and the original dynamic call site remains in the ELF.
+    language_only = compiler == "nvhpc26"
+    symbols, output = compile_elf(
+        compiler,
+        stripped,
+        tmp_path,
+        "itanium_throw.cpp",
+        runtime_args=("--language-throws",) if language_only else (),
+    )
+    assert output == (["31 43 11 17 1"] if language_only else ["31 43 11 17 1 53"])
     monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
     mask = ~1 if compiler.endswith("-arm") else -1
     saved = tmp_path / "throw.i64"

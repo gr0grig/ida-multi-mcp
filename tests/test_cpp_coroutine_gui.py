@@ -32,6 +32,7 @@ def build(compiler, tmp_path, pie=False, optimization="-O2", extra_flags=()):
             *wsl,
             os.environ[compiler],
             "-std=c++20",
+            *(["-fcoroutines"] if compiler == "CPP_WSL_NVHPC26" else []),
             optimization,
             *extra_flags,
             *(["-fPIE", "-pie"] if pie else ["-fno-pie", "-no-pie"]),
@@ -54,7 +55,7 @@ def build(compiler, tmp_path, pie=False, optimization="-O2", extra_flags=()):
     return wsl, states, symbols
 
 
-@pytest.mark.parametrize("compiler", COMPILERS)
+@pytest.mark.parametrize("compiler", [*COMPILERS, "CPP_WSL_NVHPC26"])
 def test_coroutine_entries(compiler, tmp_path, monkeypatch):
     _, states, symbols = build(compiler, tmp_path)
     resume, destroy = states["suspended"]

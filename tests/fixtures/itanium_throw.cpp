@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 #include <cxxabi.h>
 #include <typeinfo>
 #ifdef __OPENCC__
@@ -34,12 +35,16 @@ extern "C" __attribute__((noinline)) void raise_dynamic(int n, std::type_info *t
   __cxxabiv1::__cxa_throw(storage, type, cleanup);
 }
 
-int main() {
+int main(int argc, char **argv) {
   int object = 0, number = 0, a = 0, b = 0;
   try { raise_object(); } catch (const Error &e) { object = e.value; }
   try { raise_number(); } catch (int n) { number = n; }
   try { raise_choice(true); } catch (const A &e) { a = e.value; }
   try { raise_choice(false); } catch (const B &e) { b = e.value; }
+  if (argc == 2 && strcmp(argv[1], "--language-throws") == 0) {
+    printf("%d %d %d %d %d\n", object, number, a, b, destroyed);
+    return object != 31 || number != 43 || a != 11 || b != 17 || destroyed != 1;
+  }
   int dynamic = 0;
   try { raise_dynamic(53, const_cast<std::type_info *>(&typeid(int)), 0); }
   catch (int n) { dynamic = n; }
