@@ -614,7 +614,8 @@ def _function_signature(signature):
 def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
     """Apply function, global, local, stack or named field types. Field edits require expected_type.
 
-    Global edits return the resolved address and current name. If addr and name
+    Global edits require a data item start or an undefined data address. They
+    reject external function entries. Results include the address and name. If addr and name
     resolve to different objects, the edit fails before applying the type.
     A function signature can also annotate a named, unbacked address in a code
     or external segment when the implementation lives in a different module.
@@ -722,6 +723,12 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
                     raise ValueError(f"Global {name!r} is at {named_ea:#x}, not {ea:#x}")
                 if not idaapi.getseg(ea) or ida_bytes.is_code(ida_bytes.get_flags(ea)):
                     raise ValueError(f"Expected a mapped data address at {ea:#x}")
+                head = ida_bytes.get_item_head(ea)
+                if head != ea:
+                    raise ValueError(f"{ea:#x} is inside the item starting at {head:#x}")
+                current_type = ida_typeinf.tinfo_t()
+                if ida_nalt.get_tinfo(current_type, ea) and current_type.is_func():
+                    raise ValueError(f"{ea:#x} has a function declaration; use kind=function")
 
                 tif = get_type_by_name(edit["ty"])
                 success = ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE)

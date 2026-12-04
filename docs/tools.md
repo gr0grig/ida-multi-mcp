@@ -117,6 +117,8 @@ For example, if the result names `field Hooks.run` and the callback implementati
 
 Pass a prototype returned by `export_funcs(format="prototypes")` directly to a `kind=function` edit, including nested callback types. A named C declaration is also accepted. For a function implemented in another image, the edit can store its verified signature at a named, unbacked address in a code or external segment. The result includes `external: true`. The external symbol persists when the database is reopened.
 
+A `kind=global` type edit accepts the start of a data item or an undefined mapped address. For an address inside an existing item, the error reports its start. Use `kind=field` to change the type of a named structure member. An external function declaration also requires `kind=function`.
+
 `set_comments` writes the disassembly comment and attempts to mirror it in Hex-Rays. Check the per-item `disassembly` and `decompiler` flags for the result. Unrelated orphaned comments survive placement and clearing. `append_comments` with `scope="line"` appends to the disassembly comment only. Use `scope="func"` for a function comment. Repeating an existing single line is skipped by default.
 
 When a shared pointer serves multiple callback prototypes, use `set_type` with `{"kind":"callsite","addr":"0x401020","ty":"Callback"}` in `edits`. Supply the address of the single-operand indirect call instruction. The tool verifies the callee type against the decompiled expression and returns the expression and actual argument count. If verification fails it restores the previous operand type. The [live tests](../tests/test_decomp_scan_gui.py) cover two calls through the same union on x86 and x64 and check the saved database after reopening it.

@@ -509,15 +509,25 @@ assert ida_nalt.set_tinfo(0x30000040, ida_typeinf.tinfo_t("void *"))
         assert rows[0]["external"] and rows[0]["ok"]
         assert all(r.get("error") for r in rows[1:])
         c.edit("set_type", edits={"kind": "function", "addr": "0x30000010", "signature": signature})
+        code = c.python(f"""import idautils, ida_bytes
+print(hex(next(e for e in idautils.FuncItems({c.exports['raw_value']})
+               if ida_bytes.get_item_size(e) >= 2)))
+""")
+        for ea in (int(code, 16) + 1, 0x30000021, 0x30000010):
+            rejected = c.call("set_type", edits={"kind": "global", "addr": hex(ea), "ty": "int"})
+            assert rejected[0].get("error") and not rejected[0].get("ok"), rejected
+        c.edit("set_type", edits={"kind": "global", "addr": "0x30000020", "ty": "unsigned int"})
         save_and_verify(c, saved)
     with live_session(saved) as c:
-        c.python("""import ida_nalt, ida_funcs, ida_typeinf, ida_bytes
+        c.python(f"""import ida_nalt, ida_funcs, ida_typeinf, ida_bytes
 ea = 0x30000010
 t = ida_typeinf.tinfo_t()
 assert ida_nalt.get_tinfo(t, ea) and ida_nalt.is_userti(ea)
 assert t.is_func() and t.is_vararg_cc()
 assert not ida_bytes.is_loaded(ea) and not ida_funcs.get_func(ea)
-assert not ida_nalt.is_userti(0x30000020) and not ida_nalt.is_userti(0x30000030)
+assert ida_nalt.is_userti(0x30000020) and not ida_nalt.is_userti(0x30000030)
+assert ida_bytes.get_item_head({code}+1) == {code} and not ida_nalt.get_tinfo(t, {code}+1)
+assert ida_bytes.get_item_head(0x30000021) == 0x30000020 and not ida_nalt.get_tinfo(t, 0x30000021)
 assert ida_nalt.get_tinfo(t, 0x30000040) and t.is_ptr()
 """)
 
