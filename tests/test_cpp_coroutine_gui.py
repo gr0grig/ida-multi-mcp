@@ -11,10 +11,16 @@ from test_decomp_scan_gui import FIXTURES, LIVE_IDA, live_session, save_and_veri
 pytestmark = pytest.mark.skipif(
     not LIVE_IDA, reason="requires IDA_HEADLESS=1 or IDA_GUI"
 )
-COMPILERS = ["CPP_WSL_CLANG22", "CPP_WSL_CLANG23", "CPP_WSL_GCC15", "CPP_WSL_GCC16"]
+COMPILERS = [
+    "CPP_WSL_CLANG22",
+    "CPP_WSL_CLANG23",
+    "CPP_WSL_ICPX26",
+    "CPP_WSL_GCC15",
+    "CPP_WSL_GCC16",
+]
 
 
-def build(compiler, tmp_path, pie=False, optimization="-O2"):
+def build(compiler, tmp_path, pie=False, optimization="-O2", extra_flags=()):
     if not os.environ.get(compiler):
         pytest.skip("set " + compiler)
     wsl = ["wsl", "-d", os.environ.get("CPP_WSL_DISTRO", "Ubuntu"), "--exec"]
@@ -27,6 +33,7 @@ def build(compiler, tmp_path, pie=False, optimization="-O2"):
             os.environ[compiler],
             "-std=c++20",
             optimization,
+            *extra_flags,
             *(["-fPIE", "-pie"] if pie else ["-fno-pie", "-no-pie"]),
             src,
             "-o",
@@ -261,3 +268,95 @@ def test_stripped_coroutine(compiler, pie, optimization, tmp_path, monkeypatch):
             assert not (row.get("kind") or row.get("role") or "").startswith(
                 "coroutine"
             )
+
+
+@pytest.mark.parametrize(
+    "compiler", ["CPP_WSL_CLANG22", "CPP_WSL_CLANG23", "CPP_WSL_ICPX26"]
+)
+def test_coroutine_auxiliary_entries(compiler, tmp_path, monkeypatch):
+    _, states, symbols = build(
+        compiler, tmp_path, optimization="-O0", extra_flags=["-DCORO_SECOND_AWAIT"]
+    )
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "registry.json"))
+    saved = tmp_path / "wrappers.i64"
+
+    def verify(client):
+        for stem, state in (
+            ("_Z8sequencei", "suspended"),
+            ("_ZN4jobs6Worker3runEi", "other"),
+        ):
+            resume, destroy = states[state]
+            assert (
+                resume == symbols[stem + ".resume"]
+                and destroy == symbols[stem + ".destroy"]
+            )
+            names = [
+                "cleanup",
+                "__await_suspend_wrapper__init",
+                "__await_suspend_wrapper__await",
+                "__await_suspend_wrapper__final",
+            ]
+            if state == "suspended":
+                names.append("__await_suspend_wrapper__await2")
+            for suffix in names:
+                ea = hex(symbols[stem + "." + suffix])
+                expected = (
+                    "coroutine_cleanup"
+                    if suffix == "cleanup"
+                    else "coroutine_await_suspend_wrapper"
+                )
+                sym = client.call("cpp_evidence", addr=ea, scope="symbols")
+                assert (
+                    sym.get("kind") == expected
+                    and sym["evidence"] == "coroutine_helper_reference"
+                ), sym
+                assert (
+                    sym["ramp"] == hex(symbols[stem])
+                    and sym["resume"] == hex(resume)
+                    and sym["destroy"] == hex(destroy)
+                )
+                ref = int(sym["reference_ea"], 16)
+                owner = int(sym["referencing_entry"], 16)
+                assert owner in (symbols[stem], resume, destroy)
+                assert (
+                    int(
+                        client.python(
+                            f"import ida_funcs\nprint(ida_funcs.get_func({ref}).start_ea)"
+                        )
+                    )
+                    == owner
+                )
+                if suffix == "cleanup":
+                    assert sym["cleanup"] == ea and owner == symbols[stem]
+                else:
+                    assert sym["suspend_phase"] == suffix.split("__")[-1].rstrip(
+                        "0123456789"
+                    )
+                assert (
+                    client.call("cpp_evidence", addr=ea, scope="function")["role"]
+                    == expected
+                )
+                assert (
+                    client.call("cpp_evidence", scope="symbols", start=ea, count=1)[
+                        "symbols"
+                    ][0]["kind"]
+                    == expected
+                )
+
+    with live_session(tmp_path / "fixture", load_exports=False) as client:
+        verify(client)
+        save_and_verify(client, saved)
+    with live_session(saved, load_exports=False) as client:
+        verify(client)
+        # Borrow the other coroutine's real symbol name. The references still
+        # lead only to the original owner, so both helper kinds must be rejected.
+        for suffix in (".cleanup", ".__await_suspend_wrapper__await"):
+            first = symbols["_Z8sequencei" + suffix]
+            other_name = "_ZN4jobs6Worker3runEi" + suffix
+            other = symbols[other_name]
+            client.python(
+                f"import ida_name\nassert ida_name.set_name({other},'')\nassert ida_name.set_name({first},{other_name!r},ida_name.SN_CHECK)"
+            )
+            assert not client.call("cpp_evidence", addr=hex(first), scope="symbols")[
+                "recognized"
+            ]

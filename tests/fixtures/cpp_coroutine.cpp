@@ -28,6 +28,10 @@ CORO_NOINLINE Task sequence(int value) {
     observed = value;
     co_await std::suspend_always{};
     observed = value + 1;
+#ifdef CORO_SECOND_AWAIT
+    co_await std::suspend_always{};
+    observed = value + 2;
+#endif
 }
 
 #ifdef CORO_FOLD_FIXTURE
@@ -83,7 +87,13 @@ int main() {
     task.handle.resume();
     if (observed != 41 || task.handle.done()) return 1;
     task.handle.resume();
+#ifdef CORO_SECOND_AWAIT
+    if (observed != 42 || task.handle.done()) return 2;
+    task.handle.resume();
+    if (observed != 43 || !task.handle.done()) return 2;
+#else
     if (observed != 42 || !task.handle.done()) return 2;
+#endif
     std::memcpy(slots, frame, sizeof slots);
     std::printf("completed %p %p\n", slots[0], slots[1]);
     task.handle.destroy();

@@ -59,11 +59,56 @@ def group(name):
     return dict(ramp=hex(ramp), resume=hex(resume), destroy=hex(destroy))
 
 
+def auxiliary(name):
+    """Match LLVM cleanup and suspension wrappers to their actual referencing group."""
+    if not name.startswith("_Z") or "." not in name:
+        return None
+    stem, suffix = name.rsplit(".", 1)
+    if suffix == "cleanup":
+        kind = "coroutine_cleanup"
+        phase = None
+    else:
+        match = re.fullmatch(
+            r"__await_suspend_wrapper__(init|final|await)([0-9]*)", suffix
+        )
+        if not match:
+            return None
+        kind = "coroutine_await_suspend_wrapper"
+        phase = match[1]
+    core = group(stem + ".resume")
+    ea = _entry(name) if core else None
+    if ea is None or hex(ea) in core.values():
+        return None
+    owners = {int(core["ramp"], 16)}
+    if phase is not None:
+        owners.update(int(core[role], 16) for role in ("resume", "destroy"))
+    refs = idautils.DataRefsTo(ea) if phase is None else idautils.CodeRefsTo(ea, False)
+    for site in islice(refs, 128):
+        f = ida_funcs.get_func(site)
+        if f and f.start_ea in owners:
+            info = dict(
+                kind=kind,
+                evidence="coroutine_helper_reference",
+                **core,
+                reference_ea=hex(site),
+                referencing_entry=hex(f.start_ea),
+            )
+            if phase:
+                info.update(suspend_phase=phase)
+            else:
+                info.update(cleanup=hex(ea))
+            return info
+    return None
+
+
 def function(ea):
     pe_width = cpp_coroutine_pe.width()
     if pe_width:
         return cpp_coroutine_pe.function(ea, pe_width)
     name = ida_name.get_ea_name(ea)
+    helper = auxiliary(name)
+    if helper:
+        return helper
     linked = group(name)
     if linked:
         role = "destroy" if name.endswith(".destroy") else "resume"
