@@ -588,8 +588,12 @@ def _set_callsite_group(edits):
             cf = trees[entry]
             calls = [item.cexpr for item in cf.treeitems
                      if item.ea == ea and item.op == ida_hexrays.cot_call]
-            if (len(calls) != 1 or not calls[0].x.type.is_funcptr() or
-                    not calls[0].x.type.get_pointed_object().equals_to(pointer.get_pointed_object())):
+            # A direct callee expression can retain the shared entry prototype.
+            # The argument list carries the signature used at this call site.
+            stored = ida_typeinf.tinfo_t()
+            if (len(calls) != 1 or not ida_nalt.get_op_tinfo(stored, ea, 0)
+                    or not stored.equals_to(pointer)
+                    or not calls[0].a.functype.equals_to(pointer.get_pointed_object())):
                 raise ValueError(f"Fresh pseudocode did not confirm the requested call operand type at {ea:#x}")
             results.append({"edit": edit, "ok": True, "addr": hex(ea), "type": str(pointer),
                             "applied": not edit.get("preview"), "argument_count": calls[0].a.size(),

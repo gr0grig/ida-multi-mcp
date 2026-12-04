@@ -34,6 +34,13 @@ def test_atomic_direct_callsite_types_preview_rollback_and_reopen(build, tmp_pat
         sites = c.python(f"import idautils,idc\nprint(' '.join(hex(e) for e in idautils.FuncItems({entry}) if idc.print_insn_mnem(e)=='call'))").split()
         assert len(sites) == 2
         edits = [dict(kind="callsite", addr=site, ty="WishUnary") for site in sites]
+        # The direct entry returns a signed int. Only these calls return unsigned.
+        for site in sites:
+            entry = c.python(f"import idautils\nprint(hex(next(idautils.CodeRefsFrom({site}, False))))")
+            c.edit("set_type", edits=dict(kind="function", addr=entry, signature="int __cdecl f(int x)"))
+        c.declare("typedef unsigned (__cdecl *WishUnsignedUnary)(int);")
+        edits = [dict(e, ty="WishUnsignedUnary") for e in edits]
+        c.types(separate_caller="int __cdecl f(int controlValue)")
         original = c.code("separate_caller")
         def stored():
             return c.python("import ida_nalt as n,ida_typeinf as t\nprint([n.get_op_tinfo(t.tinfo_t(),e,0) for e in "+str([int(s,16) for s in sites])+"])")
