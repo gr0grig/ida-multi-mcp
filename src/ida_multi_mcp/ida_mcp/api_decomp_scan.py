@@ -994,15 +994,13 @@ class Inspection:
             if "callback_prototype" in self.selected and (
                 e.y.type.is_funcptr() or right.type.is_funcptr() or right.type.is_func()
             ):
-                target = _bare(right.x) if right.op == hx.cot_ref else right
-                expected = (
-                    _declared_type(target.obj_ea) if target.op == hx.cot_obj else None
-                )
-                if expected is not None and not (
-                    expected.is_func() or expected.is_funcptr()
+                source, expected = self.callback_storage(right)
+                if expected is not None and (
+                    not (expected.is_func() or expected.is_funcptr())
+                    or (right.op == hx.cot_call and expected.get_final_type_name() == "FARPROC")
                 ):
                     expected = None
-                self.check_callback(left, e, expected)
+                self.check_callback(left, e, expected, assigned_from=source)
             if left.op == hx.cot_var:
                 self.writes.add(left.v.idx)
                 if right.op in (hx.cot_call, hx.cot_ref):
@@ -1238,7 +1236,7 @@ class Inspection:
             return subject, None
         return subject, ida_typeinf.tinfo_t(declared)
 
-    def check_callback(self, expr, use, expected=None):
+    def check_callback(self, expr, use, expected=None, *, assigned_from=""):
         subject, declared = self.callback_storage(expr)
         if not subject:
             return
@@ -1247,7 +1245,10 @@ class Inspection:
                 _target_type(expected)
             ):
                 return
-            evidence = f"Applied type for {subject} is {declared}. This callback use requires {expected}"
+            if assigned_from:
+                evidence = f"Destination {subject} has type {declared}. Assigned {assigned_from} has type {expected}"
+            else:
+                evidence = f"Applied type for {subject} is {declared}. This callback use requires {expected}"
         else:
             evidence = (
                 f"{subject} used as a callback without an applied callable prototype"
@@ -1485,7 +1486,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. untyped_constant displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0

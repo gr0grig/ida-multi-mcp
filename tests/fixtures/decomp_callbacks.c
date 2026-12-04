@@ -26,7 +26,10 @@ API int forward_callback(Invoker invoke, Callback cb, const Job *job, int value)
     return invoke(cb, job, value) + 1;
 }
 API void wire_default(Hooks *hooks) { hooks->run = accumulate; }
+API void wire_argument(Hooks *hooks, Callback cb) { hooks->run = cb; }
+API void wire_member(Hooks *hooks, const Hooks *source) { hooks->run = source->run; }
 API Callback choose_callback(unsigned choose) { return choose ? accumulate : subtract; }
+API void wire_factory(Hooks *hooks, unsigned choose) { hooks->run = choose_callback(choose); }
 API int via_factory(unsigned choose, const Job *job, int value) {
     return choose_callback(choose)(job, value) + 8;
 }
@@ -46,5 +49,11 @@ int __cdecl check_fixture(void) {
     if (forward_callback(via_argument, subtract, &job, 3) != 19) return 8;
     wire_default(&hooks);
     if (via_member(&hooks, &job, 3) != 26 || via_factory(0, &job, 3) != 25) return 6;
+    Hooks source = {0, 0};
+    wire_argument(&source, subtract);
+    wire_member(&hooks, &source);
+    if (via_member(&hooks, &job, 3) != 20) return 9;
+    wire_factory(&hooks, 1);
+    if (via_member(&hooks, &job, 3) != 26) return 10;
     return ordinary_scalar(4) == 10 ? 0 : 5;
 }

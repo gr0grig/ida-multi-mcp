@@ -1982,6 +1982,14 @@ def test_restore_callback_prototypes(build, tmp_path, architecture, optimization
             },
         )
         set_hook_type("void *", "Callback")
+        c.declare("struct SourceHooks { unsigned tag; void *run; };")
+        c.types(
+            wire_argument="void __cdecl f(Hooks *hooks, void *cb)",
+            wire_member="void __cdecl f(Hooks *hooks, const SourceHooks *source)",
+            wire_factory="void __cdecl f(Hooks *hooks, unsigned choose)",
+        )
+        assert subjects(c, "wire_argument") == {"argument cb"}
+        assert subjects(c, "wire_member") == {"field SourceHooks.run"}
         # Registration has two independent declarations, including on x64 where an indirect
         # call alone often leaves the argument and return widths ambiguous.
         invalid_signatures = [
@@ -1990,26 +1998,57 @@ def test_restore_callback_prototypes(build, tmp_path, architecture, optimization
         ]
         if architecture == "x86":
             invalid_signatures.append("int (__cdecl *BadConvention)(const Job *, int)")
+        source_type = "void *"
         for declaration in invalid_signatures:
             bad_type = re.search(r"\*(Bad\w+)\)", declaration)[1]
             c.declare("typedef " + declaration + ";")
+            c.types(wire_argument=f"void __cdecl f(Hooks *hooks, {bad_type} cb)")
+            (assigned,) = c.scan(
+                addrs=c.exports["wire_argument"], kinds="callback_prototype"
+            )["findings"]
+            assert assigned["subject"] == "field Hooks.run"
+            assert "Assigned argument cb has type" in assigned["evidence"]
+            c.types(choose_callback=f"{bad_type} __cdecl f(unsigned choose)")
+            (returned,) = c.scan(
+                addrs=c.exports["wire_factory"], kinds="callback_prototype"
+            )["findings"]
+            assert "Assigned return of choose_callback" in returned["evidence"]
+            c.edit(
+                "set_type", edits={"kind": "field", "struct": "SourceHooks",
+                                   "field": "run", "expected_type": source_type, "ty": bad_type},
+            )
+            source_type = bad_type
+            (copied,) = c.scan(
+                addrs=c.exports["wire_member"], kinds="callback_prototype"
+            )["findings"]
+            assert "Assigned field SourceHooks.run" in copied["evidence"]
             set_hook_type("Callback", bad_type)
             c.types(pass_argument=typed_arg.replace("Callback cb", f"{bad_type} cb"))
-            for name, subject in (
-                ("wire_default", "field Hooks.run"),
-                ("pass_argument", "argument cb"),
+            for name, subject, evidence in (
+                ("wire_default", "field Hooks.run", "Assigned function"),
+                ("pass_argument", "argument cb", "callback use requires"),
             ):
                 mismatch = c.scan(addrs=c.exports[name], kinds="callback_prototype")[
                     "findings"
                 ]
                 assert any(
                     row["subject"] == subject
-                    and "callback use requires" in row["evidence"]
+                    and evidence in row["evidence"]
                     for row in mismatch
                 ), mismatch
             set_hook_type(bad_type, "Callback")
             c.types(pass_argument=typed_arg)
             assert not subjects(c, "wire_default") and not subjects(c, "pass_argument")
+        c.types(
+            wire_argument="void __cdecl f(Hooks *hooks, Callback cb)",
+            wire_member="void __cdecl f(Hooks *hooks, const Hooks *source)",
+        )
+        assert not subjects(c, "wire_argument") and not subjects(c, "wire_member")
+        # A Windows procedure lookup returns an opaque address in a FARPROC.
+        c.types(choose_callback="FARPROC __cdecl f(unsigned choose)")
+        assert not subjects(c, "wire_factory")
+        c.types(choose_callback="Callback __cdecl f(unsigned choose)")
+        assert not subjects(c, "wire_factory")
         for name, new_name in (
             ("via_local", "selected"),
             ("choose_callback", "result"),
