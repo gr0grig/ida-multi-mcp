@@ -64,3 +64,63 @@ def test_abi_export_names_scattered_fields_and_stack_arguments(build):
             ("quotient", 0, "eax"), ("quotient", 4, "edx"),
             ("remainder", 8, "ecx"), ("remainder", 12, "ebx")]
         assert [p["stack_offset"] for p in row["arguments"]] == [0, 4]
+
+
+def test_review_reopens_on_type_bytes_and_new_reference(build, tmp_path):
+    saved = tmp_path / "reviews.i64"
+    binary = build("decomp_switch_labels", optimization="/Od")
+    with live_session(binary) as c:
+        addr, related = (c.exports[n] for n in ("large_comparisons", "small_comparisons"))
+        sig = "unsigned __cdecl f(int key, unsigned value)"
+        c.types(large_comparisons=sig, small_comparisons=sig)
+        args = dict(addrs=addr, kinds="untyped_constant")
+        row, = c.scan(**args)["findings"]
+        decision = c.call("review_finding", action="record", addr=row["ea"], function=addr,
+                          rule=row["rule"], evidence=row["evidence"], related_addrs=[related],
+                          note="Reviewed against the second implementation.")
+        assert c.scan(**args)["reviewed_omitted"] == 1
+        assert c.call("idb_save", path=str(saved))["ok"]
+    with live_session(saved) as c:
+        def state():
+            row, = c.scan(**args, include_reviewed=True)["findings"]
+            assert row["review_id"] == decision["review_id"]
+            return row["review_state"]
+        assert state() == "reviewed" and not c.scan(**args)["findings"]
+        c.types(small_comparisons="int __cdecl f(int key, unsigned value)")
+        assert state() == "reopened" and c.scan(**args)["findings"]
+        c.types(small_comparisons=sig)
+        assert state() == "reviewed"
+        c.python(f"import ida_xref as x\nassert x.add_dref({related}, {addr}, x.dr_O | x.XREF_USER)")
+        assert state() == "reopened"
+        c.python(f"import ida_xref as x\nx.del_dref({related}, {addr})")
+        assert state() == "reviewed"
+        # Change an immediate inside the related function, preserving its item boundaries.
+        site = c.python(f"""import idautils,idc
+insn = next(e for e in idautils.FuncItems({related}) if idc.print_insn_mnem(e)=='cmp' and idc.get_operand_value(e,1)==3)
+print(hex(insn + idc.get_item_size(insn) - 1))
+""")
+        c.python(f"import ida_bytes as b\nassert b.get_byte({site})==3 and b.patch_byte({site}, 6)")
+        assert state() == "reopened"
+        c.call("review_finding", action="forget", review_id=decision["review_id"])
+        assert "review_state" not in c.scan(**args)["findings"][0]
+
+
+def test_global_review_preserves_data_and_finding_pagination(build):
+    with live_session(build("decomp_evidence")) as c:
+        base = 0x30000000
+        c.python(f"""
+import ida_bytes, ida_segment
+assert ida_segment.add_segm(0, {base}, {base}+0x40, "review_data", "DATA")
+for i in range(3):
+    assert ida_bytes.create_dword({base}+4*i, 4)
+""")
+        args = dict(kinds="globals", global_start=hex(base), count=3, limit=1)
+        first = c.call("decomp_scan", **args)["findings"][0]
+        decision = c.call("review_finding", action="record", addr=first["ea"], rule="global_name", note="fixture")
+        page = c.call("decomp_scan", **args)
+        assert page["reviewed_omitted"] == 1 and page["findings_total"] == 2
+        assert page["findings"][0]["ea"] == hex(base+4) and page["next_finding_offset"] == 1
+        assert c.call("decomp_scan", **args, finding_offset=1)["findings"][0]["ea"] == hex(base+8)
+        c.python(f"import ida_bytes\nida_bytes.put_dword({base}, 0x1234)")
+        reopened = c.call("decomp_scan", **args)["findings"][0]
+        assert reopened["review_state"] == "reopened" and reopened["review_id"] == decision["review_id"]
