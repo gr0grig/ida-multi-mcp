@@ -588,11 +588,9 @@ class Inspection:
                 pos = ida_problems.get_problem(kind, start)
                 while pos != BAD and pos < end:
                     label = ida_problems.get_problem_name(kind)
-                    self.add(
-                        "ida_problem",
-                        pos,
-                        f"{label}: {ida_problems.get_problem_desc(kind, pos) or label}",
-                    )
+                    detail = ida_problems.get_problem_desc(kind, pos)
+                    evidence = f"{label}: {detail}" if detail and detail != label else label
+                    self.add("ida_problem", pos, evidence)
                     pos = ida_problems.get_problem(kind, pos + 1)
 
     def inspect(self):

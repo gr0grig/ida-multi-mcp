@@ -1447,6 +1447,15 @@ assert ida_name.set_name(0x30000000, "sample_limit")
             f"import ida_funcs as f, ida_problems as p\nassert f.set_func_end({ea},{ea + 9})\nassert f.add_func({ea + 9},{ea + 12})\np.remember_problem(p.PR_ILLADDR,{ea},'test operand')"
         )
         c.verify_findings(RECOVERY_CASES["boundaries"], addrs=c.exports["branch"])
+        label = c.python("import ida_problems as p; print(p.get_problem_name(p.PR_ILLADDR))")
+        problems = c.scan(addrs=c.exports["branch"], kinds="ida_problem")["findings"]
+        assert any(row["evidence"] == f"{label}: test operand" for row in problems)
+        c.python(
+            f"import ida_problems as p\np.forget_problem(p.PR_ILLADDR, {ea})\n"
+            f"p.remember_problem(p.PR_ILLADDR, {ea})"
+        )
+        problems = c.scan(addrs=c.exports["branch"], kinds="ida_problem")["findings"]
+        assert any(row["evidence"] == label for row in problems)
         for name in ("get_word_12_sample", "Handler_02", "get_byte_count", "do_x87"):
             result = c.call(
                 "rename", batch={"func": {"addr": c.exports["do_x87"], "name": name}}
