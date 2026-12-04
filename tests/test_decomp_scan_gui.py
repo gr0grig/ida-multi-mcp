@@ -1317,7 +1317,7 @@ def test_unnamed_database_globals(build, tmp_path):
         assert not c.scan(kinds="names", addrs=c.exports["fetch"])["findings"]
         absolute = c.scan(kinds="absolute_memory", addrs=c.exports["fetch_limit"])
         assert [f["status"] for f in absolute["findings"]] == ["review"], absolute
-        c.python(f"""import ida_segment, ida_bytes, ida_name, ida_nalt, idautils
+        c.python(f"""import ida_segment, ida_bytes, ida_name, ida_nalt, ida_xref, idautils
 ea = {base}
 assert ida_segment.add_segm(0, ea, ea + 0x100, "test_globals", "DATA")
 assert ida_bytes.create_dword(ea, 4)
@@ -1329,6 +1329,12 @@ assert ida_segment.add_segm(0, 0x300, 0x400, "test_bss", "BSS")
 assert ida_bytes.create_dword(0x3fc, 4)
 ida_bytes.put_bytes(ea+16, b"example\\0")
 assert ida_bytes.create_strlit(ea+16, 8, ida_nalt.STRTYPE_C)
+ida_bytes.put_bytes(ea+32, b">>\\0")
+assert ida_bytes.create_strlit(ea+32, 3, ida_nalt.STRTYPE_C)
+assert ida_xref.add_dref(ea+8, ea+32, ida_xref.dr_O)
+assert ida_name.get_ea_name(ea+32).startswith("asc_")
+assert ida_xref.add_dref(ea+8, ea, ida_xref.dr_O)
+assert ida_name.get_ea_name(ea).startswith("dword_")
 """)
         scoped = c.scan(kinds="names", addrs=c.exports["fetch"])
         assert [
@@ -1349,7 +1355,7 @@ assert ida_bytes.create_strlit(ea+16, 8, ida_nalt.STRTYPE_C)
 
         all_globals = globals_in_db(c)
         assert {hex(base), hex(base + 4), "0x3fc"} <= all_globals
-        assert not ({hex(base + 8), hex(base + 16)} & all_globals)
+        assert not ({hex(base + 8), hex(base + 16), hex(base + 32)} & all_globals)
         args = dict(kinds="globals", global_start=hex(base), count=2, limit=1)
         first = c.call("decomp_scan", **args)
         second = c.call(
