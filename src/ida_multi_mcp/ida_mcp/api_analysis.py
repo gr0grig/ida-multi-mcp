@@ -41,6 +41,7 @@ from .utils import (
     get_all_xrefs,
     get_all_comments,
     iter_callees,
+    iter_call_insns,
     extract_function_strings,
     Function,
     Argument,
@@ -1738,7 +1739,7 @@ def classify_functions(
     count: Annotated[int, "Max results (default: 500, max: 5000)"] = 500,
 ) -> dict:
     """Classify functions as thunk/wrapper/leaf/dispatcher/complex based on
-    size, callee count, and flags. Use '*' (default) for all non-library
+    size, call instruction count (including unresolved indirect calls), and flags. Use '*' (default) for all non-library
     functions. Returns paginated results sorted by address."""
     from .api_survey import _classify_func
 
@@ -1761,11 +1762,8 @@ def classify_functions(
         func = idaapi.get_func(ea)
         if not func:
             continue
-        callee_count = 0
-        for item_ea in idautils.FuncItems(ea):
-            for xref in idautils.XrefsFrom(item_ea, 0):
-                if xref.type in (idaapi.fl_CF, idaapi.fl_CN):
-                    callee_count += 1
+        callee_count = sum(1 for _ in iter_call_insns(func))
+        ea = func.start_ea
         classified.append({
             "addr": hex(ea),
             "name": idaapi.get_func_name(ea) or "",
@@ -1794,7 +1792,7 @@ def func_profile(
     descending: Annotated[bool, "Sort descending (default: true)"] = True,
 ) -> dict:
     """Per-function profile: size, basic block count, cyclomatic complexity,
-    callee/caller counts, and string count. Useful for prioritizing which
+    call instruction count (callee_count, including unresolved indirect calls), incoming call references, and string count. Useful for prioritizing which
     functions to analyze deeply. Fills the gap between list_funcs (too little
     info) and analyze_function (too expensive per call)."""
     if count > 1000:
@@ -1812,6 +1810,7 @@ def func_profile(
         if not func:
             continue
 
+        ea = func.start_ea
         fc = idaapi.FlowChart(func)
         bb_count = 0
         edge_count = 0
@@ -1828,11 +1827,7 @@ def func_profile(
             xref_count += 1
             if x.type in (idaapi.fl_CF, idaapi.fl_CN):
                 caller_count += 1
-        callee_count = 0
-        for item_ea in idautils.FuncItems(ea):
-            for xref in idautils.XrefsFrom(item_ea, 0):
-                if xref.type in (idaapi.fl_CF, idaapi.fl_CN):
-                    callee_count += 1
+        callee_count = sum(1 for _ in iter_call_insns(func))
 
         string_count = len(extract_function_strings(ea))
 

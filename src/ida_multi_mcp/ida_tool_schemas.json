@@ -731,7 +731,7 @@
   },
   {
     "name": "classify_functions",
-    "description": "Classify functions as thunk/wrapper/leaf/dispatcher/complex based on\n    size, callee count, and flags. Use '*' (default) for all non-library\n    functions. Returns paginated results sorted by address.",
+    "description": "Classify functions as thunk/wrapper/leaf/dispatcher/complex based on\n    size, call instruction count (including unresolved indirect calls), and flags. Use '*' (default) for all non-library\n    functions. Returns paginated results sorted by address.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1890,7 +1890,7 @@
   },
   {
     "name": "func_profile",
-    "description": "Per-function profile: size, basic block count, cyclomatic complexity,\n    callee/caller counts, and string count. Useful for prioritizing which\n    functions to analyze deeply. Fills the gap between list_funcs (too little\n    info) and analyze_function (too expensive per call).",
+    "description": "Per-function profile: size, basic block count, cyclomatic complexity,\n    call instruction count (callee_count, including unresolved indirect calls), incoming call references, and string count. Useful for prioritizing which\n    functions to analyze deeply. Fills the gap between list_funcs (too little\n    info) and analyze_function (too expensive per call).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3827,7 +3827,7 @@
   },
   {
     "name": "survey_binary",
-    "description": "Get a compact overview of the binary in one call. Returns file metadata,\n    segment layout, entry points, statistics, top 15 strings and functions ranked\n    by xref count (functions include classification: thunk/wrapper/leaf/dispatcher/\n    complex), imports by category, and call graph summary. Use this as your FIRST\n    tool call when starting analysis. Do not call list_funcs, imports, or find_regex\n    separately for triage — this returns all of that. Use detail_level='minimal'\n    for binaries with >10k functions. Hashes identify the original input recorded\n    in the IDB, including when its path now points to a different file.",
+    "description": "Get a compact overview of the binary in one call. Returns file metadata,\n    segment layout, entry points, statistics, top 15 strings and functions ranked\n    by xref count (functions include classification: thunk/wrapper/leaf/dispatcher/\n    complex), imports by category, and call graph summary. Leaf counts include only functions without call instructions. total_edges counts resolved call references. Use this as your FIRST\n    tool call when starting analysis. Do not call list_funcs, imports, or find_regex\n    separately for triage — this returns all of that. Use detail_level='minimal'\n    for binaries with >10k functions. Hashes identify the original input recorded\n    in the IDB, including when its path now points to a different file.",
     "inputSchema": {
       "type": "object",
       "properties": {

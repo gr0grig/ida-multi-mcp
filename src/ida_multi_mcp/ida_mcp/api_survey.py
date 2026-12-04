@@ -24,7 +24,7 @@ from ..identity import read_input_digest
 from .api_core import _get_strings_cache
 from .rpc import tool
 from .sync import idasync, tool_timeout
-from .utils import get_image_size
+from .utils import get_image_size, iter_call_insns
 
 
 class SurveyMetadata(TypedDict):
@@ -266,11 +266,7 @@ def _build_interesting_functions(func_eas: list[int]) -> list[SurveyInterestingF
     result: list[SurveyInterestingFunction] = []
     for xref_count, ea, name, size in top:
         func = idaapi.get_func(ea)
-        callee_count = 0
-        for item_ea in idautils.FuncItems(ea):
-            for xref in idautils.XrefsFrom(item_ea, 0):
-                if xref.type in (idaapi.fl_CF, idaapi.fl_CN):
-                    callee_count += 1
+        callee_count = sum(1 for _ in iter_call_insns(func))
 
         result.append({
             "addr": hex(ea),
@@ -330,11 +326,11 @@ def _build_call_graph_summary(func_eas: list[int]) -> SurveyCallGraphSummary:
                 has_callers = True
                 break
 
-        for item_ea in idautils.FuncItems(ea):
-            for xref in idautils.XrefsFrom(item_ea, 0):
+        for insn in iter_call_insns(ida_funcs.get_func(ea)):
+            has_callees = True
+            for xref in idautils.XrefsFrom(insn.ea, 0):
                 if xref.type in (idaapi.fl_CF, idaapi.fl_CN):
                     total_edges += 1
-                    has_callees = True
 
         if not has_callers:
             name = idaapi.get_name(ea) or hex(ea)
@@ -359,7 +355,7 @@ def survey_binary(
     """Get a compact overview of the binary in one call. Returns file metadata,
     segment layout, entry points, statistics, top 15 strings and functions ranked
     by xref count (functions include classification: thunk/wrapper/leaf/dispatcher/
-    complex), imports by category, and call graph summary. Use this as your FIRST
+    complex), imports by category, and call graph summary. Leaf counts include only functions without call instructions. total_edges counts resolved call references. Use this as your FIRST
     tool call when starting analysis. Do not call list_funcs, imports, or find_regex
     separately for triage — this returns all of that. Use detail_level='minimal'
     for binaries with >10k functions. Hashes identify the original input recorded

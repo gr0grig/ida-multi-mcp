@@ -25,6 +25,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 | `find` | String and immediate searches use IDA’s compiled-pattern API. Invalid immediate values return an explicit error. |
 | `insn_query` | Search defined instructions across all chunks of a function, including shared tails. Match hexadecimal values, register numbers and memory displacements. Resume a limited scan with its cursor. |
 | `callees` and function summaries | Resolve calls using IDA's processor module and include shared tails. Function sizes include all chunks. Component analysis recognizes globals referenced in shared tails. |
+| `func_profile`, `classify_functions` and `survey_binary` | Count indirect call instructions even when their target is unknown. A callback invocation contributes to the call count and excludes the function from the survey’s leaf count. |
 | `callgraph` | Follow resolved function calls, including recursion. Report the shortest call depth for each function and keep both endpoints of every returned edge inside the requested limits. |
 | `disasm` | Return the declared arguments and return type even when IDA cannot calculate their register or stack locations. Tested on TI C66x in both byte orders. |
 | `export_funcs` | With `format="c_header"`, typed functions use IDA’s C declaration printer, which places the function name correctly in the prototype. |

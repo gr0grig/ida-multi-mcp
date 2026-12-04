@@ -1077,15 +1077,21 @@ def get_all_comments(ea: int) -> dict:
     return comments
 
 
-def iter_callees(func):
-    """Yield distinct resolved call targets across every chunk of a function."""
-    seen = set()
+def iter_call_insns(func):
+    """Yield decoded call instructions from all chunks, including indirect calls."""
     for ea in idautils.FuncItems(func.start_ea):
         if not ida_bytes.is_code(ida_bytes.get_flags(ea)):
             continue
         insn = ida_ua.insn_t()
-        if not ida_ua.decode_insn(insn, ea) or not ida_idp.is_call_insn(insn):
-            continue
+        if ida_ua.decode_insn(insn, ea) and ida_idp.is_call_insn(insn):
+            yield insn
+
+
+def iter_callees(func):
+    """Yield distinct resolved call targets across every chunk of a function."""
+    seen = set()
+    for insn in iter_call_insns(func):
+        ea = insn.ea
         op = insn.ops[0]
         if op.type == ida_ua.o_mem:
             # Preserve the import slot for a call through an absolute memory operand.

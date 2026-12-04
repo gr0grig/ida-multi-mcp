@@ -55,3 +55,15 @@ __declspec(dllexport, naked) void graph_root(void)
         ret
     }
 }
+
+__declspec(dllexport, naked) void indirect_only(void)
+{
+    __asm {
+        push esi
+        mov esi, ecx
+        call esi
+        call dword ptr [esi+4]
+        pop esi
+        ret
+    }
+}

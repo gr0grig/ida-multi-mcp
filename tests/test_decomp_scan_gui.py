@@ -305,6 +305,22 @@ print(sorted(idautils.FuncItems({owner})))
             assert [v["addr"] for v in target_page["callees"]] == [c.exports["shared_target"]]
             exported = c.call("export_funcs", addrs=hex(func), format="json")["functions"][0]
             assert int(exported["size"], 16) == size
+        indirect = c.exports["indirect_only"]
+        indirect_middle = hex(int(indirect, 16) + 1)
+        for address, expected in ((indirect_middle, indirect), (hex(other + 1), hex(other))):
+            row = c.call("func_profile", addrs=address)["data"][0]
+            assert (row["addr"], row["callee_count"]) == (expected, 2)
+            tag = c.call("classify_functions", addrs=address)["data"][0]
+            assert (tag["addr"], tag["type"]) == (expected, "complex")
+        assert c.call("callees", addrs=indirect)[0]["callees"] == []
+        survey = c.call("survey_binary")
+        entry = next(v for v in survey["interesting_functions"] if v["addr"] == indirect)
+        assert (entry["type"], entry["callee_count"]) == ("complex", 2)
+        leaf_count = int(c.python("""
+import idautils, idc
+print(sum(not any(idc.print_insn_mnem(ea) == 'call' for ea in idautils.FuncItems(f)) for f in idautils.Functions()))
+"""))
+        assert survey["call_graph_summary"]["leaf_functions_count"] == leaf_count
         component = c.call("analyze_component", addrs=[hex(owner), hex(other), c.exports["shared_target"]])
         assert c.exports["shared_value"] in {row["addr"] for row in component["shared_globals"]}
         assert len(component["internal_call_graph"]["edges"]) == 2
