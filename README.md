@@ -27,7 +27,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 | `callees` and function summaries | Resolve calls using IDA's processor module and include shared tails. Function sizes include all chunks. Component analysis recognizes globals referenced in shared tails. |
 | `decomp_scan` callback signatures | Accepts matching callbacks with top-level qualifiers on by-value parameters and detects incompatible pointed-to types. |
 | `decomp_scan` return checks | Distinguishes an isolated x86 epilogue after a terminal call from a return reachable by another branch or a recorded entry. |
-| `decomp_scan` record casts | Recognizes public records embedded at offset zero inside unions or arrays. Casts through unrelated records and nonzero-offset members still receive a review finding. |
+| `decomp_scan` record casts | Recognizes public records embedded at offset zero inside unions or arrays. Checks casts between unrelated records and recognizes direct returns of a pointer proven null by the preceding branch. |
 | `func_profile`, `classify_functions` and `survey_binary` | Count indirect call instructions even when their target is unknown. A callback invocation contributes to the call count and excludes the function from the survey’s leaf count. |
 | `callgraph` | Follow resolved function calls, including recursion. Report the shortest call depth for each function and keep both endpoints of every returned edge inside the requested limits. |
 | `disasm` | Return the declared arguments and return type even when IDA cannot calculate their register or stack locations. Tested on TI C66x in both byte orders. |

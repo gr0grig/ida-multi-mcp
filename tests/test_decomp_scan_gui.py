@@ -414,6 +414,26 @@ assert x.add_dref(slot, {terminal + 6}, x.dr_O | x.XREF_USER), (hex(slot), idc.g
         assert not any("RET pops" in f["evidence"] for f in mismatches())
 
 
+def test_record_pointer_return_on_a_null_path(build):
+    with live_session(build("decomp_null_return")) as c:
+        c.declare("struct Allocation { unsigned marker; unsigned words[8]; };",
+                  "struct PixelBuffer { void *pixels; int pitch; };")
+        c.types(get_input="Allocation *__cdecl f(void)",
+                guard_null="PixelBuffer *__cdecl f(void)",
+                guard_other="PixelBuffer *__cdecl f(int mode)",
+                replace_null="PixelBuffer *__cdecl f(Allocation *p, Allocation *replacement)",
+                guard_nonnull="PixelBuffer *__cdecl f(Allocation *p)")
+        for name in ("guard_null", "guard_other"):
+            c.edit("set_type", edits={"kind": "local", "addr": c.exports[name],
+                                      "variable": "result", "ty": "Allocation *"})
+        for name in ("guard_other", "replace_null", "guard_nonnull", "guard_null"):
+            findings = c.scan(addrs=c.exports[name], kinds="type_conflict")["findings"]
+            code = c.code(name)
+            if name in ("guard_null", "guard_other"):
+                assert "return (PixelBuffer *)result;" in code, code
+            assert bool(findings) == (name != "guard_null"), (name, code, findings)
+
+
 def test_type_conflict_checks_every_zero_offset_union_arm(build):
     with live_session(build("decomp_evidence")) as c:
         c.declare(
