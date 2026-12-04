@@ -238,6 +238,8 @@ class TestApiModifyCacheInvalidation:
         api_modify.idaapi.set_name.return_value = True
         api_modify.idaapi.get_func.return_value = SimpleNamespace(start_ea=0x1000)
         api_modify.idaapi.get_name_ea.return_value = 0x2000
+        api_modify.ida_bytes.get_item_head.return_value = 0x2000
+        api_modify.ida_bytes.is_code.return_value = False
 
         result = api_modify.rename(
             {

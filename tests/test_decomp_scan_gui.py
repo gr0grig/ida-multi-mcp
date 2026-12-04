@@ -335,6 +335,14 @@ def test_restore_inheritance_and_nested_arrays(
         )
         assert rejected["decl"] == invalid and "error" in rejected
         assert accepted["ok"]
+        callback = "typedef int (__cdecl *SensorCallback)(int device, int channel);"
+        assert c.call("declare_type", decls=callback) == [{"decl": callback, "ok": True}]
+        assert c.python(
+            "import ida_typeinf as ti\n"
+            "details = ti.func_type_data_t()\n"
+            "fn = ti.tinfo_t('SensorCallback').get_pointed_object()\n"
+            "print(fn.get_func_details(details), len(details))"
+        ) == "True 2"
         c.declare(
             "typedef Header SensorHeader;",
             "struct __cppobj Counter : Header { int field_4; };",
@@ -1025,10 +1033,27 @@ assert ida_bytes.create_strlit(ea+16, 8, ida_nalt.STRTYPE_C)
             },
         )
         assert all(row["ok"] for row in changed["data"]), changed
-        c.edit(
+        function = c.exports["fetch"]
+        function_name = c.python(f"import idc\nprint(idc.get_name({function}))")
+        for target in (function, function_name):
+            rejected = c.call("rename", batch={"data": {"old": target, "new": "wrong_global"}})
+            assert not rejected["data"][0]["ok"]
+        before = c.python(f"import idc\nprint(idc.get_type({base}), idc.get_type({base + 4}))")
+        mismatched, code_target = c.call(
+            "set_type",
+            edits=[
+                {"kind": "global", "addr": hex(base), "name": "completed_total", "ty": "short"},
+                {"kind": "global", "addr": function, "ty": "short"},
+            ],
+        )
+        assert "error" in mismatched and "error" in code_target
+        assert c.python(f"import idc\nprint(idc.get_type({base}), idc.get_type({base + 4}))") == before
+        assert c.python(f"import idc\nprint(idc.get_name({function}))") == function_name
+        (typed,) = c.call(
             "set_type",
             edits={"kind": "global", "addr": "sample_counter", "ty": "volatile int"},
         )
+        assert typed["ok"] and typed["addr"] == "0x3fc" and typed["name"] == "sample_counter"
 
         def verify_names(client):
             assert not client.scan(

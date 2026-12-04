@@ -323,14 +323,13 @@ def rename(batch: RenameBatch) -> dict:
             try:
                 ea = idaapi.get_name_ea(idaapi.BADADDR, item["old"])
                 if ea == idaapi.BADADDR and item["old"].lower().startswith("0x"):
-                    address = parse_address(item["old"])
-                    if (
-                        idaapi.getseg(address)
-                        and ida_bytes.get_item_head(address) == address
-                        and not ida_bytes.is_code(ida_bytes.get_flags(address))
-                    ):
-                        ea = address
-                if ea == idaapi.BADADDR:
+                    ea = parse_address(item["old"])
+                if (
+                    ea == idaapi.BADADDR
+                    or not idaapi.getseg(ea)
+                    or ida_bytes.get_item_head(ea) != ea
+                    or ida_bytes.is_code(ida_bytes.get_flags(ea))
+                ):
                     results.append(
                         {
                             "old": item["old"],

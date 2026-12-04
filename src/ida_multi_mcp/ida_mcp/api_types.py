@@ -45,10 +45,11 @@ def declare_type(
 ) -> list[dict]:
     """Declare C types (structs, unions, enums, typedefs) into the IDB.
 
-    Takes ordinary C declaration text, including IDA C++ base declarations.
+    Pass one C declaration block as a string, or a list of blocks for a batch.
+    Commas in parameter lists, enums and C++ base declarations are preserved.
     Returns a result per input with the declaration and any parser error count.
     Apply a declared type to an address with set_type."""
-    decls = normalize_list_input(decls)
+    decls = normalize_list_input([decls] if isinstance(decls, str) else decls)
     results = []
 
     for decl in decls:
@@ -529,7 +530,10 @@ def _set_field_type(edit):
 @tool
 @idasync
 def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
-    """Apply function, global, local, stack or named field types. Field edits require expected_type."""
+    """Apply function, global, local, stack or named field types. Field edits require expected_type.
+
+    Global edits return the resolved address and current name. If addr and name
+    resolve to different objects, the edit fails before applying the type."""
 
     def parse_addr_type(s: str) -> dict:
         # Support "addr:typename" format (auto-detects kind)
@@ -606,15 +610,23 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
                 )
 
             elif kind == "global":
-                ea = idaapi.get_name_ea(idaapi.BADADDR, edit.get("name", ""))
+                name = edit.get("name")
+                named_ea = idaapi.get_name_ea(idaapi.BADADDR, name) if name else idaapi.BADADDR
+                ea = parse_address(edit["addr"]) if edit.get("addr") else named_ea
                 if ea == idaapi.BADADDR:
-                    ea = parse_address(edit["addr"])
+                    raise ValueError(f"Global not found: {name!r}")
+                if named_ea != idaapi.BADADDR and named_ea != ea:
+                    raise ValueError(f"Global {name!r} is at {named_ea:#x}, not {ea:#x}")
+                if not idaapi.getseg(ea) or ida_bytes.is_code(ida_bytes.get_flags(ea)):
+                    raise ValueError(f"Expected a mapped data address at {ea:#x}")
 
                 tif = get_type_by_name(edit["ty"])
-                success = ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.PT_SIL)
+                success = ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE)
                 results.append(
                     {
                         "edit": edit,
+                        "addr": hex(ea),
+                        "name": idc.get_name(ea),
                         "ok": success,
                         "error": None if success else "Failed to apply type",
                     }

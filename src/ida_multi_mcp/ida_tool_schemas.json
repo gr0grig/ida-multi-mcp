@@ -908,7 +908,7 @@
   },
   {
     "name": "declare_type",
-    "description": "Declare C types (structs, unions, enums, typedefs) into the IDB.\n\n    Takes ordinary C declaration text, including IDA C++ base declarations.\n    Returns a result per input with the declaration and any parser error count.\n    Apply a declared type to an address with set_type.",
+    "description": "Declare C types (structs, unions, enums, typedefs) into the IDB.\n\n    Pass one C declaration block as a string, or a list of blocks for a batch.\n    Commas in parameter lists, enums and C++ base declarations are preserved.\n    Returns a result per input with the declaration and any parser error count.\n    Apply a declared type to an address with set_type.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3390,7 +3390,7 @@
   },
   {
     "name": "set_type",
-    "description": "Apply function, global, local, stack or named field types. Field edits require expected_type.",
+    "description": "Apply function, global, local, stack or named field types. Field edits require expected_type.\n\n    Global edits return the resolved address and current name. If addr and name\n    resolve to different objects, the edit fails before applying the type.",
     "inputSchema": {
       "type": "object",
       "properties": {

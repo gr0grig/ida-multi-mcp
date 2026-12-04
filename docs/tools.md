@@ -4,6 +4,8 @@ Last updated: 2026-12-04
 
 [Documentation index](README.md)
 
+For `declare_type`, pass a complete declaration as a string, including any commas in the C syntax. For example, `{"decls":"typedef int (*Compare)(const void *left, const void *right);"}` produces one parser result. To receive a separate result for each declaration, pass an array of strings. [Implementation](../src/ida_multi_mcp/ida_mcp/api_types.py)
+
 ## Management Tools
 
 The server provides built-in management tools:
