@@ -54,6 +54,19 @@ class TestIdalibManagerSpawn:
         assert "error" in result
         assert "not found" in result["error"].lower()
 
+    def test_worker_exit_reports_status_and_leaves_registry_empty(self, tmp_path, tmp_registry):
+        binary = tmp_path / "corrupt.i64"
+        binary.touch()
+        worker = MagicMock()
+        worker.poll.return_value = 1
+        worker.stderr.read.side_effect = [b"idapro.open_database returned 4", b""]
+        manager = IdalibManager(tmp_registry)
+        with patch("ida_multi_mcp.idalib_manager.subprocess.Popen", return_value=worker):
+            result = manager.spawn_session(str(binary))
+        assert "exited with code 1" in result["error"]
+        assert "open_database returned 4" in result["error"]
+        assert not tmp_registry.list_instances()
+
     def test_spawn_bad_python_executable(self, tmp_path, tmp_registry):
         binary = tmp_path / "test.bin"
         binary.write_bytes(b"\x00" * 16)

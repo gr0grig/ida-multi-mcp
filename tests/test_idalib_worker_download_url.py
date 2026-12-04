@@ -17,6 +17,7 @@ import pytest
 def stubbed_worker_env(monkeypatch):
     """Stub idalib/IDA imports so worker.main() runs without IDA."""
     idapro = MagicMock()
+    idapro.open_database.return_value = 0
     monkeypatch.setitem(sys.modules, "idapro", idapro)
     monkeypatch.setitem(sys.modules, "ida_auto", MagicMock())
 
@@ -49,6 +50,19 @@ def test_download_base_url_uses_the_workers_own_port(
     _run_worker(monkeypatch, tmp_path, 54321)
 
     rpc.set_download_base_url.assert_called_once_with("http://127.0.0.1:54321")
+
+
+def test_database_open_error_stops_before_analysis_and_serving(
+    stubbed_worker_env, monkeypatch, tmp_path, caplog,
+):
+    ida_mcp, _ = stubbed_worker_env
+    sys.modules["idapro"].open_database.return_value = 4
+    with pytest.raises(SystemExit) as exc:
+        _run_worker(monkeypatch, tmp_path, 54321)
+    assert exc.value.code == 1
+    assert "idapro.open_database returned 4" in caplog.text
+    sys.modules["ida_auto"].auto_wait.assert_not_called()
+    ida_mcp.MCP_SERVER.serve.assert_not_called()
 
 
 def test_download_base_url_is_set_before_serving(

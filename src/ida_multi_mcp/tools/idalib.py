@@ -94,6 +94,7 @@ IDALIB_TOOL_SCHEMAS: list[dict] = [
             "Spawns a background process that loads the binary via idalib, "
             "waits for auto-analysis to complete, then registers as a regular "
             "IDA instance. Use list_instances() to see it alongside GUI instances. "
+            "A database open failure returns the IDA error code without registering a session. "
             "Requires idapro Python package on the configured Python."
         ),
         "inputSchema": {

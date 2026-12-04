@@ -71,7 +71,9 @@ def main() -> None:
 
     # idapro.open_database opens (or creates) an IDB for the given binary.
     try:
-        idapro.open_database(resolved, run_auto_analysis=True)
+        status = idapro.open_database(resolved, run_auto_analysis=True)
+        if status:
+            raise RuntimeError(f"idapro.open_database returned {status} for {resolved}")
     except Exception as exc:
         logger.error("Failed to open database: %s", exc)
         sys.exit(1)

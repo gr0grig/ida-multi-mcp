@@ -371,12 +371,12 @@ class IdalibManager:
         proc: subprocess.Popen,
         timeout: int,
     ) -> bool:
-        """Poll until the worker responds to ping or until timeout/death."""
+        """Return readiness before the deadline, raising if the worker exits."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            # Check if process died.
-            if proc.poll() is not None:
-                return False
+            exit_code = proc.poll()
+            if exit_code is not None:
+                raise RuntimeError(f"idalib worker exited with code {exit_code} during startup")
             if ping_instance(host, port, timeout=2.0):
                 return True
             time.sleep(_READY_POLL_INTERVAL)

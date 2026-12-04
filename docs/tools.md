@@ -25,7 +25,7 @@ For a routed IDA call, set `max_output_chars` to a nonnegative integer to size i
 Decompile functions and save results directly to files on disk. Requires `instance_id`.
 
 ### idalib_open(input_path, timeout, unsafe) *(IDA Pro only)*
-Open a binary in a new headless idalib session. Spawns a subprocess, waits for auto-analysis, registers in the shared registry.
+Open a binary in a new headless idalib session. After the database opens, the worker waits for auto-analysis and registers in the shared registry. A rejected input returns the IDA open error code and leaves the registry unchanged.
 
 ### idalib_close(instance_id) *(IDA Pro only)*
 Close a headless session owned by this manager. On Windows the manager signals the worker through a local event. The worker finishes the active request and saves its IDB on ordinary closure. The manager can terminate an unresponsive worker after a timeout and removes the registry entry once it confirms exit. A different manager returns an ownership error.
