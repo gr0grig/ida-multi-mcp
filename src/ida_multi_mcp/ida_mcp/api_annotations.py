@@ -6,12 +6,12 @@ from typing import Annotated
 import ida_bytes
 import ida_funcs
 import ida_hexrays as hx
-import ida_idaapi
+import ida_typeinf
 import ida_lines
 import ida_ua
 
 from .rpc import tool
-from .sync import idasync
+from .sync import IDAError, idasync
 from .utils import parse_address
 
 
@@ -20,7 +20,7 @@ def _instruction(addr):
     func = ida_funcs.get_func(ea)
     insn = ida_ua.insn_t()
     if not func or not ida_bytes.is_code(ida_bytes.get_flags(ea)) or not ida_ua.decode_insn(insn, ea):
-        raise ValueError("Select the start of an instruction inside a function")
+        raise IDAError("Select the start of an instruction inside a function")
     return ea, func.start_ea, insn.get_canon_mnem()
 
 
@@ -28,7 +28,7 @@ def _fresh(entry):
     hx.mark_cfunc_dirty(entry)
     cf = hx.decompile(entry, None, hx.DECOMP_NO_CACHE)
     if not cf:
-        raise ValueError("Could not decompile the containing function")
+        raise IDAError("Could not decompile the containing function")
     cf.get_pseudocode()
     return cf
 
@@ -66,7 +66,7 @@ def set_instruction_intrinsic(
     """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. Preview returns a pseudocode diff and restores the prior annotation. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
     ea, entry, mnemonic = _instruction(addr)
     if action not in ("inspect", "preview", "apply", "clear"):
-        raise ValueError("Expected inspect, preview, apply or clear")
+        raise IDAError("Expected inspect, preview, apply or clear")
     result = {"addr": hex(ea), "function": hex(entry), "instruction": mnemonic}
     with _user_calls(entry) as original:
         previous = _intrinsic_at(original, ea)
@@ -78,7 +78,7 @@ def set_instruction_intrinsic(
         if action != "clear":
             replacement = hx.udcall_t()
             if not declaration.strip() or not hx.parse_user_call(replacement, declaration, True):
-                raise ValueError("Invalid Hex-Rays intrinsic declaration")
+                raise IDAError("Invalid Hex-Rays intrinsic declaration")
             expected = {"name": replacement.name, "type": str(replacement.tif)}
         if previous == expected:
             return dict(result, current=previous, changed=False, diff="", diff_truncated=False)
@@ -95,13 +95,13 @@ def set_instruction_intrinsic(
                 after = _fresh(entry)
                 with _user_calls(entry) as verified:
                     if _intrinsic_at(verified, ea) != expected:
-                        raise ValueError("Hex-Rays did not save the requested mapping")
+                        raise IDAError("Hex-Rays did not save the requested mapping")
                 if expected and not any(
                     item.op == hx.cot_call and item.ea == ea
                     and item.cexpr.x.op == hx.cot_helper and item.cexpr.x.helper == expected["name"]
                     for item in after.treeitems
                 ):
-                    raise ValueError("The intrinsic call is absent from fresh pseudocode at this instruction")
+                    raise IDAError("The intrinsic call is absent from fresh pseudocode at this instruction")
                 result.update(_changes(before, str(after)))
                 keep = action != "preview"
                 return dict(result, current=expected if keep else previous, proposed=expected, changed=keep)
@@ -109,3 +109,76 @@ def set_instruction_intrinsic(
                 if not keep:
                     hx.save_user_defined_calls(entry, original)
                     hx.mark_cfunc_dirty(entry)
+
+
+def _literals(cf, ea, operand):
+    result = []
+    for item in cf.treeitems:
+        if item.op != hx.cot_num or item.ea != ea:
+            continue
+        expr = item.cexpr
+        number = expr.n
+        op = ord(number.nf.opnum)
+        if operand < 0 or operand == op:
+            result.append({"operand": op, "value": hex(expr.numval()),
+                           "label": ida_lines.tag_remove(number._print(expr.type))})
+    return result
+
+
+@tool
+@idasync
+def set_pseudocode_constant(
+    addr: Annotated[str, "Instruction address of the ctree literal"],
+    operand: Annotated[int, "Hex-Rays operand number; inspect lists available operands"] = -1,
+    enum_name: Annotated[str, "Name of the IDB enum"] = "",
+    member: Annotated[str, "Exact enum member to display"] = "",
+    action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
+) -> dict:
+    """Name one pseudocode constant without changing its disassembly operand. Inspect returns values and labels at the instruction. Apply checks the enum value and the label in fresh pseudocode. Clear removes the saved pseudocode format. Preview shows the diff and restores the previous format."""
+    ea, entry, _ = _instruction(addr)
+    cf = _fresh(entry)
+    before = _literals(cf, ea, operand)
+    if action == "inspect":
+        return {"addr": hex(ea), "function": hex(entry), "literals": before}
+    if action not in ("preview", "apply", "clear") or operand < 0 or not before:
+        raise IDAError("Select an existing operand and preview, apply or clear")
+    original = hx.restore_user_numforms(entry) or hx.user_numforms_t()
+    key = hx.operand_locator_t(ea, operand)
+    if action == "clear":
+        if key not in cf.numforms:
+            return {"changed": False, "literals": before}
+        del cf.numforms[key]
+    else:
+        tif = ida_typeinf.tinfo_t()
+        if not tif.get_named_type(enum_name) or not tif.is_enum():
+            raise IDAError("Unknown enum")
+        idx, edm = tif.get_edm(member)
+        if idx < 0 or not edm:
+            raise IDAError("Unknown enum member")
+        if any(int(row["value"], 16) != edm.value for row in before):
+            raise IDAError("The enum member value differs from the pseudocode literal")
+        serial = next((i for i in range(256)
+                       if tif.get_edm_by_value(edm.value, ida_typeinf.DEFMASK64, i)[0] == idx), None)
+        if serial is None:
+            raise IDAError("Could not resolve the enum member serial")
+        nf = hx.number_format_t(operand)
+        nf.flags, nf.props = ida_bytes.enum_flag(), chr(hx.NF_FIXED | hx.NF_VALID)
+        nf.type_name, nf.serial = enum_name, serial
+        cf.numforms[key] = nf
+    listing = str(cf)
+    keep = False
+    try:
+        cf.save_user_numforms()
+        after = _fresh(entry)
+        rows = _literals(after, ea, operand)
+        if action != "clear" and (not rows or any(r["label"].split("::")[-1] != member for r in rows)):
+            raise IDAError("Requested label was not displayed at this operand")
+        if action == "clear" and key in after.numforms:
+            raise IDAError("Pseudocode format was not cleared")
+        diff = _changes(listing, str(after))
+        keep = action != "preview"
+        return dict(diff, changed=keep and before != rows, before=before, literals=rows)
+    finally:
+        if not keep:
+            hx.save_user_numforms(entry, original)
+            hx.mark_cfunc_dirty(entry)
