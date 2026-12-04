@@ -50,3 +50,23 @@ def test_atomic_direct_callsite_types_preview_rollback_and_reopen(build, tmp_pat
     with live_session(saved) as c:
         assert stored() == "[True, True]"
         assert c.code("separate_caller") == original
+
+
+def test_operand_member_path_signed_bias_and_reopen(build, tmp_path):
+    saved = tmp_path / "operand.i64"
+    with live_session(build("decomp_callsite")) as c:
+        c.declare("struct WishInner { int first; int selected; };",
+                  "struct WishOuter { int prefix; WishInner inner; };")
+        addr = c.exports["biased_field"]
+        site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) if idc.get_operand_type(e,1)==4 and idc.get_operand_value(e,1)==4)))")
+        request = dict(addr=site, operand=1, struct="WishOuter", members=["inner", "selected"], delta=4)
+        original = c.call("operand_offset", addr=site, operand=1)
+        with pytest.raises(AssertionError, match="do not select"):
+            c.call("operand_offset", **dict(request, delta=3), action="apply")
+        preview = c.call("operand_offset", **request, action="preview")
+        assert "selected" in preview["after"]["expression"] and preview["after"]["delta"] == 4
+        assert c.call("operand_offset", addr=site, operand=1) == original
+        applied = c.call("operand_offset", **request, action="apply")
+        assert applied["applied"] and c.call("idb_save", path=str(saved))["ok"]
+    with live_session(saved) as c:
+        assert c.call("operand_offset", addr=site, operand=1) == applied["after"]

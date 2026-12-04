@@ -20,6 +20,7 @@ from . import utils
 from . import api_core
 from . import api_analysis
 from . import api_annotations
+from . import api_operand_offset
 from . import api_cpp
 from . import api_decomp_scan
 from . import api_reviews
@@ -49,6 +50,7 @@ __all__ = [
     "api_core",
     "api_analysis",
     "api_annotations",
+    "api_operand_offset",
     "api_cpp",
     "api_decomp_scan",
     "api_reviews",
