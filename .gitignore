@@ -44,3 +44,6 @@ bench/similarity/results/
 
 # Serena tool local state
 .serena/
+
+# Local notes from live IDA recovery sessions
+/docs/local-log/
