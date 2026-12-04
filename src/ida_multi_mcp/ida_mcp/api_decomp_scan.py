@@ -533,6 +533,7 @@ class Inspection:
         self.mutable = set()
         self.parents = {}
         self.jump_warnings = set()
+        self.undefined_warnings = {}
         self.callback_subjects = set()
         self.opd = None
         if ida_ida.inf_get_procname().lower() == "ppc" and ida_ida.inf_is_be():
@@ -556,6 +557,7 @@ class Inspection:
         )
         if subject:
             self.rows[key]["subject"] = subject
+        return self.rows[key]
 
     def anchor(self, e):
         while e.ea == BAD and e.index in self.parents:
@@ -666,7 +668,9 @@ class Inspection:
                 rule = "uninitialized_local"
             else:
                 rule = "warning"
-            self.add(rule, w.ea, w.text or f"Hex-Rays warning {w.id}")
+            row = self.add(rule, w.ea, w.text or f"Hex-Rays warning {w.id}")
+            if row and rule == "uninitialized_local" and w.ea != BAD:
+                self.undefined_warnings[w.ea, w.text] = row
         if self.selected & {
             "call_signature",
             "register_argument",
@@ -1291,6 +1295,7 @@ class Inspection:
         return hx.get_mreg_name(var.get_reg1(), var.width) in ("eax", "ebx", "ecx", "edx")
 
     def finish(self):
+        local_names = Counter(v.name for v in self.locals) if "uninitialized_local" in self.selected else {}
         for idx, v in enumerate(self.locals):
             used = self.reads.get(idx, [])
             if v.is_arg_var or used:
@@ -1310,9 +1315,15 @@ class Inspection:
                 reason = "register local read with no ctree definition"
                 if parent is not None and parent.op == hx.cot_call:
                     reason += f" in call to {_text(parent.x, self.cf)}"
-                self.add(
-                    "uninitialized_local", self.anchor(read), f"{v.name}: {reason}"
-                )
+                ea = self.anchor(read)
+                unique_name = bool(v.name) and local_names[v.name] == 1
+                native = self.undefined_warnings.get((ea, f"variable '{v.name}' is possibly undefined"))
+                if unique_name and native is not None:
+                    native["evidence"] += f" ({reason})"
+                    native["subject"] = v.name
+                else:
+                    self.add("uninitialized_local", ea, f"{v.name}: {reason}",
+                             subject=v.name if unique_name else f"lvar {idx}")
             types = self.uses.get(idx, [])
             if types and len({t for t, _ in types}) == 1 and v.is_arg_var:
                 self.add(
@@ -1389,7 +1400,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. call_signature honors explicit call operand prototypes and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. call_signature honors explicit call operand prototypes and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0

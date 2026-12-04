@@ -1423,6 +1423,12 @@ assert ida_name.set_name(0x30000000, "sample_limit")
         )
         assert "&storage[" in c.code("read_word")
         c.verify_findings(RECOVERY_CASES["abi"])
+        undefined = c.scan(kinds="uninitialized_local", addrs=c.exports["plus_reg"])["findings"]
+        assert len(undefined) == 2, [(row["ea"], row["evidence"]) for row in undefined]
+        assert len({row["subject"] for row in undefined}) == 2
+        assert len({row["ea"] for row in undefined}) == 1
+        assert all("possibly undefined" in row["evidence"] and "no ctree definition" in row["evidence"]
+                   for row in undefined)
         cpu = c.exports["cpu_features"]
         assert c.scan(kinds="inline_assembly", addrs=cpu)["findings"]
         assert not c.scan(kinds="uninitialized_local", addrs=cpu)["findings"]
