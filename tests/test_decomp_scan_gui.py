@@ -557,7 +557,9 @@ print((cf.get_lvars()[pair[0][1]].name, hex(pair[1][0]), hex(next(a for a, i in 
         def locals_now():
             return c.call("list_locals", addr=ea)["locals"]
         old = next(v for v in locals_now() if v["name"] == name)
-        c.edit("set_type", edits={"kind": "local", "addr": ea, "local_id": old["local_id"], "ty": "void *"})
+        typed, = c.call("set_type", edits={"kind": "local", "addr": ea, "local_id": old["local_id"], "ty": "void *"})
+        assert typed["ok"] and typed["name_before"] == old["name"]
+        assert typed["name_after"] == next(v["name"] for v in locals_now() if v["local_id"] == typed["local_id"])
         args = {"addr": ea, "local": old["local_id"], "at": site}
         before = locals_now()
         preview = c.call("split_stack_local", **args, preview=True)

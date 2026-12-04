@@ -504,6 +504,7 @@ def _set_local_type(ea, edit):
     if len(matches) != 1:
         raise ValueError("Expected one current local; refresh list_locals and select its local_id")
     var = matches[0]
+    name_before = var.name
     tif = ida_typeinf.tinfo_t()
     if not tif.get_named_type(None, edit["ty"]):
         tif = ida_typeinf.tinfo_t(edit["ty"], None, ida_typeinf.PT_SIL)
@@ -532,7 +533,8 @@ def _set_local_type(ea, edit):
         if len(current) != 1 or not current[0].has_user_type or not current[0].type().equals_to(tif):
             raise ValueError("Fresh pseudocode did not confirm the requested local type")
         return {"edit": edit, "ok": True, "error": None, "type": str(current[0].type()),
-                "local_id": local_id(ea, current[0])}
+                "local_id": local_id(ea, current[0]), "name_before": name_before,
+                "name_after": current[0].name}
     except BaseException:
         ida_hexrays.save_user_lvar_settings(ea, previous)
         ida_hexrays.mark_cfunc_dirty(ea)

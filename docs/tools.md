@@ -298,6 +298,8 @@ Pass `warnings_only=true` to `analyze_batch` to freshly decompile each supplied 
 
 ## Local variables
 
+A successful local `set_type` edit returns `name_before` and `name_after` alongside the verified `local_id`. Hex-Rays can change an inferred name when a new type is applied. Use the returned ID for subsequent edits.
+
 Use `split_stack_local(addr, local, at, preview=true)` when the compiler reuses one stack slot for two variables. Pass the original `local_id` as `local` and the machine instruction address of the full-width assignment as `at`. The assignment can write a wrapper member at offset zero if it occupies the entire slot. The result identifies both lifetimes and shows the assignment before and after the split. Preview restores the original settings. Omit `preview` to keep the verified split, then rename or retype either local by its returned ID. Repeating an applied split returns `already_split`. `uses_before` and `uses_after` on a preview tie each occurrence to its local ID, expression, access and native block. A block lists its predecessors and whether it lies in a control-flow cycle. Use `use_offset` and `use_limit` to page through occurrences. An already-applied split also supports this preview.
 
 Call `list_locals(addr)` for names, types, storage and per-function local IDs. Page with `offset` and `count`. Listing, renaming and retyping locals read a fresh decompilation, including changes made through IDAPython. Pass the ID as `local_id` in a `set_type` edit with the same function address and a `ty`. A unique current `variable` name also works. A stale or ambiguous selection returns an error. Success requires a fresh decompilation that confirms the saved type. After a verification error, inspect the current locals before retrying.
