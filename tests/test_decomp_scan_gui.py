@@ -1512,6 +1512,24 @@ def test_x87_register_argument_tracks_stack_slots(build):
             assert f"overwritten by {instruction} before any read" in row["evidence"]
 
 
+def test_architectural_status_and_simd_mask_results(build):
+    with live_session(build("decomp_x87_stack")) as c:
+        c.types(
+            read_x87_status="unsigned __cdecl f(void)",
+            vector_sign_mask="unsigned __cdecl f(const void *source)",
+        )
+        status = c.scan(kinds="uninitialized_local", addrs=c.exports["read_x87_status"])
+        assert not status["findings"], status
+        mask = c.scan(kinds="uninitialized_local", addrs=c.exports["vector_sign_mask"])
+        (row,) = mask["findings"]
+        ecx_names = c.python(f"""import ida_hexrays as h
+cf = h.decompile({c.exports["vector_sign_mask"]}, None, h.DECOMP_NO_CACHE)
+cf.get_pseudocode()
+print([v.name for v in cf.get_lvars() if v.is_reg_var() and h.get_mreg_name(v.get_reg1(), v.width) == 'ecx'])
+""")
+        assert row["subject"] in ast.literal_eval(ecx_names), row
+
+
 def test_restore_abi_data_and_bounds(build, tmp_path):
     src = build("decomp_evidence")
     saved = tmp_path / "restored.i64"

@@ -33,3 +33,16 @@ API __declspec(naked) void x87_rotate_stack(void) {
     __asm { xor edx, edx }
     __asm { ret }
 }
+API __declspec(naked) unsigned read_x87_status(void) {
+    __asm { fnstsw ax }
+    __asm { movzx eax, ax }
+    __asm { ret }
+}
+API __declspec(naked) unsigned vector_sign_mask(const void *source) {
+    __asm { mov eax, [esp+4] }
+    __asm { vmovdqu ymm0, [eax] }
+    __asm { vpmovmskb edx, ymm0 }
+    __asm { mov eax, edx }
+    __asm { add eax, ecx }
+    __asm { ret }
+}

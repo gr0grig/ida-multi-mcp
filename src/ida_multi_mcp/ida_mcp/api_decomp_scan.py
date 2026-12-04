@@ -1336,18 +1336,32 @@ class Inspection:
                 f"Indirect target lacks a function prototype: {_text(e, self.cf)}",
             )
 
-    def is_cpuid_result(self, var):
-        if (not self.asm_eas or var.defea == BAD or var.width != 4
-                or ida_ida.inf_get_procname() != "metapc"):
+    def has_machine_register_source(self, var):
+        if ida_ida.inf_get_procname() != "metapc":
+            return False
+        reg = hx.get_mreg_name(var.get_reg1(), var.width)
+        if reg == "fps" and var.width in (1, 2):
+            # Hex-Rays can model the hardware status word as a local even when
+            # FNSTSW itself has become a plain assignment in the ctree.
+            return any(ida_ua.print_insn_mnem(ea) in ("fstsw", "fnstsw")
+                       for ea in idautils.FuncItems(self.ea))
+        if not self.asm_eas or var.defea == BAD:
             return False
         # A Hex-Rays synthetic definition can point inside the opcode.
         ea = ida_bytes.get_item_head(var.defea)
         if ea not in self.asm_eas:
             return False
         insn = ida_ua.insn_t()
-        if not ida_ua.decode_insn(insn, ea) or insn.get_canon_mnem() != "cpuid":
+        if not ida_ua.decode_insn(insn, ea):
             return False
-        return hx.get_mreg_name(var.get_reg1(), var.width) in ("eax", "ebx", "ecx", "edx")
+        mnemonic = insn.get_canon_mnem()
+        if mnemonic == "cpuid":
+            return var.width == 4 and reg in ("eax", "ebx", "ecx", "edx")
+        if mnemonic in ("pmovmskb", "vpmovmskb", "movmskps", "vmovmskps", "movmskpd", "vmovmskpd"):
+            dest = insn.ops[0]
+            return (dest.type == ida_ua.o_reg and ida_ua.get_dtype_size(dest.dtype) == var.width
+                    and dest.reg == hx.mreg2reg(var.get_reg1(), var.width))
+        return False
 
     def finish(self):
         local_names = Counter(v.name for v in self.locals) if "uninitialized_local" in self.selected else {}
@@ -1364,7 +1378,7 @@ class Inspection:
                         subject=f"lvar {idx}",
                     )
             if ("uninitialized_local" in self.selected and used and idx not in self.writes
-                    and not v.is_arg_var and v.is_reg_var() and not self.is_cpuid_result(v)):
+                    and not v.is_arg_var and v.is_reg_var() and not self.has_machine_register_source(v)):
                 read = used[0]
                 parent = self.parents.get(read.index)
                 reason = "register local read with no ctree definition"
@@ -1455,7 +1469,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0
