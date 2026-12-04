@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from ida_multi_mcp.health import query_binary_identity, rediscover_instances
-from ida_multi_mcp.identity import normalize_fingerprint, read_input_fingerprint
+from ida_multi_mcp.identity import normalize_fingerprint, read_input_digest, read_input_fingerprint
 from ida_multi_mcp.registry import InstanceRegistry
 from ida_multi_mcp.router import InstanceRouter
 from ida_multi_mcp.tools import similarity
@@ -118,6 +118,47 @@ def test_md5_fallback_when_sha256_unavailable(monkeypatch):
     ida = types.SimpleNamespace(retrieve_input_file_md5=lambda: bytes.fromhex("ab" * 16))
     monkeypatch.setitem(sys.modules, "ida_nalt", ida)
     assert read_input_fingerprint() == {"algorithm": "md5", "digest": "ab" * 16}
+
+
+@pytest.mark.parametrize("filename,entry", [
+    ("api_survey.py", "_build_metadata"),
+    ("api_resources.py", "idb_metadata_resource"),
+])
+def test_metadata_identifies_loaded_input_after_replacement(tmp_path, monkeypatch, filename, entry):
+    executable = tmp_path / "sample.exe"
+    executable.write_bytes(b"second executable")
+    original = b"first executable"
+    import zlib
+
+    ida = types.SimpleNamespace(
+        get_root_filename=lambda: executable.name,
+        get_input_file_path=lambda: str(executable),
+        retrieve_input_file_sha256=lambda: hashlib.sha256(original).digest(),
+        retrieve_input_file_md5=lambda: hashlib.md5(original).digest(),
+        retrieve_input_file_size=lambda: len(original),
+        retrieve_input_file_crc32=lambda: zlib.crc32(original),
+    )
+    monkeypatch.setitem(sys.modules, "ida_nalt", ida)
+    path = Path(__file__).resolve().parents[1] / "src/ida_multi_mcp/ida_mcp" / filename
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry)
+    node.decorator_list = []
+    ns = dict(ida_nalt=ida, idc=types.SimpleNamespace(get_idb_path=lambda: "sample.i64"),
+              idaapi=types.SimpleNamespace(get_imagebase=lambda: 0),
+              compat=types.SimpleNamespace(inf_is_64bit=lambda: True), get_image_size=lambda: 123,
+              Metadata=dict, SurveyMetadata=dict, read_input_digest=read_input_digest, hashlib=hashlib)
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), ns)
+    def check():
+        metadata = ns[entry]()
+        assert metadata["sha256"] == ORIGINAL["digest"]
+        assert metadata["md5"] == hashlib.md5(original).hexdigest()
+        if entry == "idb_metadata_resource":
+            assert metadata["crc32"] == hex(zlib.crc32(original))
+            assert metadata["filesize"] == hex(len(original))
+
+    check()
+    executable.unlink()
+    check()
 
 
 def test_similarity_refuses_path_and_count_fallback():

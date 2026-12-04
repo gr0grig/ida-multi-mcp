@@ -15,7 +15,7 @@ import idautils
 import idc
 
 from . import compat
-from ..identity import read_input_fingerprint
+from ..identity import read_input_digest, read_input_fingerprint
 from .rpc import resource
 from .sync import idasync
 from .utils import (
@@ -47,33 +47,27 @@ def idb_identity_resource() -> dict:
 @idasync
 def idb_metadata_resource() -> Metadata:
    """Get IDB file metadata (path, arch, base address, size, hashes)"""
-   import hashlib
-
    path = idc.get_idb_path()
    module = ida_nalt.get_root_filename()
    base = hex(idaapi.get_imagebase())
    size = hex(get_image_size())
 
-   input_path = ida_nalt.get_input_file_path()
    try:
-      with open(input_path, "rb") as f:
-         data = f.read()
-      md5 = hashlib.md5(data).hexdigest()
-      sha256 = hashlib.sha256(data).hexdigest()
-      import zlib
-
-      crc32 = hex(zlib.crc32(data) & 0xFFFFFFFF)
-      filesize = hex(len(data))
+      crc32 = hex(ida_nalt.retrieve_input_file_crc32())
    except Exception:
-      md5 = sha256 = crc32 = filesize = "unavailable"
+      crc32 = "unavailable"
+   try:
+      filesize = hex(ida_nalt.retrieve_input_file_size())
+   except Exception:
+      filesize = "unavailable"
 
    return Metadata(
       path=path,
       module=module,
       base=base,
       size=size,
-      md5=md5,
-      sha256=sha256,
+      md5=read_input_digest("md5") or "unavailable",
+      sha256=read_input_digest("sha256") or "unavailable",
       crc32=crc32,
       filesize=filesize,
    )

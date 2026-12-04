@@ -8,7 +8,6 @@ project's conventions:
 
 from __future__ import annotations
 
-import hashlib
 import re
 from itertools import islice
 from typing import Annotated, TypedDict
@@ -20,6 +19,7 @@ import idautils
 import idc
 
 from . import compat
+from ..identity import read_input_digest
 from .api_core import _get_strings_cache
 from .rpc import tool
 from .sync import idasync, tool_timeout
@@ -136,27 +136,14 @@ def _build_metadata() -> SurveyMetadata:
     size = hex(get_image_size())
     is_64 = compat.inf_is_64bit()
 
-    input_path = ida_nalt.get_input_file_path()
-    try:
-        md5_h = hashlib.md5()
-        sha256_h = hashlib.sha256()
-        with open(input_path, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                md5_h.update(chunk)
-                sha256_h.update(chunk)
-        md5 = md5_h.hexdigest()
-        sha256 = sha256_h.hexdigest()
-    except Exception:
-        md5 = sha256 = "unavailable"
-
     return {
         "path": path,
         "module": module,
         "arch": "64" if is_64 else "32",
         "base_address": base,
         "image_size": size,
-        "md5": md5,
-        "sha256": sha256,
+        "md5": read_input_digest("md5") or "unavailable",
+        "sha256": read_input_digest("sha256") or "unavailable",
     }
 
 
@@ -374,7 +361,8 @@ def survey_binary(
     complex), imports by category, and call graph summary. Use this as your FIRST
     tool call when starting analysis. Do not call list_funcs, imports, or find_regex
     separately for triage — this returns all of that. Use detail_level='minimal'
-    for binaries with >10k functions."""
+    for binaries with >10k functions. Hashes identify the original input recorded
+    in the IDB, including when its path now points to a different file."""
     minimal = detail_level == "minimal"
 
     all_func_eas = list(idautils.Functions())

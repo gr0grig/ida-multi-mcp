@@ -13,6 +13,8 @@ The server provides built-in management tools:
 ### list_instances()
 Lists all registered instances with metadata (binary name, path, architecture, port, **type**: `gui` or `idalib`).
 
+When comparing builds across databases, use the hashes from `survey_binary`, `binary_fingerprint` or `ida://idb/metadata`. All three identify the original input recorded in the open IDB, even after the executable at its path has been replaced or removed. The metadata resource also reports the original input size and CRC32. [Survey implementation](../src/ida_multi_mcp/ida_mcp/api_survey.py) · [Metadata resource](../src/ida_multi_mcp/ida_mcp/api_resources.py)
+
 ### refresh_tools()
 Re-discovers extension tools from IDA instances. Bundled descriptions and schemas come from the installed catalogue, so an older peer cannot remove current parameters. Reconnect the MCP client after updating the central package to reload its advertised catalogue.
 

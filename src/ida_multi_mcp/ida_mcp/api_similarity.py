@@ -23,12 +23,12 @@ from __future__ import annotations
 import re
 from typing import Annotated, TypedDict
 
-import ida_nalt
 import idaapi
 import idautils
 import idc
 
 from . import compat
+from ..identity import read_input_digest
 from .api_analysis import _decode_insn_at
 from .rpc import tool
 from .sync import idasync, tool_timeout
@@ -429,23 +429,11 @@ def binary_fingerprint() -> BinaryFingerprintResult:
     per-binary similarity index so the same binary shares one index across
     instances; md5 is the fallback when sha256 is unavailable.
     """
-    try:
-        raw_sha = ida_nalt.retrieve_input_file_sha256()
-        sha256 = raw_sha.hex() if raw_sha else None
-    except Exception:
-        sha256 = None
-
-    try:
-        raw_md5 = ida_nalt.retrieve_input_file_md5()
-        md5 = raw_md5.hex() if raw_md5 else None
-    except Exception:
-        md5 = None
-
     function_count = sum(1 for _ in idautils.Functions())
 
     return {
-        "sha256": sha256,
-        "md5": md5,
+        "sha256": read_input_digest("sha256"),
+        "md5": read_input_digest("md5"),
         "function_count": function_count,
         "arch": _arch(),
     }

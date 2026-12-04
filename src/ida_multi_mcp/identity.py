@@ -21,19 +21,23 @@ def normalize_fingerprint(value: object) -> dict[str, str] | None:
     return {"algorithm": algorithm, "digest": digest}
 
 
-def read_input_fingerprint() -> dict[str, str] | None:
-    """Read IDB-stored digests on the IDA thread, without reading the input file."""
+def read_input_digest(algorithm: str) -> str | None:
+    """Return one validated digest recorded by the IDA loader."""
     try:
         import ida_nalt
-    except ImportError:
+        raw = getattr(ida_nalt, f"retrieve_input_file_{algorithm}")()
+    except Exception:
         return None
+    if not isinstance(raw, bytes):
+        return None
+    value = normalize_fingerprint({"algorithm": algorithm, "digest": raw.hex()})
+    return value["digest"] if value else None
+
+
+def read_input_fingerprint() -> dict[str, str] | None:
+    """Read IDB-stored digests on the IDA thread, without reading the input file."""
     for algorithm in ("sha256", "md5"):
-        try:
-            raw = getattr(ida_nalt, f"retrieve_input_file_{algorithm}")()
-            if isinstance(raw, bytes):
-                value = normalize_fingerprint({"algorithm": algorithm, "digest": raw.hex()})
-                if value:
-                    return value
-        except Exception:
-            continue
+        digest = read_input_digest(algorithm)
+        if digest:
+            return {"algorithm": algorithm, "digest": digest}
     return None
