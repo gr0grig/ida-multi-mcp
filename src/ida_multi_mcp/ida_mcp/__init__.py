@@ -19,6 +19,7 @@ from . import utils
 # Import all API modules to register @tool functions and @resource functions
 from . import api_core
 from . import api_analysis
+from . import api_annotations
 from . import api_cpp
 from . import api_decomp_scan
 from . import api_memory
@@ -46,6 +47,7 @@ __all__ = [
     # API modules
     "api_core",
     "api_analysis",
+    "api_annotations",
     "api_cpp",
     "api_decomp_scan",
     "api_memory",
