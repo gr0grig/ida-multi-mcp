@@ -117,7 +117,7 @@ For example, if the result names `field Hooks.run` and the callback implementati
 
 Pass a prototype returned by `export_funcs(format="prototypes")` directly to a `kind=function` edit, including nested callback types. A named C declaration is also accepted. For a function implemented in another image, the edit can store its verified signature at a named, unbacked address in a code or external segment. The result includes `external: true`. The external symbol persists when the database is reopened.
 
-A `kind=global` type edit accepts the start of a data item or an undefined mapped address. For an address inside an existing item, the error reports its start. Use `kind=field` to change the type of a named structure member. An external function declaration also requires `kind=function`.
+A `kind=global` type edit accepts the start of a data item or an undefined mapped address. Use `addr` alone to type an unnamed global. When you also supply `name`, it must resolve to the same address. A stale name rejects the edit before it can change the stored type. For an address inside an existing item, the error reports its start. Use `kind=field` to change the type of a named structure member. An external function declaration also requires `kind=function`.
 
 `set_comments` writes the disassembly comment and attempts to mirror it in Hex-Rays. Check the per-item `disassembly` and `decompiler` flags for the result. Unrelated orphaned comments survive placement and clearing. `append_comments` with `scope="line"` appends to the disassembly comment only. Use `scope="func"` for a function comment. Repeating an existing single line is skipped by default.
 

@@ -615,8 +615,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
     """Apply function, global, local, stack or named field types. Field edits require expected_type.
 
     Global edits require a data item start or an undefined data address. They
-    reject external function entries. Results include the address and name. If addr and name
-    resolve to different objects, the edit fails before applying the type.
+    reject external function entries. Results include the address and name.
+    When both addr and name are supplied, both must resolve to the same global.
     A function signature can also annotate a named, unbacked address in a code
     or external segment when the implementation lives in a different module.
     Function edits accept named C declarations and prototypes from export_funcs.
@@ -717,7 +717,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
                 name = edit.get("name")
                 named_ea = idaapi.get_name_ea(idaapi.BADADDR, name) if name else idaapi.BADADDR
                 ea = parse_address(edit["addr"]) if edit.get("addr") else named_ea
-                if ea == idaapi.BADADDR:
+                if ea == idaapi.BADADDR or (name and named_ea == idaapi.BADADDR):
                     raise ValueError(f"Global not found: {name!r}")
                 if named_ea != idaapi.BADADDR and named_ea != ea:
                     raise ValueError(f"Global {name!r} is at {named_ea:#x}, not {ea:#x}")

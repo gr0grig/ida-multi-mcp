@@ -1296,19 +1296,21 @@ assert ida_bytes.create_strlit(ea+16, 8, ida_nalt.STRTYPE_C)
             rejected = c.call("rename", batch={"data": {"old": target, "new": "wrong_global"}})
             assert not rejected["data"][0]["ok"]
         before = c.python(f"import idc\nprint(idc.get_type({base}), idc.get_type({base + 4}))")
-        mismatched, code_target = c.call(
+        mismatched, stale, code_target = c.call(
             "set_type",
             edits=[
                 {"kind": "global", "addr": hex(base), "name": "completed_total", "ty": "short"},
+                {"kind": "global", "addr": hex(base), "name": "previous_sample_limit", "ty": "short"},
                 {"kind": "global", "addr": function, "ty": "short"},
             ],
         )
         assert "error" in mismatched and "error" in code_target
+        assert not stale.get("ok") and "previous_sample_limit" in stale["error"], stale
         assert c.python(f"import idc\nprint(idc.get_type({base}), idc.get_type({base + 4}))") == before
         assert c.python(f"import idc\nprint(idc.get_name({function}))") == function_name
         (typed,) = c.call(
             "set_type",
-            edits={"kind": "global", "addr": "sample_counter", "ty": "volatile int"},
+            edits={"kind": "global", "addr": "0x3fc", "name": "sample_counter", "ty": "volatile int"},
         )
         assert typed["ok"] and typed["addr"] == "0x3fc" and typed["name"] == "sample_counter"
 
