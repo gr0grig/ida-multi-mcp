@@ -310,6 +310,7 @@ for name in ("early_name", "late_name"):
     entry = h.lvar_saved_info_t()
     entry.ll = h.lvar_locator_t(var.location, var.defea)
     entry.name = name
+    entry.type = var.type()
     entry.cmt = name + "_comment"
     settings.lvvec.push_back(entry)
 h.save_user_lvar_settings({ea}, settings)
@@ -320,12 +321,15 @@ h.mark_cfunc_dirty({ea})
         edit = {"func_addr": ea, "old": old, "new": "case_distance"}
         assert c.call("rename", batch={"local": edit})["local"][0]["ok"]
         assert "case_distance" in c.code("transform")
+        c.edit("set_type", edits={"kind": "local", "addr": ea,
+                                  "variable": "case_distance", "ty": "unsigned int"})
         save_and_verify(c, saved)
     with live_session(saved) as c:
         assert "case_distance" in c.code("transform")
-        records = c.python(f"""import ida_hexrays as h
+        records = c.python(f"""import ida_hexrays as h, ida_typeinf as ti
 settings = h.lvar_uservec_t()
 h.restore_user_lvar_settings(settings, {ea})
+assert all(s.type.equals_to(ti.tinfo_t('unsigned int')) for s in settings.lvvec if s.name == 'case_distance')
 print(sorted(s.cmt for s in settings.lvvec if s.name == "case_distance"))
 """)
         assert ast.literal_eval(records) == ["early_name_comment", "late_name_comment"]

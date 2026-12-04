@@ -355,17 +355,31 @@ def _set_local_type(ea, edit):
     saved = ida_hexrays.lvar_saved_info_t()
     saved.ll = ida_hexrays.lvar_locator_t(var.location, var.defea)
     saved.type = tif
+    previous = ida_hexrays.lvar_uservec_t()
+    ida_hexrays.restore_user_lvar_settings(previous, ea)
     if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_TYPE, saved):
         raise ValueError("Could not save local type")
-    ida_hexrays.mark_cfunc_dirty(ea)
-    fresh = ida_hexrays.decompile(ea)
-    fresh.get_pseudocode()
-    current = [v for v in fresh.get_lvars() if v.defea == saved.ll.defea
-               and v.location.compare(saved.ll.location) == 0]
-    if len(current) != 1 or not current[0].has_user_type or not current[0].type().equals_to(tif):
-        raise ValueError("Local setting was saved, but decompilation did not confirm the requested type")
-    return {"edit": edit, "ok": True, "error": None, "type": str(current[0].type()),
-            "local_id": _local_id(ea, current[0])}
+    try:
+        if sum(s.ll.compare(saved.ll) == 0 for s in previous.lvvec) > 1:
+            updated = ida_hexrays.lvar_uservec_t()
+            ida_hexrays.restore_user_lvar_settings(updated, ea)
+            for entry in updated.lvvec:
+                if entry.ll.compare(saved.ll) == 0 and not entry.type.empty():
+                    entry.type = tif
+            ida_hexrays.save_user_lvar_settings(ea, updated)
+        ida_hexrays.mark_cfunc_dirty(ea)
+        fresh = ida_hexrays.decompile(ea)
+        fresh.get_pseudocode()
+        current = [v for v in fresh.get_lvars() if v.defea == saved.ll.defea
+                   and v.location.compare(saved.ll.location) == 0]
+        if len(current) != 1 or not current[0].has_user_type or not current[0].type().equals_to(tif):
+            raise ValueError("Fresh pseudocode did not confirm the requested local type")
+        return {"edit": edit, "ok": True, "error": None, "type": str(current[0].type()),
+                "local_id": _local_id(ea, current[0])}
+    except BaseException:
+        ida_hexrays.save_user_lvar_settings(ea, previous)
+        ida_hexrays.mark_cfunc_dirty(ea)
+        raise
 
 
 def _set_callsite_type(edit):
