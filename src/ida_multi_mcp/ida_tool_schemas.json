@@ -819,7 +819,7 @@
   },
   {
     "name": "declare_stack",
-    "description": "Create stack vars",
+    "description": "Declare a stack variable at the byte offset reported by stack_frame.\n\n    An existing member can be renamed and retyped at its start. A declaration\n    crossing another member is rejected before IDA can change either member.",
     "inputSchema": {
       "type": "object",
       "properties": {

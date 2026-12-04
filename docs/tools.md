@@ -225,6 +225,8 @@ Pass `warnings_only=true` to `analyze_batch` to freshly decompile each supplied 
 
 Call `list_locals(addr)` for names, types, storage and per-function local IDs. Page with `offset` and `count`. Pass the ID as `local_id` in a `set_type` edit with the same function address and a `ty`. A unique current `variable` name also works. A stale or ambiguous selection returns an error. Success requires a fresh decompilation that confirms the saved type. After a verification error, inspect the current locals before retrying.
 
+`declare_stack` uses byte offsets from `stack_frame`. Start at an existing variable's offset to rename or retype it. If the proposed storage overlaps another member, the error identifies that member and its frame offset. The [stack editor](../src/ida_multi_mcp/ida_mcp/api_stack.py) checks this before applying the name or type.
+
 For `rename`, pass the same ID in `batch.local[].old` to target the definition and storage even when an earlier edit changed an automatic name. [Implementation](../src/ida_multi_mcp/ida_mcp/api_modify.py)
 
 ## Comparing analysis snapshots

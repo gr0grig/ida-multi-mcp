@@ -55,7 +55,11 @@ def stack_frame(addrs: Annotated[list[str] | str, "Address(es)"]) -> list[dict]:
 def declare_stack(
     items: list[StackVarDecl] | StackVarDecl,
 ) -> list[dict]:
-    """Create stack vars"""
+    """Declare a stack variable at the byte offset reported by stack_frame.
+
+    An existing member can be renamed and retyped at its start. A declaration
+    crossing another member is rejected before IDA can change either member.
+    """
     items = normalize_dict_list(items)
     results = []
     for item in items:
@@ -82,6 +86,21 @@ def declare_stack(
                 continue
 
             tif = get_type_by_name(type_name)
+            members = ida_typeinf.udt_type_data_t()
+            if not frame_tif.get_udt_details(members):
+                raise ValueError("Cannot read the function's stack frame layout")
+            start = frame_offset * 8
+            size = tif.get_size()
+            if size <= 0 or size == idaapi.BADADDR:
+                raise ValueError(f"{type_name} has no fixed storage size")
+            end = start + size * 8
+            for idx, member in enumerate(members):
+                if member.offset >= end or member.offset + member.size <= start:
+                    continue
+                if member.offset != start:
+                    raise ValueError(f"Declaration overlaps {member.name} at frame offset {member.offset // 8:#x}")
+                if ida_frame.is_special_frame_member(frame_tif.get_udm_tid(idx)):
+                    raise ValueError(f"{member.name} is a special frame member")
             # stack_frame reports offsets from the start of the frame, while
             # define_stkvar expects a signed frame-pointer displacement.
             displacement = ida_frame.soff_to_fpoff(func, frame_offset)

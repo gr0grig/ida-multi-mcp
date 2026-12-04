@@ -491,6 +491,31 @@ def test_exported_function_prototypes_round_trip(build, architecture):
             assert prototype(dst) == original
 
 
+@pytest.mark.parametrize("arch", ["x86", "x64"])
+def test_declare_stack_overlap_preserves_members(build, arch):
+    with live_session(build("decomp_callsite", arch)) as c:
+        addr = c.exports["raw_value"]
+        c.python(f"""import ida_frame, ida_funcs, ida_typeinf
+fn = ida_funcs.get_func({addr})
+assert ida_frame.set_frame_size(fn, fn.frsize + 32, fn.frregs, fn.argsize)
+""")
+        def declare(offset, name, ty):
+            return c.call("declare_stack", items=dict(addr=addr, offset=hex(offset), name=name, ty=ty))[0]
+
+        assert declare(0, "frame_first", "int")["ok"]
+        assert declare(4, "frame_second", "int")["ok"]
+        def snapshot():
+            return c.call("stack_frame", addrs=addr)
+
+        before = snapshot()
+        for offset, ty, conflict in [(0, "double", "frame_second"), (1, "char", "frame_first")]:
+            rejected = declare(offset, "unexpected_rename", ty)
+            assert conflict in rejected["error"] and not rejected.get("ok"), rejected
+            assert snapshot() == before
+        assert declare(0, "renamed_first", "unsigned int")["ok"]
+        assert snapshot() != before
+
+
 def test_external_function_signature_survives_reopen(build, tmp_path):
     src = build("decomp_callsite", "x86")
     saved = tmp_path / "external.i64"

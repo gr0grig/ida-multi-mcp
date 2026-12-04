@@ -92,15 +92,16 @@ def test_read_bitfield_spans_only_requested_bytes(big_endian, data):
 def test_declaring_stack_variable_uses_reported_frame_offset():
     function = object()
     declared = []
-    supplied_type = object()
+    supplied_type = member_type(4)
     frame = SimpleNamespace(get_func_frame=lambda tif, fn: True,
         soff_to_fpoff=lambda fn, offset: offset - 0x30,
         define_stkvar=lambda fn, name, displacement, tif:
             declared.append((fn, name, displacement, tif)) or True)
     declare = load_operation('api_stack.py', 'declare_stack',
         normalize_dict_list=lambda value: [value], parse_address=lambda value: int(value, 0),
-        idaapi=SimpleNamespace(get_func=lambda ea: function),
-        ida_typeinf=SimpleNamespace(tinfo_t=object), ida_frame=frame,
+        idaapi=SimpleNamespace(get_func=lambda ea: function, BADADDR=2**64 - 1),
+        ida_typeinf=SimpleNamespace(tinfo_t=lambda: SimpleNamespace(get_udt_details=lambda members: True),
+                                    udt_type_data_t=list), ida_frame=frame,
         get_type_by_name=lambda name: supplied_type)
     result = declare({'addr': '0x401000', 'offset': '0x28', 'name': 'saved_result', 'ty': 'int'})
     assert result == [{'addr': '0x401000', 'name': 'saved_result', 'ok': True}]
