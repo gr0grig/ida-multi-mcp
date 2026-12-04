@@ -43,6 +43,15 @@ def test_atomic_direct_callsite_types_preview_rollback_and_reopen(build, tmp_pat
         assert stored() == before
         rejected = c.call("set_type", edits=[edits[0], dict(edits[1], ty="int")], atomic_calls=True)
         assert all(not r["ok"] for r in rejected) and stored() == before
+        # Emulate an SDK write failure after the first operand has been updated.
+        c.python("import ida_nalt as n\nn._wish_set = n.set_op_tinfo\n"
+                 f"n.set_op_tinfo = lambda ea, op, ty: False if ea == {int(sites[1], 16)} else n._wish_set(ea, op, ty)")
+        try:
+            rejected = c.call("set_type", edits=edits, atomic_calls=True)
+            assert all(not r["ok"] and "rejected" in r["error"] for r in rejected)
+            assert stored() == before
+        finally:
+            c.python("import ida_nalt as n\nn.set_op_tinfo = n._wish_set\ndel n._wish_set")
         applied = c.call("set_type", edits=edits, atomic_calls=True)
         assert all(r["ok"] and r["argument_count"] == 1 for r in applied), applied
         assert c.code("separate_caller") == original
