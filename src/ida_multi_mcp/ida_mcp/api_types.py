@@ -1,6 +1,7 @@
 from typing import Annotated
 import struct
 import hashlib
+import re
 import ida_lines
 import ida_pro
 
@@ -590,6 +591,24 @@ def _set_field_type(edit):
                 error=None if verified else "Saved layout differs from preview; inspect the current type")
 
 
+def _function_signature(signature):
+    try:
+        return ida_typeinf.tinfo_t(signature, None, ida_typeinf.PT_SIL)
+    except ValueError:
+        # IDA prints function types without their declarator name. For a
+        # function returning a callback the name belongs inside parentheses.
+        signature = signature.strip().removesuffix(";").rstrip()
+        original = "".join(signature.split())
+        for match in re.finditer(r"\(", signature):
+            pos = match.start()
+            decl = signature[:pos] + " mcp_function" + signature[pos:] + ";"
+            candidate = ida_typeinf.tinfo_t()
+            ida_typeinf.parse_decl(candidate, None, decl, ida_typeinf.PT_SIL)
+            if candidate.is_func() and "".join(str(candidate).split()) == original:
+                return candidate
+        raise
+
+
 @tool
 @idasync
 def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
@@ -599,6 +618,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
     resolve to different objects, the edit fails before applying the type.
     A function signature can also annotate a named, unbacked address in a code
     or external segment when the implementation lives in a different module.
+    Function edits accept named C declarations and prototypes from export_funcs.
     For kind=callsite, pass the exact indirect call address and a function pointer
     type in ty. The result includes the verified expression and argument count."""
 
@@ -645,7 +665,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
             elif kind == "function":
                 ea = parse_address(edit["addr"])
                 func = idaapi.get_func(ea)
-                tif = ida_typeinf.tinfo_t(edit["signature"], None, ida_typeinf.PT_SIL)
+                tif = _function_signature(edit["signature"])
                 if not tif.is_func():
                     results.append({"edit": edit, "error": "Not a function type"})
                     continue

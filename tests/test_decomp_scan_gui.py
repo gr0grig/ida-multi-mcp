@@ -469,6 +469,28 @@ assert [(k.ea, v.c_str()) for k,v in cf.user_cmts.items()] == [({entry}-1, 'keep
 """)
 
 
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+def test_exported_function_prototypes_round_trip(build, architecture):
+    with live_session(build("decomp_callsite", architecture)) as c:
+        src, dst = c.exports["raw_value"], c.exports["one_value"]
+        for signature in (
+            "int __cdecl f(int first)",
+            "void *__stdcall f(unsigned int size)",
+            "int __cdecl f(int (__stdcall *fn)(int), ...)",
+            "int (__cdecl *__cdecl f(int a))(int b)",
+        ):
+            c.edit("set_type", edits={"kind": "function", "addr": src, "signature": signature})
+            def prototype(ea):
+                return c.call("export_funcs", addrs=ea, format="prototypes")["functions"][0]["prototype"]
+            original = prototype(src)
+            c.edit("set_type", edits={"kind": "function", "addr": dst, "signature": original})
+            assert prototype(dst) == original
+        for invalid in ("int (__cdecl *)(int)", "not a declaration", "int __cdecl("):
+            assert c.call("set_type", edits={"kind": "function", "addr": dst,
+                                            "signature": invalid})[0].get("error")
+            assert prototype(dst) == original
+
+
 def test_external_function_signature_survives_reopen(build, tmp_path):
     src = build("decomp_callsite", "x86")
     saved = tmp_path / "external.i64"

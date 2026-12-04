@@ -115,7 +115,7 @@ Use `kinds="callback_prototype"` to inspect indirect calls, callback assignments
 
 For example, if the result names `field Hooks.run` and the callback implementation has a verified signature, declare the matching function-pointer typedef and use `set_type` with `kind="field"` to apply it to the field. For a local callback, select its `local_id` with `list_locals`. For a callback parameter or return, update the function signature. Rescan the caller and the implementation, then inspect the call in fresh pseudocode.
 
-For a function implemented in another image, a `kind=function` edit can store its verified signature at a named, unbacked address in a code or external segment. The result includes `external: true`. The external symbol persists when the database is reopened.
+Pass a prototype returned by `export_funcs(format="prototypes")` directly to a `kind=function` edit, including nested callback types. A named C declaration is also accepted. For a function implemented in another image, the edit can store its verified signature at a named, unbacked address in a code or external segment. The result includes `external: true`. The external symbol persists when the database is reopened.
 
 `set_comments` writes the disassembly comment and attempts to mirror it in Hex-Rays. Check the per-item `disassembly` and `decompiler` flags for the result. Unrelated orphaned comments survive placement and clearing. `append_comments` with `scope="line"` appends to the disassembly comment only. Use `scope="func"` for a function comment. Repeating an existing single line is skipped by default.
 
