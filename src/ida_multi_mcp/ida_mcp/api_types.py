@@ -9,6 +9,8 @@ import ida_hexrays
 import ida_nalt
 import ida_bytes
 import ida_frame
+import ida_idp
+import ida_ua
 import ida_auto
 import ida_funcs
 import ida_ida
@@ -366,6 +368,47 @@ def _set_local_type(ea, edit):
             "local_id": _local_id(ea, current[0])}
 
 
+def _set_callsite_type(edit):
+    ea = parse_address(edit["addr"])
+    func = ida_funcs.get_func(ea)
+    insn = ida_ua.insn_t()
+    if not (func and ida_bytes.is_code(ida_bytes.get_flags(ea))
+            and ida_ua.decode_insn(insn, ea) and ida_idp.is_call_insn(insn)
+            and insn.ops[0].type in (ida_ua.o_reg, ida_ua.o_mem, ida_ua.o_phrase, ida_ua.o_displ)
+            and insn.ops[1].type == ida_ua.o_void):
+        raise ValueError("Expected the address of a single-operand indirect call instruction")
+    pointer = get_type_by_name(edit["ty"])
+    if not pointer.is_funcptr():
+        raise ValueError("Expected a function pointer type for the call operand")
+
+    previous = ida_typeinf.tinfo_t()
+    had_type = ida_nalt.get_op_tinfo(previous, ea, 0)
+    if not ida_nalt.set_op_tinfo(ea, 0, pointer):
+        raise ValueError("IDA rejected the call operand type")
+    verified = False
+    try:
+        ida_hexrays.mark_cfunc_dirty(func.start_ea)
+        cf = ida_hexrays.decompile(func.start_ea)
+        cf.get_pseudocode()
+        calls = [item.cexpr for item in cf.treeitems
+                 if item.ea == ea and item.op == ida_hexrays.cot_call]
+        # A const callback slot qualifies the pointer, not the function it calls.
+        if (len(calls) != 1 or not calls[0].x.type.is_funcptr()
+                or not calls[0].x.type.get_pointed_object().equals_to(pointer.get_pointed_object())):
+            raise ValueError("Fresh pseudocode did not confirm the requested call operand type")
+        result = {"edit": edit, "ok": True, "addr": hex(ea), "type": str(pointer),
+                  "argument_count": calls[0].a.size(), "expression": calls[0].dstr()}
+        verified = True
+        return result
+    finally:
+        if not verified:
+            if had_type:
+                ida_nalt.set_op_tinfo(ea, 0, previous)
+            else:
+                ida_nalt.del_op_tinfo(ea, 0)
+            ida_hexrays.mark_cfunc_dirty(func.start_ea)
+
+
 def _union_accesses(cf, ea):
     lines = cf.get_pseudocode()
     accesses = []
@@ -533,7 +576,9 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
     """Apply function, global, local, stack or named field types. Field edits require expected_type.
 
     Global edits return the resolved address and current name. If addr and name
-    resolve to different objects, the edit fails before applying the type."""
+    resolve to different objects, the edit fails before applying the type.
+    For kind=callsite, pass the exact indirect call address and a function pointer
+    type in ty. The result includes the verified expression and argument count."""
 
     def parse_addr_type(s: str) -> dict:
         # Support "addr:typename" format (auto-detects kind)
@@ -573,6 +618,8 @@ def set_type(edits: list[TypeEdit] | TypeEdit) -> list[dict]:
 
             if kind == "field":
                 results.append(_set_field_type(edit))
+            elif kind == "callsite":
+                results.append(_set_callsite_type(edit))
             elif kind == "function":
                 func = idaapi.get_func(parse_address(edit["addr"]))
                 if not func:

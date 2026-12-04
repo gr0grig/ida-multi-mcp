@@ -1,0 +1,12 @@
+typedef int (__fastcall *Unary)(int);
+typedef int (__fastcall *Ternary)(int, int, int);
+typedef union Kernels { Unary unary; Ternary ternary; } Kernels;
+__declspec(dllexport) volatile Kernels active_kernel;
+
+__declspec(dllexport) int one_value(int value) {
+    return active_kernel.unary(value) + 1;
+}
+
+__declspec(dllexport) int three_values(int a, int b, int c) {
+    return active_kernel.ternary(a, b, c) + 3;
+}

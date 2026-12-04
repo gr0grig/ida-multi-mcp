@@ -331,6 +331,36 @@ print(sorted(s.cmt for s in settings.lvvec if s.name == "case_distance"))
         assert ast.literal_eval(records) == ["early_name_comment", "late_name_comment"]
 
 
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architecture):
+    src = build("decomp_callsite", architecture)
+    saved = tmp_path / "callsite.i64"
+    with live_session(src) as c:
+        c.declare("typedef int (__fastcall *Unary)(int);",
+                  "typedef int (__fastcall *Ternary)(int, int, int);",
+                  "union Kernels { Unary unary; Ternary ternary; };")
+        c.edit("set_type", edits={"kind": "global", "addr": c.exports["active_kernel"], "ty": "Kernels"})
+        def find_call(name):
+            return c.python(f"import idautils, idc\n"
+                            f"print(hex(next(e for e in idautils.FuncItems({c.exports[name]}) "
+                            "if idc.print_insn_mnem(e) == 'call')))")
+        first, third = find_call("one_value"), find_call("three_values")
+        def inspect(client, at):
+            return client.python(f"import ida_nalt, ida_typeinf\n"
+                                 f"t=ida_typeinf.tinfo_t()\nprint(ida_nalt.get_op_tinfo(t,{at},0),str(t))")
+        first_before = inspect(c, first)
+        edit = {"kind": "callsite", "addr": third, "ty": "Ternary"}
+        (row,) = c.call("set_type", edits=edit)
+        assert row["ok"] and row["argument_count"] == 3 and ".ternary(" in row["expression"]
+        rejected = c.call("set_type", edits=[dict(edit, ty="int"), dict(edit, addr=c.exports["active_kernel"])])
+        assert all("error" in r for r in rejected)
+        assert inspect(c, first) == first_before
+        save_and_verify(c, saved)
+    with live_session(saved) as c:
+        assert inspect(c, third) == "True Ternary" and inspect(c, first) == first_before
+        assert ".ternary(" in c.code("three_values") and ".unary(" in c.code("one_value")
+
+
 def save_and_verify(c, path):
     result = c.call("idb_save", path=str(path))
     assert result["ok"] and path.is_file(), result
@@ -1515,15 +1545,13 @@ def test_restore_callback_prototypes(build, tmp_path, architecture, optimization
                 "via_member",
                 "via_array",
             ):
-                c.python(f"""import ida_typeinf as t, ida_hexrays as h, ida_nalt as n, ida_ua, idautils
-ty = t.tinfo_t()
-assert ty.get_named_type(None, 'Callback')
-for ea in idautils.FuncItems({c.exports[name]}):
-    ins = ida_ua.insn_t()
-    if ida_ua.decode_insn(ins, ea) and ins.get_canon_mnem() == 'call' and ins.ops[0].type not in (ida_ua.o_near, ida_ua.o_far):
-        assert n.set_op_tinfo(ea, 0, ty.get_pointed_object())
-h.mark_cfunc_dirty({c.exports[name]})
-""")
+                sites = c.python(f"import idautils, idc, ida_ua\n"
+                                 f"print([hex(ea) for ea in idautils.FuncItems({c.exports[name]}) "
+                                 "if idc.print_insn_mnem(ea) == 'call' and "
+                                 "idc.get_operand_type(ea, 0) not in (ida_ua.o_near, ida_ua.o_far)])")
+                assert ast.literal_eval(sites)
+                c.edit("set_type", edits=[{"kind": "callsite", "addr": ea, "ty": "Callback"}
+                                          for ea in ast.literal_eval(sites)])
         verify_callbacks(c, entries, architecture)
         set_hook_type("Callback", "void *")
         assert "field Hooks.run" in subjects(c, "via_member")
