@@ -1,10 +1,18 @@
 /* The headless test assigns shared_tail as a tail chunk of owner. */
+__declspec(dllexport) unsigned shared_value = 47;
+__declspec(dllexport, naked) void shared_target(void)
+{
+    __asm ret
+}
 #pragma code_seg(push, ".tail")
 __declspec(dllexport, naked) void shared_tail(void)
 {
     __asm {
         mov eax, [ecx+8]
         mov edx, [ecx]
+        call shared_target
+        call shared_target
+        mov eax, shared_value
         ret
     }
 }
@@ -23,6 +31,27 @@ __declspec(dllexport, naked) void other_owner(void)
 {
     __asm {
         xor eax, eax
+        ret
+    }
+}
+
+__declspec(dllexport, naked) void recursive(void)
+{
+    __asm {
+        test ecx, ecx
+        jz done
+        dec ecx
+        call recursive
+done:
+        ret
+    }
+}
+
+__declspec(dllexport, naked) void graph_root(void)
+{
+    __asm {
+        call owner
+        call recursive
         ret
     }
 }

@@ -21,16 +21,18 @@ import ida_funcs
 import ida_hexrays
 import ida_bytes
 import ida_ida
+import ida_idp
 import ida_kernwin
 import ida_nalt
 import ida_typeinf
+import ida_ua
 import idaapi
 import idautils
 import idc
 
 from . import compat
 
-from .sync import IDAError
+from .sync import CancelledError, IDAError
 
 # ============================================================================
 # Analysis Prompt Configuration
@@ -1075,42 +1077,41 @@ def get_all_comments(ea: int) -> dict:
     return comments
 
 
-def get_callees(addr: str) -> list[dict]:
-    """Get callees for a single function address"""
-    try:
-        func_start = parse_address(addr)
-        func = idaapi.get_func(func_start)
-        if not func:
-            return []
-        func_end = idc.find_func_end(func_start)
-        callees: list[dict[str, str]] = []
-        current_ea = func_start
-        while current_ea < func_end:
-            insn = idaapi.insn_t()
-            idaapi.decode_insn(insn, current_ea)
-            if insn.itype in [idaapi.NN_call, idaapi.NN_callfi, idaapi.NN_callni]:
-                target = idc.get_operand_value(current_ea, 0)
-                target_type = idc.get_operand_type(current_ea, 0)
-                if target_type in [idaapi.o_mem, idaapi.o_near, idaapi.o_far]:
-                    func_type = (
-                        "internal"
-                        if idaapi.get_func(target) is not None
-                        else "external"
-                    )
-                    func_name = idc.get_name(target)
-                    if func_name is not None:
-                        callees.append(
-                            {
-                                "addr": hex(target),
-                                "name": func_name,
-                                "type": func_type,
-                            }
-                        )
-            current_ea = idc.next_head(current_ea, func_end)
+def iter_callees(func):
+    """Yield distinct resolved call targets across every chunk of a function."""
+    seen = set()
+    for ea in idautils.FuncItems(func.start_ea):
+        if not ida_bytes.is_code(ida_bytes.get_flags(ea)):
+            continue
+        insn = ida_ua.insn_t()
+        if not ida_ua.decode_insn(insn, ea) or not ida_idp.is_call_insn(insn):
+            continue
+        op = insn.ops[0]
+        if op.type == ida_ua.o_mem:
+            # Preserve the import slot for a call through an absolute memory operand.
+            targets = [next(iter(idautils.DataRefsFrom(ea)), op.addr)]
+        else:
+            targets = [x.to for x in idautils.XrefsFrom(ea, 0)
+                       if x.type in (idaapi.fl_CF, idaapi.fl_CN)]
+            if not targets and op.type in (ida_ua.o_near, ida_ua.o_far, ida_ua.o_imm):
+                targets = [op.value if op.type == ida_ua.o_imm else op.addr]
+        for target in targets:
+            if target in seen:
+                continue
+            seen.add(target)
+            name = idc.get_name(target)
+            if name is not None:
+                yield {"addr": hex(target), "name": name,
+                       "type": "internal" if ida_funcs.get_func(target) is not None else "external"}
 
-        unique_callee_tuples = {tuple(callee.items()) for callee in callees}
-        unique_callees = [dict(callee) for callee in unique_callee_tuples]
-        return unique_callees
+
+def get_callees(addr: str) -> list[dict]:
+    """Get callees for a single function address."""
+    try:
+        func = idaapi.get_func(parse_address(addr))
+        return list(iter_callees(func)) if func else []
+    except CancelledError:
+        raise
     except Exception:
         return []
 
@@ -1119,26 +1120,28 @@ def get_callers(addr: str, limit: int = 50) -> list[Function]:
     """Get callers for a single function address"""
     try:
         callers = {}
-        iterations = 0
-        max_iterations = limit * 100
-        for caller_addr in idautils.CodeRefsTo(parse_address(addr), 0):
-            iterations += 1
-            if len(callers) >= limit or iterations >= max_iterations:
+        for xref in idautils.XrefsTo(parse_address(addr), 0):
+            if xref.type not in (idaapi.fl_CF, idaapi.fl_CN):
+                continue
+            chunk = ida_funcs.get_fchunk(xref.frm)
+            if chunk is None:
+                continue
+            if chunk.flags & ida_funcs.FUNC_TAIL:
+                it = ida_funcs.func_parent_iterator_t(chunk)
+                ok = it.first()
+                while ok and len(callers) < limit:
+                    entry = it.parent()
+                    if entry not in callers:
+                        callers[entry] = get_function(entry)
+                    ok = next(it)
+            elif chunk.start_ea not in callers and len(callers) < limit:
+                callers[chunk.start_ea] = get_function(chunk.start_ea)
+            if len(callers) >= limit:
                 break
-            func = get_function(caller_addr, raise_error=False)
-            if not func:
-                continue
-            insn = idaapi.insn_t()
-            idaapi.decode_insn(insn, caller_addr)
-            if insn.itype not in [
-                idaapi.NN_call,
-                idaapi.NN_callfi,
-                idaapi.NN_callni,
-            ]:
-                continue
-            callers[func["addr"]] = func
 
         return list(callers.values())
+    except CancelledError:
+        raise
     except Exception:
         return []
 

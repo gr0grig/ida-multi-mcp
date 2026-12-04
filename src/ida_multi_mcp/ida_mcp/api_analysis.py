@@ -1,3 +1,4 @@
+from collections import deque
 from itertools import islice
 import zlib
 from difflib import unified_diff
@@ -39,6 +40,7 @@ from .utils import (
     get_assembly_lines,
     get_all_xrefs,
     get_all_comments,
+    iter_callees,
     extract_function_strings,
     Function,
     Argument,
@@ -555,7 +557,7 @@ def callees(
     addrs: Annotated[list[str] | str, "Function addresses to get callees for"],
     limit: Annotated[int, "Max callees per function (default: 200, max: 500)"] = 200,
 ) -> list[dict]:
-    """Get functions called by the specified functions"""
+    """List distinct call targets across all chunks of each function, including shared tails and calls through absolute import slots. An interior address selects its containing function. more is true only when another target exists."""
     addrs = normalize_list_input(addrs)
 
     if limit <= 0 or limit > 500:
@@ -572,52 +574,15 @@ def callees(
                     {"addr": fn_addr, "callees": None, "error": "No function found"}
                 )
                 continue
-            func_end = func.end_ea
-            callees_dict = {}
-            more = False
-            current_ea = func_start
-            while current_ea < func_end:
-                if len(callees_dict) >= limit:
-                    more = True
-                    break
-                insn = _decode_insn_at(current_ea)
-                if insn is None:
-                    next_ea = _next_head(current_ea, func_end)
-                    if next_ea == idaapi.BADADDR:
-                        break
-                    current_ea = next_ea
-                    continue
-                if insn.itype in [idaapi.NN_call, idaapi.NN_callfi, idaapi.NN_callni]:
-                    op0 = insn.ops[0]
-                    if op0.type in (ida_ua.o_mem, ida_ua.o_near, ida_ua.o_far):
-                        target = op0.addr
-                    elif op0.type == ida_ua.o_imm:
-                        target = op0.value
-                    else:
-                        target = None
-                    if target is not None and target not in callees_dict:
-                        func_type = (
-                            "internal"
-                            if idaapi.get_func(target) is not None
-                            else "external"
-                        )
-                        func_name = ida_name.get_name(target)
-                        if func_name is not None:
-                            callees_dict[target] = {
-                                "addr": hex(target),
-                                "name": func_name,
-                                "type": func_type,
-                            }
-                next_ea = _next_head(current_ea, func_end)
-                if next_ea == idaapi.BADADDR:
-                    break
-                current_ea = next_ea
+            rows = list(islice(iter_callees(func), limit + 1))
 
             results.append({
                 "addr": fn_addr,
-                "callees": list(callees_dict.values()),
-                "more": more,
+                "callees": rows[:limit],
+                "more": len(rows) > limit,
             })
+        except CancelledError:
+            raise
         except Exception as e:
             results.append({"addr": fn_addr, "callees": None, "error": str(e)})
 
@@ -1257,7 +1222,7 @@ def export_funcs(
                 "addr": addr,
                 "name": ida_funcs.get_func_name(func.start_ea),
                 "prototype": get_prototype(func),
-                "size": hex(func.end_ea - func.start_ea),
+                "size": hex(ida_funcs.calc_func_size(func)),
                 "comments": get_all_comments(ea),
             }
 
@@ -1320,7 +1285,7 @@ def callgraph(
         int, "Max edges per function (default: 200, max: 5000)"
     ] = 200,
 ) -> list[dict]:
-    """Build call graph starting from root functions"""
+    """Build a breadth-first graph of resolved calls between functions. Ordinary jumps and calls to local labels do not imply recursion. Depth 0 returns only the root. Edges connect returned nodes. per_func_capped reports omitted distinct targets at a node."""
     roots = normalize_list_input(roots)
     if max_depth < 0:
         max_depth = 0
@@ -1347,69 +1312,41 @@ def callgraph(
                 )
                 continue
 
-            nodes = {}
+            start = func.start_ea
+            nodes = {start: {"addr": hex(start), "name": ida_funcs.get_func_name(start), "depth": 0}}
+            pending = deque([start])
             edges = []
-            visited = set()
-            truncated = False
             per_func_capped = False
             limit_reason = None
-
-            def hit_limit(reason: str):
-                nonlocal truncated, limit_reason
-                truncated = True
-                limit_reason = reason
-
-            def traverse(addr, depth):
-                nonlocal per_func_capped
-                if truncated:
-                    return
-                if depth > max_depth or addr in visited:
-                    return
-                if len(nodes) >= max_nodes:
-                    hit_limit("nodes")
-                    return
-                visited.add(addr)
-
-                f = idaapi.get_func(addr)
-                if not f:
-                    return
-
-                func_name = ida_funcs.get_func_name(f.start_ea)
-                nodes[hex(addr)] = {
-                    "addr": hex(addr),
-                    "name": func_name,
-                    "depth": depth,
-                }
-
-                # Get callees
-                edges_added = 0
-                for item_ea in idautils.FuncItems(f.start_ea):
-                    if truncated:
+            while pending and limit_reason is None:
+                addr = pending.popleft()
+                depth = nodes[addr]["depth"]
+                if depth >= max_depth:
+                    continue
+                destinations = set()
+                for target in iter_callees(idaapi.get_func(addr)):
+                    target_ea = int(target["addr"], 16)
+                    callee = idaapi.get_func(target_ea)
+                    if callee is None:
+                        continue
+                    dest = callee.start_ea
+                    if dest in destinations or (dest == addr and target_ea != addr):
+                        continue
+                    if len(destinations) == max_edges_per_func:
+                        per_func_capped = True
                         break
-                    for xref in idautils.CodeRefsFrom(item_ea, 0):
-                        if truncated:
-                            break
-                        if edges_added >= max_edges_per_func:
-                            per_func_capped = True
-                            break
-                        callee_func = idaapi.get_func(xref)
-                        if callee_func:
-                            if len(edges) >= max_edges:
-                                hit_limit("edges")
-                                break
-                            edges.append(
-                                {
-                                    "from": hex(addr),
-                                    "to": hex(callee_func.start_ea),
-                                    "type": "call",
-                                }
-                            )
-                            edges_added += 1
-                            traverse(callee_func.start_ea, depth + 1)
-                    if edges_added >= max_edges_per_func:
+                    if len(edges) == max_edges:
+                        limit_reason = "edges"
                         break
-
-            traverse(ea, 0)
+                    if dest not in nodes:
+                        if len(nodes) == max_nodes:
+                            limit_reason = "nodes"
+                            break
+                        nodes[dest] = {"addr": hex(dest), "name": ida_funcs.get_func_name(dest),
+                                       "depth": depth + 1}
+                        pending.append(dest)
+                    destinations.add(dest)
+                    edges.append({"from": hex(addr), "to": hex(dest), "type": "call"})
 
             results.append(
                 {
@@ -1417,7 +1354,7 @@ def callgraph(
                     "nodes": list(nodes.values()),
                     "edges": edges,
                     "max_depth": max_depth,
-                    "truncated": truncated,
+                    "truncated": limit_reason is not None,
                     "limit_reason": limit_reason,
                     "max_nodes": max_nodes,
                     "max_edges": max_edges,
@@ -1427,6 +1364,8 @@ def callgraph(
                 }
             )
 
+        except CancelledError:
+            raise
         except Exception as e:
             results.append({"root": root, "error": str(e), "nodes": [], "edges": []})
 
@@ -1830,7 +1769,7 @@ def classify_functions(
         classified.append({
             "addr": hex(ea),
             "name": idaapi.get_func_name(ea) or "",
-            "size": func.end_ea - func.start_ea,
+            "size": ida_funcs.calc_func_size(func),
             "type": _classify_func(func, callee_count),
         })
 
@@ -1900,7 +1839,7 @@ def func_profile(
         profiles.append({
             "addr": hex(ea),
             "name": idaapi.get_func_name(ea) or "",
-            "size": func.end_ea - func.start_ea,
+            "size": ida_funcs.calc_func_size(func),
             "basic_blocks": bb_count,
             "complexity": complexity,
             "xref_count": xref_count,

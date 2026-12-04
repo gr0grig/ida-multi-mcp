@@ -631,7 +631,7 @@
   },
   {
     "name": "callees",
-    "description": "Get functions called by the specified functions",
+    "description": "List distinct call targets across all chunks of each function, including shared tails and calls through absolute import slots. An interior address selects its containing function. more is true only when another target exists.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -675,7 +675,7 @@
   },
   {
     "name": "callgraph",
-    "description": "Build call graph starting from root functions",
+    "description": "Build a breadth-first graph of resolved calls between functions. Ordinary jumps and calls to local labels do not imply recursion. Depth 0 returns only the root. Edges connect returned nodes. per_func_capped reports omitted distinct targets at a node.",
     "inputSchema": {
       "type": "object",
       "properties": {

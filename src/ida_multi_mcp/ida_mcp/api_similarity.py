@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, TypedDict
 
+import ida_funcs
 import idaapi
 import idautils
 import idc
@@ -299,7 +300,7 @@ def _build_feature(ea: int, func: "idaapi.func_t") -> FunctionFeature:
         "addr": hex(ea),
         "name": name,
         "is_named": named,
-        "size": func.end_ea - func.start_ea,
+        "size": ida_funcs.calc_func_size(func),
         "cfg": _cfg_features(ea, func),
         "minhash": compute_minhash(_instruction_tokens(ea)),
         "apis": _external_apis(ea),

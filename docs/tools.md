@@ -46,6 +46,10 @@ Local, cross-instance binary code similarity — no cloud, no external service. 
 
 ## Searching instructions
 
+`callgraph` traverses resolved calls breadth first, starting at the canonical entry of the supplied function. A depth of zero returns only that root. Recursive function calls produce self-edges. Internal jumps and calls to local labels do not imply recursion. Node and edge limits keep both endpoints in the returned graph. `per_func_capped` records whether a function had additional distinct targets beyond its per-function limit. Function summaries include each parent of a call instruction in a shared tail.
+
+`callees` returns distinct resolved targets for the whole function containing the requested address. It uses IDA's processor module to recognize calls and preserves absolute import-slot references. Shared tails contribute to call lists, function sizes and the shared globals in `analyze_component`. Register-indirect calls can appear when IDA records a call reference to a target.
+
 `insn_query` accepts a single pattern or a batch in `queries`. For example, `{"func":"worker","mnem":"push","op0":"0x8"}` finds pushes whose first operand has IDA value 8, including a displacement of 8. Registers and register phrases use the processor module's numeric IDs. Only defined instructions are eligible.
 
 Function scope includes all of its chunks in ascending address order. A match in a shared chunk identifies the requested function in `fn`. Its size includes the chunk. Use `count` to limit returned matches or `max_scan_insns` to limit inspected heads. If `next_cursor` is present, merge its fields into the original pattern to continue. An empty page can have a cursor. For a database-wide mnemonic query, set `allow_broad` to true.

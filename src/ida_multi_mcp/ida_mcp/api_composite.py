@@ -15,6 +15,7 @@ from typing import Annotated, Any, TypedDict
 
 import ida_hexrays
 import ida_typeinf
+import ida_funcs
 import idaapi
 import idautils
 import idc
@@ -236,7 +237,7 @@ def _analyze_function_internal(
 
         result["name"] = idaapi.get_func_name(ea) or ""
         result["prototype"] = get_prototype(func)
-        result["size"] = func.end_ea - func.start_ea
+        result["size"] = ida_funcs.calc_func_size(func)
 
         try:
             raw_code = decompile_function_safe(ea)
@@ -333,7 +334,7 @@ def analyze_component(
             "addr": hex(ea),
             "name": name,
             "prototype": get_prototype(func),
-            "size": func.end_ea - func.start_ea,
+            "size": ida_funcs.calc_func_size(func),
             "callees": callee_list,
             "strings": top_strings,
             "basic_blocks": bb["count"],
@@ -366,7 +367,7 @@ def analyze_component(
         if func is None:
             func_globals[ea] = accessed
             continue
-        for head in idautils.Heads(func.start_ea, func.end_ea):
+        for head in idautils.FuncItems(func.start_ea):
             for xref in idautils.XrefsFrom(head, 0):
                 if xref.iscode:
                     continue

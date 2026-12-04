@@ -91,7 +91,8 @@ class Client:
         result = reply["result"]
         assert not result.get("isError"), result
         data = result["structuredContent"]
-        assert "error" not in data, data
+        if isinstance(data, dict):
+            assert not data.get("error"), data
         return data
 
     def python(self, code):
@@ -296,7 +297,40 @@ print(sorted(idautils.FuncItems({owner})))
             (row,) = query(func=func, mnem="mov", op1="0x8")["matches"]
             assert row["addr"] == hex(tail)
             assert row["fn"]["addr"] == hex(func)
-            assert int(row["fn"]["size"], 16) == (14 if func == owner else 9)
+            size = 29 if func == owner else 24
+            assert int(row["fn"]["size"], 16) == size
+            address = hex(func + 1)
+            target_page = c.call("callees", addrs=address, limit=1)[0]
+            assert not target_page["more"]
+            assert [v["addr"] for v in target_page["callees"]] == [c.exports["shared_target"]]
+            exported = c.call("export_funcs", addrs=hex(func), format="json")["functions"][0]
+            assert int(exported["size"], 16) == size
+        component = c.call("analyze_component", addrs=[hex(owner), hex(other), c.exports["shared_target"]])
+        assert c.exports["shared_value"] in {row["addr"] for row in component["shared_globals"]}
+        assert len(component["internal_call_graph"]["edges"]) == 2
+        summary = c.call("analyze_function", addr=c.exports["shared_target"])
+        assert {n.lstrip("_") for n in summary["callers"]} == {"owner", "other_owner"}
+        root, recursive = c.exports["graph_root"], c.exports["recursive"]
+
+        def graph(entry, **limits):
+            page = c.call("callgraph", roots=entry, **limits)[0]
+            assert page["error"] is None
+            nodes = {v["addr"]: v["depth"] for v in page["nodes"]}
+            edges = {(v["from"], v["to"]) for v in page["edges"]}
+            assert len(edges) == len(page["edges"])
+            assert all(a in nodes and b in nodes for a, b in edges)
+            return page, nodes, edges
+
+        assert graph(root, max_depth=0)[1:] == ({root: 0}, set())
+        assert graph(root, max_depth=1)[2] == {(root, hex(owner)), (root, recursive)}
+        assert graph(hex(int(recursive, 16) + 1))[2] == {(recursive, recursive)}
+        full, nodes, edges = graph(root, max_depth=2)
+        assert nodes[c.exports["shared_target"]] == 2
+        assert len(edges) == 4 and not full["truncated"]
+        limited, _, _ = graph(root, max_edges_per_func=1)
+        assert limited["per_func_capped"]
+        assert graph(root, max_nodes=2)[0]["limit_reason"] == "nodes"
+        assert graph(root, max_edges=1)[0]["limit_reason"] == "edges"
         # Both ECX as a register and [ECX] as a phrase have SDK value 1 on x86.
         operand_hits = query(func=owner, mnem="mov", op1=1)["matches"]
         assert {int(r["addr"], 16) for r in operand_hits} == {owner + 5, tail + 3}
@@ -322,6 +356,29 @@ assert b.del_items({owner}, b.DELIT_SIMPLE, 5)
 assert b.create_byte({owner}, 5)
 """)
         assert not query(start=owner, end=owner + 5)["matches"]
+
+
+def test_arm64_direct_callees_use_the_processor_module(tmp_path, monkeypatch):
+    llvm = Path(os.environ.get("LLVM_BIN", r"C:\Program Files\LLVM\bin"))
+    clang, linker = llvm / "clang.exe", llvm / "lld-link.exe"
+    if not clang.is_file() or not linker.is_file():
+        pytest.skip("requires clang and lld-link with the AArch64 target")
+    monkeypatch.setenv("IDA_MULTI_MCP_REGISTRY_PATH", str(tmp_path / "instances.json"))
+    subprocess.run(
+        [clang, "--target=aarch64-pc-windows-msvc", "-O1", "-fno-stack-protector",
+         "-c", FIXTURES / "decomp_callbacks.c", "-o", "arm.obj"],
+        cwd=tmp_path, check=True,
+    )
+    subprocess.run(
+        [linker, "/dll", "/noentry", "/nodefaultlib", "/out:arm.dll", "arm.obj"],
+        cwd=tmp_path, check=True,
+    )
+    with live_session(tmp_path / "arm.dll") as c:
+        page = c.call("callees", addrs=c.exports["direct_call"])[0]
+        assert [row["addr"] for row in page["callees"]] == [c.exports["accumulate"]]
+        assert not page["more"]
+        summary = c.call("analyze_function", addr=c.exports["accumulate"])
+        assert "direct_call" in summary["callers"]
 
 
 def test_switch_findings_follow_displayed_case_labels(build):
