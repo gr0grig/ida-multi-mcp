@@ -28,6 +28,40 @@ def _clear_cache():
     server_mod._STATIC_IDA_TOOLS = None
 
 
+def test_refresh_reloads_bundled_schemas_in_the_running_server(tmp_path, tmp_registry, monkeypatch):
+    path = tmp_path / "ida_tool_schemas.json"
+    monkeypatch.setattr(server_mod, "_STATIC_IDA_TOOLS_PATH", path)
+    monkeypatch.setattr(server_mod, "rediscover_instances", lambda registry: [])
+    def schema(name):
+        return {"name": name, "description": name,
+                "inputSchema": {"type": "object", "properties": {}}}
+    path.write_text(json.dumps([schema("first")]), encoding="utf-8")
+    server = server_mod.IdaMultiMcpServer(str(tmp_registry.registry_path))
+    def request(method, params):
+        response = server.server.registry.dispatch(
+            {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        )
+        return response["result"]
+    def advertised():
+        return {s["name"]: s for s in request("tools/list", {})["tools"]}
+    def refresh():
+        assert not request("tools/call", {"name": "refresh_tools"})["isError"]
+    assert "first" in advertised()
+    current = schema("replacement")
+    current["description"] = "Updated Unicode schema — 疎"
+    path.write_text(json.dumps([current], ensure_ascii=False), encoding="utf-8")
+    refresh()
+    result = advertised()
+    assert "first" not in result and result["replacement"]["description"] == current["description"]
+    for malformed in ("[", "{}", "[]", '[{"description":"partial"}]'):
+        path.write_text(malformed, encoding="utf-8")
+        refresh()
+        assert "replacement" in advertised()
+    path.write_text(json.dumps([schema("recovered")]), encoding="utf-8")
+    refresh()
+    assert "recovered" in advertised() and "replacement" not in advertised()
+
+
 def test_static_schemas_load():
     tools = server_mod._load_static_ida_tools()
     assert tools, "static tool catalogue failed to load"

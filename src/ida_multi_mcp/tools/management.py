@@ -60,7 +60,7 @@ def list_instances() -> dict:
 
 
 def refresh_tools() -> dict:
-    """Re-discover tools from IDA Pro instances.
+    """Reload the installed tool catalogue and rediscover IDA extension tools.
 
     Call this after connecting new IDA instances or if tools appear stale.
     Forces a fresh query of tools/list from available IDA instances.

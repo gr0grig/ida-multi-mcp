@@ -25,23 +25,30 @@ from .idalib_manager import IdalibManager
 from .tools import management, idalib as idalib_tools, similarity
 from .cache import get_cache, DEFAULT_MAX_OUTPUT_CHARS
 
-# Static IDA tool schemas (loaded once at import time)
+# Last readable installed catalogue, retained across incomplete updates.
 _STATIC_IDA_TOOLS_PATH = Path(__file__).parent / "ida_tool_schemas.json"
 _STATIC_IDA_TOOLS: list[dict] | None = None
 
 
 def _load_static_ida_tools() -> list[dict]:
-    """Load static IDA tool schemas from bundled JSON file."""
+    """Read the installed catalogue when rebuilding the tools/list cache."""
     global _STATIC_IDA_TOOLS
-    if _STATIC_IDA_TOOLS is None:
-        try:
-            with open(_STATIC_IDA_TOOLS_PATH, "r", encoding="utf-8") as f:
-                _STATIC_IDA_TOOLS = json.load(f)
-        except Exception as e:
-            print(f"[ida-multi-mcp] Warning: failed to load static tool schemas: {e}",
-                  file=sys.stderr)
-            _STATIC_IDA_TOOLS = []
-    return _STATIC_IDA_TOOLS
+    try:
+        with open(_STATIC_IDA_TOOLS_PATH, "r", encoding="utf-8") as f:
+            schemas = json.load(f)
+        if not isinstance(schemas, list) or not schemas:
+            raise ValueError("Expected a nonempty list of tool schemas")
+        for schema in schemas:
+            if not isinstance(schema, dict) or not isinstance(schema.get("name"), str) or not schema["name"]:
+                raise ValueError("Expected a named tool")
+            inputs = schema.get("inputSchema")
+            if (not isinstance(inputs, dict) or not isinstance(inputs.get("properties", {}), dict)
+                    or not isinstance(inputs.get("required", []), list)):
+                raise ValueError(f"Invalid inputSchema for {schema['name']}")
+        _STATIC_IDA_TOOLS = schemas
+    except (OSError, ValueError) as exc:
+        print(f"[ida-multi-mcp] Warning: failed to load static tool schemas: {exc}", file=sys.stderr)
+    return _STATIC_IDA_TOOLS or []
 
 
 _SERVER_INSTRUCTIONS = """\
@@ -741,7 +748,7 @@ class IdaMultiMcpServer:
 
         cache["refresh_tools"] = {
             "name": "refresh_tools",
-            "description": "Re-discover tools from IDA Pro instances.",
+            "description": "Reload the installed tool catalogue and rediscover IDA extension tools.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},

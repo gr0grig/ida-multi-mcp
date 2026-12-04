@@ -16,7 +16,7 @@ Lists all registered instances with metadata (binary name, path, architecture, p
 When comparing builds across databases, use the hashes from `survey_binary`, `binary_fingerprint` or `ida://idb/metadata`. All three identify the original input recorded in the open IDB, even after the executable at its path has been replaced or removed. The metadata resource also reports the original input size and CRC32. [Survey implementation](../src/ida_multi_mcp/ida_mcp/api_survey.py) · [Metadata resource](../src/ida_multi_mcp/ida_mcp/api_resources.py)
 
 ### refresh_tools()
-Re-discovers extension tools from IDA instances. Bundled descriptions and schemas come from the installed catalogue, so an older peer cannot remove current parameters. Reconnect the MCP client after updating the central package to reload its advertised catalogue.
+Rebuilds the running server’s tool list from the installed UTF-8 catalogue and discovers extension tools from IDA. Updates to bundled names, parameters and descriptions appear on the next `tools/list`. An unreadable or incomplete catalogue leaves the last readable version available. Clients that keep their own tool list can request `tools/list` again. Updates to the central server’s Python code take effect when the server process starts.
 
 ### get_cached_output(cache_id, offset, size)
 For a routed IDA call, set `max_output_chars` to a nonnegative integer to size its first JSON page (default 10,000 characters, zero for the full result). Use the cache ID and offset from the truncation notice. Append each returned chunk to the text preceding the notice, then parse the completed JSON. To fetch the whole result in one call, use `offset=0, size=0`. [Tool Federation Contract v1.1](.ssot/contracts/tool_contract.md#output-rules)
