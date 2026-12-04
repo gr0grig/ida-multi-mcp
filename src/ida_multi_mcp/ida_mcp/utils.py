@@ -949,12 +949,13 @@ def local_id(ea, var):
     return f"{ea:x}:{var.defea:x}:{loc}"
 
 
-def decompile_checked(addr: int):
-    """Decompile a function and raise IDAError on failure (uses cache)"""
+def decompile_checked(addr: int, *, fresh: bool = False):
+    """Decompile a function and raise IDAError on failure."""
     if not ida_hexrays.init_hexrays_plugin():
         raise IDAError("Hex-Rays decompiler is not available")
     hf = ida_hexrays.hexrays_failure_t()
-    cfunc = ida_hexrays.decompile(addr, hf)
+    flags = ida_hexrays.DECOMP_NO_CACHE if fresh else 0
+    cfunc = ida_hexrays.decompile(addr, hf, flags)
     if not cfunc:
         if hf.code == ida_hexrays.MERR_LICENSE:
             raise IDAError(

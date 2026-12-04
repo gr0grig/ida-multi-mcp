@@ -209,11 +209,10 @@ def patch_asm(items: list[AsmPatchOp] | AsmPatchOp) -> list[dict]:
 
 
 def _rename_local(ea: int, old: str, new: str) -> None:
-    cf = decompile_checked(ea)
+    cf = decompile_checked(ea, fresh=True)
     cf.get_pseudocode()
     matches = [v for v in cf.get_lvars() if v.name == old]
-    by_id = not matches and ":" in old
-    if by_id:
+    if not matches and ":" in old:
         matches = [v for v in cf.get_lvars() if local_id(ea, v) == old]
     if not old or len(matches) != 1:
         raise ValueError("Expected one current local with the supplied name or local_id")
@@ -224,14 +223,10 @@ def _rename_local(ea: int, old: str, new: str) -> None:
     ida_hexrays.restore_user_lvar_settings(previous, ea)
     verified = False
     try:
-        if by_id:
-            edit = ida_hexrays.lvar_saved_info_t()
-            edit.ll = locator
-            edit.name = new
-            renamed = ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_NAME, edit)
-        else:
-            renamed = ida_hexrays.rename_lvar(ea, old, new)
-        if not renamed:
+        edit = ida_hexrays.lvar_saved_info_t()
+        edit.ll = locator
+        edit.name = new
+        if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_NAME, edit):
             raise ValueError("Hex-Rays rejected the local name")
         # Older IDBs can contain multiple named entries for one exact locator.
         # The SDK may update only the first, while Hex-Rays prints the last.
@@ -242,9 +237,8 @@ def _rename_local(ea: int, old: str, new: str) -> None:
                 if entry.ll.compare(locator) == 0 and entry.name:
                     entry.name = new
             ida_hexrays.save_user_lvar_settings(ea, updated)
-        # rename_lvar can return true even if printing the ctree discards the name.
         ida_hexrays.mark_cfunc_dirty(ea)
-        fresh = decompile_checked(ea)
+        fresh = decompile_checked(ea, fresh=True)
         fresh.get_pseudocode()
         current = [
             v for v in fresh.get_lvars()

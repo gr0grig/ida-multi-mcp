@@ -2610,7 +2610,7 @@
   },
   {
     "name": "list_locals",
-    "description": "List current Hex-Rays locals, including automatic temporaries and arguments.\n\n    Pass local_id to set_type or use it as old in a local rename.",
+    "description": "List locals and arguments from a fresh Hex-Rays decompilation.\n\n    Pass local_id to set_type or use it as old in a local rename.",
     "inputSchema": {
       "type": "object",
       "properties": {

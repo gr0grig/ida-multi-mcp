@@ -317,6 +317,34 @@ assert not tree.isdir("/vibe")
 """)
 
 
+def test_local_tools_follow_current_database_with_a_warm_cache(build):
+    with live_session(build("decomp_record64", "x64", "/O1")) as c:
+        ea = c.exports["transform"]
+        rows = c.call("list_locals", addr=ea)["locals"]
+        old = next(v for v in rows if v["name"] and not v["argument"] and v["width"] == 4)
+        c.python(f"""import ida_hexrays as h
+cf = h.decompile({ea})
+cf.get_pseudocode()
+var = next(v for v in cf.get_lvars() if v.name == {old["name"]!r})
+settings = h.lvar_uservec_t()
+h.restore_user_lvar_settings(settings, {ea})
+entry = h.lvar_saved_info_t()
+entry.ll = h.lvar_locator_t(var.location, var.defea)
+entry.name = "updated_distance"
+settings.lvvec.push_back(entry)
+h.save_user_lvar_settings({ea}, settings)
+""")
+        current = c.call("list_locals", addr=ea)["locals"]
+        assert next(v["name"] for v in current if v["local_id"] == old["local_id"]) == "updated_distance"
+        rejected = c.call("set_type", edits={"kind": "local", "addr": ea, "variable": old["name"], "ty": "unsigned int"})
+        assert rejected[0].get("error") and not rejected[0].get("ok"), rejected
+        rename = {"func_addr": ea, "old": "updated_distance", "new": "current_distance"}
+        assert c.call("rename", batch={"local": rename})["local"][0]["ok"]
+        c.edit("set_type", edits={"kind": "local", "addr": ea, "local_id": old["local_id"],
+                                  "variable": "current_distance", "ty": "unsigned int"})
+        assert "current_distance" in c.code("transform")
+
+
 def test_rename_duplicate_local_settings(build, tmp_path):
     src = build("decomp_record64", "x64", "/O1")
     saved = tmp_path / "duplicate-locals.i64"

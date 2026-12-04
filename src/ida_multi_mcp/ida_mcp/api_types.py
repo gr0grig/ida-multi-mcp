@@ -26,6 +26,7 @@ from .utils import (
     normalize_list_input,
     normalize_dict_list,
     parse_address,
+    decompile_checked,
     local_id,
     get_type_by_name,
     StructureMember,
@@ -305,13 +306,13 @@ def list_locals(
     offset: Annotated[int, "First variable index"] = 0,
     count: Annotated[int, "Maximum variables per page"] = 100,
 ) -> dict:
-    """List current Hex-Rays locals, including automatic temporaries and arguments.
+    """List locals and arguments from a fresh Hex-Rays decompilation.
 
     Pass local_id to set_type or use it as old in a local rename.
     """
     if offset < 0 or count < 1:
         return {"error": "Expected nonnegative offset and positive count"}
-    cf = ida_hexrays.decompile(parse_address(addr))
+    cf = decompile_checked(parse_address(addr), fresh=True)
     cf.get_pseudocode()
     vars_ = cf.get_lvars()
     end = min(len(vars_), offset + count)
@@ -327,7 +328,7 @@ def list_locals(
 
 
 def _set_local_type(ea, edit):
-    cf = ida_hexrays.decompile(ea)
+    cf = decompile_checked(ea, fresh=True)
     cf.get_pseudocode()
     key = edit.get("local_id")
     name = edit.get("variable")
@@ -358,7 +359,7 @@ def _set_local_type(ea, edit):
                     entry.type = tif
             ida_hexrays.save_user_lvar_settings(ea, updated)
         ida_hexrays.mark_cfunc_dirty(ea)
-        fresh = ida_hexrays.decompile(ea)
+        fresh = decompile_checked(ea, fresh=True)
         fresh.get_pseudocode()
         current = [v for v in fresh.get_lvars() if v.defea == saved.ll.defea
                    and v.location.compare(saved.ll.location) == 0]
