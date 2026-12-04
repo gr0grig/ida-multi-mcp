@@ -1393,6 +1393,60 @@ assert ida_bytes.create_strlit(ea+16, 8, ida_nalt.STRTYPE_C)
         verify_names(c)
 
 
+def test_unnamed_globals_respects_named_array_across_item_heads(build):
+    src = build("decomp_evidence")
+    with live_session(src) as c:
+        base = 0x2ffffff8
+        c.python(f"""import ida_bytes, ida_nalt, ida_name, ida_segment, ida_typeinf as t
+base = {base}
+assert ida_segment.add_segm(0, base, base + 32, "array_items", "DATA")
+for p in range(base, base + 20, 4):
+    assert ida_bytes.create_dword(p, 4)
+assert ida_name.set_name(base, "sample_counts")
+a = t.tinfo_t()
+assert t.parse_decl(a, None, "const unsigned counts[3];", t.PT_SIL)
+ida_nalt.set_tinfo(base, a)
+ida_nalt.set_userti(base)
+assert ida_nalt.is_userti(base) and ida_bytes.get_item_size(base) == 4
+""")
+        def found(start):
+            return {row["global_ea"] for row in
+                    c.scan(kinds="globals", global_start=hex(start))["findings"]}
+        after = {hex(base + 12), hex(base + 16)}
+        assert found(base) == after
+        assert found(base + 8) == after
+        assert not c.scan(kinds="global_name", addrs=c.exports["fetch_limit"])["findings"]
+        # A separate named object bounds the evidence from the original declaration.
+        c.python(f"import ida_name\nassert ida_name.set_name({base + 4}, 'separate_counter')")
+        assert hex(base + 8) in found(base + 8)
+        c.python(f"import ida_name, ida_nalt\nassert ida_name.set_name({base + 4}, '')\nida_nalt.clr_userti({base})")
+        assert hex(base + 8) in found(base + 8)
+
+        def set_array(byte_count):
+            c.python(f"""import ida_typeinf as t, ida_nalt
+a = t.tinfo_t()
+assert t.parse_decl(a, None, "unsigned char counts[{byte_count}];", t.PT_SIL)
+ida_nalt.set_tinfo({base}, a)
+ida_nalt.set_userti({base})
+""")
+
+        set_array(10)
+        assert hex(base + 4) not in found(base + 4)
+        assert hex(base + 8) in found(base + 8)  # The dword straddles the end.
+        set_array(40)
+        assert hex(base + 4) in found(base + 4)  # The declaration crosses the segment.
+
+        c.declare("struct ScanRecord { unsigned prefix; union { double amount; unsigned halves[2]; } value; };")
+        c.python(f"""import ida_typeinf as t, ida_nalt
+record = t.tinfo_t()
+assert record.get_named_type(None, 'ScanRecord')
+ida_nalt.set_tinfo({base}, record)
+ida_nalt.set_userti({base})
+""")
+        assert hex(base + 8) not in found(base + 8)
+        assert hex(base + 16) in found(base + 16)
+
+
 def test_restore_abi_data_and_bounds(build, tmp_path):
     src = build("decomp_evidence")
     saved = tmp_path / "restored.i64"

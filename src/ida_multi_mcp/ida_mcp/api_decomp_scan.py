@@ -157,6 +157,25 @@ def _data_segment(seg):
     )
 
 
+def _inside_named_aggregate(head):
+    """An applied array or record can span several physical data items in IDA."""
+    index = ida_name.get_nlist_idx(head)
+    if index == 0:
+        return False
+    if index < ida_name.get_nlist_size() and ida_name.get_nlist_ea(index) == head:
+        return False
+    base = ida_name.get_nlist_ea(index - 1)
+    if not ida_nalt.is_userti(base) or AUTO_DATA.fullmatch(ida_name.get_nlist_name(index - 1)):
+        return False
+    owner = ida_typeinf.tinfo_t()
+    if not ida_nalt.get_tinfo(owner, base) or not (owner.is_array() or owner.is_udt()):
+        return False
+    seg = ida_segment.getseg(base)
+    size = owner.get_size()
+    return (seg is not None and 0 < size <= seg.end_ea - base
+            and head + ida_bytes.get_item_size(head) <= base + size)
+
+
 def _unnamed_global(ea):
     """Resolve interior references to the owning IDB item before checking its name."""
     head = ida_bytes.get_item_head(ea)
@@ -169,6 +188,8 @@ def _unnamed_global(ea):
     if name and not (AUTO_DATA.fullmatch(name) or ida_bytes.has_dummy_name(flags)):
         return None
     if ida_bytes.is_strlit(flags) and not AUTO_DATA.fullmatch(name):
+        return None
+    if ida_bytes.is_data(flags) and _inside_named_aggregate(head):
         return None
     return head, name
 
@@ -1400,7 +1421,7 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. call_signature honors explicit call operand prototypes and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. call_signature honors explicit call operand prototypes and excludes returns confined to recorded SEH filters, including cleanup called by the normal path when IDA records the return to its caller. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects, without decompilation. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     selected, visible_remnants = _select(kinds, include_remnants)
     if (
         offset < 0
