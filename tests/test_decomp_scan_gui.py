@@ -2154,6 +2154,21 @@ assert not (f.get_func({client.exports["do_x87"]}).flags & f.FUNC_NORET)
         verify_abi(c)
 
 
+def test_register_storage_slice_and_integer_address(build):
+    with live_session(build("decomp_register_slice")) as c:
+        c.types(rounded="__int64 __cdecl f(float input)",
+                from_address="unsigned __fastcall f(unsigned address)")
+        rounded = c.exports["rounded"]
+        assert "*((float *)&result + 1)" in c.code("rounded")
+        assert c.scan(kinds="raw_fields", addrs=rounded)["findings"] == []
+        partial = c.scan(kinds="partial_value", addrs=rounded)["findings"]
+        assert any(row["status"] == "remnant" and "byte offset 4" in row["evidence"]
+                   and row["subject"] == "result" for row in partial)
+        fields = c.scan(kinds="raw_fields", addrs=c.exports["from_address"])["findings"]
+        assert len(fields) == 1 and fields[0]["subject"] == "address"
+        assert "offsets [2], access widths [1]" in fields[0]["evidence"]
+
+
 def test_restore_decompiler_failure_and_explain_codegen(build, tmp_path):
     src = build("decomp_codegen")
     saved = tmp_path / "restored.i64"
