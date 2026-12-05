@@ -2128,7 +2128,7 @@
   },
   {
     "name": "get_global_value",
-    "description": "Read static global variable values by address or name. At an interior address, the start of an unambiguous struct field or array element uses its declared width. For padding or the middle of a scalar, request an explicit width with get_int or get_bytes. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error.",
+    "description": "Read static global variable values by address or name. A named data item without an explicit type uses its IDA item size. At an interior address, the start of an unambiguous struct field or array element uses its declared width. For padding or the middle of a scalar, request an explicit width with get_int or get_bytes. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error.",
     "inputSchema": {
       "type": "object",
       "properties": {

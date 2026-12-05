@@ -53,6 +53,25 @@ def test_static_reads_distinguish_missing_code_bytes_from_bss(build):
         assert function["value"] is None and "Function at" in function["error"]
 
 
+def test_untyped_global_fallback_uses_data_item_flags(build):
+    with live_session(build("decomp_round")) as c:
+        addr = c.exports["round_remainder"]
+        label = c.python(
+            "import ida_segment as s, ida_bytes as b, ida_nalt as n, ida_typeinf as t, idautils, idc\n"
+            "assert s.add_segm(0,0x10000,0x14100,'named_data','DATA')\n"
+            "for ea in (0x10000,0x14000):\n"
+            " b.put_bytes(ea,bytes([0x78,0x56,0x34,0x12]));assert b.create_dword(ea,4)\n"
+            " assert not n.get_tinfo(t.tinfo_t(),ea)\n"
+            "assert idc.set_name(0x10000,'named_dword')\n"
+            f"ea=next(e for e in idautils.FuncItems({addr}) if e>{addr} and not n.get_tinfo(t.tinfo_t(),e))\n"
+            "assert idc.set_name(ea,'instruction_label');print(hex(ea))"
+        )
+        named, anonymous, code = c.call("get_global_value", queries=["named_dword", "0x14000", label])
+        assert named["value"] == "0x12345678" and named["error"] is None
+        assert anonymous["value"] is None and anonymous["error"]
+        assert code["value"] is None and code["error"]
+
+
 def test_auto_string_uses_ida_width_and_recognizes_empty_char_arrays(build):
     with live_session(build("decomp_round")) as c:
         value = "Привет 🎮"
