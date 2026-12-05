@@ -4741,6 +4741,32 @@
     }
   },
   {
+    "name": "transfer_instruction_window",
+    "description": "Read up to 1536 normalized instructions for cross-build manual review, verifying the planned input and function bytes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "input_hash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "addr",
+        "digest",
+        "input_hash"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "undefine",
     "description": "Undefine item(s) at each address, converting them back to raw bytes.\n    Size is determined from `end` (exclusive) or `size`; defaults to 1 byte.\n    Uses ida_bytes.DELIT_EXPAND so adjacent items spanning into the range are\n    fully removed. Returns {addr, start, size} on success.",
     "inputSchema": {

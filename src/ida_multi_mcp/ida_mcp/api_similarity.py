@@ -533,15 +533,19 @@ def func_tokens(
     cursor = {"next": next_off} if next_off < total else {"done": True}
     return {"tokens": tokens, "total": total, "cursor": cursor}
 
-def _transfer_record(ea):
+def _transfer_record(ea, include_landmarks=False):
     from ..tools.build_match import fingerprint
     import ida_bytes
 
-    chunks = [ida_bytes.get_bytes(a, b - a) for a, b in idautils.Chunks(ea)]
+    ranges = list(idautils.Chunks(ea))
+    chunks = [ida_bytes.get_bytes(a, b - a) for a, b in ranges]
     if not chunks or not all(chunks):
         return {"addr": hex(ea), "error": "Unreadable function chunk"}
     digest, sketch = fingerprint(chunks)
     record = {"addr": hex(ea), "digest": digest, "sketch": sketch}
+    if include_landmarks:
+        from ..tools.partial_review import landmarks
+        record["landmarks"] = landmarks((a, data) for (a, _), data in zip(ranges, chunks))
     func = ida_funcs.get_func(ea)
     if func.flags & ida_funcs.FUNC_THUNK:
         dest = ida_funcs.calc_thunk_func_target(func)
@@ -559,7 +563,7 @@ def transfer_features(offset: int = 0, count: int = 32) -> dict:
     if offset < 0 or not 1 <= count <= 64:
         raise ValueError("Expected offset >= 0 and count in 1..64")
     total = ida_funcs.get_func_qty()
-    rows = [_transfer_record(ida_funcs.getn_func(i).start_ea)
+    rows = [_transfer_record(ida_funcs.getn_func(i).start_ea, include_landmarks=True)
             for i in range(offset, min(total, offset + count))]
     return {"rows": rows, "total": total}
 
@@ -608,3 +612,35 @@ def transfer_annotations(addr: str, digest: str, input_hash: str, values: dict |
             ok = ida_funcs.set_func_cmt(func, value, field == "repeatable_comment")
         status[field] = "applied" if ok else "failed"
     return {"fields": status}
+
+
+@tool
+@idasync
+def transfer_instruction_window(addr: str, digest: str, input_hash: str) -> dict:
+    """Read up to 1536 normalized instructions for cross-build manual review, verifying the planned input and function bytes."""
+    from hashlib import blake2b
+    import ida_bytes
+    from .transfer_metadata import _shape
+
+    ea = parse_address(addr)
+    func = ida_funcs.get_func(ea)
+    if (read_input_digest("sha256") != input_hash or not func or func.start_ea != ea
+            or _transfer_record(ea).get("digest") != digest):
+        raise ValueError("Input or function changed since matching")
+    chunks = []
+    count = 0
+    for start, end in idautils.Chunks(ea):
+        rows = []
+        chunks.append(rows)
+        for pos in idautils.Heads(start, end):
+            if not ida_bytes.is_code(ida_bytes.get_flags(pos)):
+                continue
+            if count == 1536:
+                return {"chunks": chunks, "truncated": True}
+            if rows and rows[-1][1] != pos:
+                rows = []
+                chunks.append(rows)
+            key = blake2b(repr(_shape(pos)).encode(), digest_size=12).hexdigest()
+            rows.append([pos, ida_bytes.get_item_end(pos), key])
+            count += 1
+    return {"chunks": chunks, "truncated": False}

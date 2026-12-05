@@ -2,6 +2,7 @@
 
 import hashlib
 import heapq
+from .partial_review import ReviewIndex, align_ranges
 import zlib
 from collections import Counter, defaultdict
 from threading import Lock
@@ -139,7 +140,7 @@ def transfer(args, call):
             raise ValueError("Byte fingerprints require matching architectures")
         matches = match_functions(left, right)
         plan = dict(source=src, target=dst, source_hash=si["sha256"], target_hash=ti["sha256"],
-                    matches=matches, lookup={r["source"]: r for r in matches},
+                    review=ReviewIndex(left, right, matches), matches=matches, lookup={r["source"]: r for r in matches},
                     left={r["addr"]: r["digest"] for r in left},
                     right={r["addr"]: r["digest"] for r in right},
                     skipped={"source": ls, "target": rs}, counts=dict(Counter(r["kind"] for r in matches)))
@@ -154,6 +155,30 @@ def transfer(args, call):
             plan = _plans.get(key)
         if plan is None:
             raise ValueError("Unknown or expired plan; run match again")
+    if action == "review":
+        addr = args.get("source_addr")
+        if addr not in plan["lookup"]:
+            raise ValueError("Select a source_addr from the match plan")
+        if "target_addr" in args:
+            dst = args["target_addr"]
+            if dst not in plan["right"]:
+                raise ValueError("Target is not a function start in this plan")
+            def instructions(side, addr, digests):
+                page = call(plan[side], "transfer_instruction_window", {
+                    "addr": addr, "digest": digests[addr], "input_hash": plan[side + "_hash"]})
+                if not isinstance(page, dict) or "chunks" not in page:
+                    raise ValueError(f"Cannot read verified instructions from {side}; check plugin version and plan freshness")
+                return page
+            alignment = align_ranges(instructions("source", addr, plan["left"]),
+                                     instructions("target", dst, plan["right"]))
+            return {"source_addr": addr, "target_addr": dst, "alignment": alignment,
+                    "source_instance": plan["source"], "target_instance": plan["target"]}
+        limit = args.get("limit", 5)
+        if not 1 <= limit <= 20:
+            raise ValueError("Expected review limit in 1..20")
+        return {"source_instance": plan["source"], "target_instance": plan["target"],
+                "source_addr": addr, "match": plan["lookup"][addr],
+                "candidates": plan["review"].candidates(addr, limit)}
     if action in ("match", "page"):
         offset, limit = args.get("offset", 0), args.get("limit", 25)
         if offset < 0 or not 1 <= limit <= 200:
@@ -252,10 +277,10 @@ _METADATA = {"type": "object", "description": "Optional extended metadata. Set g
 
 SCHEMA = {
     "name": "transfer_functions",
-    "description": "Match functions in related builds without using addresses or names. Match returns a paged plan. Preview or apply an explicit pair to copy user function names and comments into empty destination fields. Import thunks use their imported module and symbol. Use metadata to merge prototypes, named types, global names/types and saved local names/types. Review similar candidates before applying. Use pairs for up to 50 reviewed transfers.",
+    "description": "Match functions across related builds at shifted addresses. Match returns a paged plan. Preview or apply an explicit pair to copy user function names and comments into empty destination fields. Import thunks use their imported module and symbol. Use metadata to merge prototypes, named types, global names/types and saved local names/types. Use action=review with plan_id and source_addr for read-only partial candidates, alternatives and paired byte windows. Add target_addr to review up to 1536 normalized instructions per side and return aligned address ranges. Verify operands before applying individual edits. Use pairs for up to 50 reviewed transfers.",
     "outputSchema": {"type": "object", "additionalProperties": True},
     "inputSchema": {"type": "object", "properties": {
-        "action": {"enum": ["match", "page", "preview", "apply"], "type": "string"},
+        "action": {"enum": ["match", "page", "review", "preview", "apply"], "type": "string"},
         **{key: {"type": "string"} for key in ("source_instance", "target_instance", "plan_id", "source_addr", "target_addr")},
         "metadata": _METADATA,
         "kind": {"type": "string", "enum": ["identical_bytes", "import_thunk", "similar", "ambiguous", "unmatched"],
