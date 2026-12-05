@@ -46,7 +46,9 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
         def edit(action, declaration=""):
             return c.call("set_instruction_intrinsic", addr=site, action=action, declaration=declaration)
         assert edit("inspect")["current"] is None
-        assert "readCpu" in edit("preview", decl)["diff"]
+        preview = edit("preview", decl)
+        assert "readCpu" in preview["diff"] and preview["call_after"].startswith("readCpu(")
+        assert "call_before" not in preview
         assert edit("inspect")["current"] is None
         assert edit("apply", decl)["changed"]
         assert not edit("apply", decl)["changed"]
@@ -57,7 +59,9 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
         assert c.call("idb_save", path=str(saved))["ok"]
     with live_session(saved) as c:
         assert c.call("set_instruction_intrinsic", addr=site)["current"]["name"] == "readCpu"
-        assert c.call("set_instruction_intrinsic", addr=site, action="clear")["current"] is None
+        cleared = c.call("set_instruction_intrinsic", addr=site, action="clear")
+        assert cleared["current"] is None and cleared["call_before"] == preview["call_after"]
+        assert "call_after" not in cleared
         assert "readCpu(" not in c.code("cpu_features")
 
 

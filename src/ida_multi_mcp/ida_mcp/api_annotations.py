@@ -112,10 +112,11 @@ def _helper_calls(cf, name):
             and item.cexpr.x.op == hx.cot_helper and item.cexpr.x.helper == name]
 
 
-def _rendered_intrinsic_ea(cf, ea, name):
+def _rendered_intrinsic(cf, ea, name):
     calls = _helper_calls(cf, name)
-    if any(item.ea == ea for item in calls):
-        return ea
+    for item in calls:
+        if item.ea == ea:
+            return item
     # A branch can absorb the helper into its condition. Require a unique
     # call and an IDA mapping from the annotated site to its statement.
     if len(calls) != 1:
@@ -127,7 +128,7 @@ def _rendered_intrinsic_ea(cf, ea, name):
     while item and item.is_expr():
         item = cf.body.find_parent_of(item)
     if item and any(stmt.index == item.index for stmt in address_map[ea]):
-        return calls[0].ea
+        return calls[0]
     return None
 
 
@@ -139,7 +140,7 @@ def set_instruction_intrinsic(
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
     function_addr: Annotated[str, "Optional function entry whose pseudocode contains the instruction"] = "",
 ) -> dict:
-    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. For x86 FXAM use unsigned short __usercall __spoils<> x87_examine_status@<fpstat>(long double value@<st0>); the pseudocode register comment spells fpstat as fps. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. Preview also reports introduced_ymm_overlaps and resolved_ymm_overlaps for 32-byte views spaced 16 bytes apart in one x86 register-backed local. For a unique helper folded into a mapped statement, pseudocode_ea gives its rendered address. Editing the existing helper can reuse its verified rendered address. For a shared tail, shared_owners lists the function entries and default_owner identifies IDA's default. Use function_addr to inspect or edit one owner's mapping. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
+    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. For x86 FXAM use unsigned short __usercall __spoils<> x87_examine_status@<fpstat>(long double value@<st0>); the pseudocode register comment spells fpstat as fps. Edits return call_before and call_after for the helper expressions present at the selected site, including when the diff is truncated. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. Preview also reports introduced_ymm_overlaps and resolved_ymm_overlaps for 32-byte views spaced 16 bytes apart in one x86 register-backed local. For a unique helper folded into a mapped statement, pseudocode_ea gives its rendered address. Editing the existing helper can reuse its verified rendered address. For a shared tail, shared_owners lists the function entries and default_owner identifies IDA's default. Use function_addr to inspect or edit one owner's mapping. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
     ea, default_entry, mnemonic = _instruction(addr)
     entry = default_entry
     if function_addr:
@@ -173,9 +174,12 @@ def set_instruction_intrinsic(
         prior = _fresh(entry)
         before = str(prior)
         previously_visible = bool(expected and _helper_calls(prior, expected["name"]))
+        prior_call = _rendered_intrinsic(prior, ea, previous["name"]) if previous else None
         prior_site = None
-        if previously_visible and previous and previous["name"] == expected["name"]:
-            prior_site = _rendered_intrinsic_ea(prior, ea, expected["name"])
+        if prior_call:
+            result["call_before"] = ida_lines.tag_remove(prior_call.cexpr.print1(prior))
+            if expected and previous["name"] == expected["name"]:
+                prior_site = prior_call.ea
         if action == "preview":
             previous_reads = _undefined_reads(prior)
             prior_overlaps = _ymm_overlaps(prior)
@@ -193,11 +197,13 @@ def set_instruction_intrinsic(
                     if _intrinsic_at(verified, ea) != expected:
                         raise IDAError("Hex-Rays did not save the requested mapping")
                 if expected:
-                    rendered_ea = _rendered_intrinsic_ea(after, ea, expected["name"])
+                    rendered_call = _rendered_intrinsic(after, ea, expected["name"])
+                    rendered_ea = rendered_call.ea if rendered_call else None
                     if rendered_ea is None or (rendered_ea != ea and previously_visible and rendered_ea != prior_site):
                         raise IDAError("The intrinsic call is absent from fresh pseudocode at this instruction")
                     if rendered_ea != ea:
                         result["pseudocode_ea"] = hex(rendered_ea)
+                    result["call_after"] = ida_lines.tag_remove(rendered_call.cexpr.print1(after))
                 result.update(_changes(before, str(after)))
                 if action == "preview":
                     reads = _undefined_reads(after)
