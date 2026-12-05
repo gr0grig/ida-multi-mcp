@@ -3,6 +3,26 @@ import pytest
 from ida_multi_mcp.tools.build_match import fingerprint, match_functions
 
 
+@pytest.mark.parametrize(("reply", "message"), [
+    ({"isError": True, "content": [{"type": "text", "text": "Method 'transfer_features' not found"}]},
+     "Method 'transfer_features' not found. Update the plugin"),
+    ({"error": "Identity changed", "hint": "Reopen the database"}, "Identity changed Reopen the database"),
+])
+def test_match_reports_worker_errors(monkeypatch, reply, message):
+    from ida_multi_mcp.tools import similarity
+    from unittest.mock import Mock
+
+    responses = [
+        {"structuredContent": {"finished": True}},
+        {"structuredContent": {"sha256": "a" * 64, "function_count": 1}},
+        reply,
+    ]
+    monkeypatch.setattr(similarity, "_router", Mock(route_request=Mock(side_effect=responses)))
+    result = similarity.dispatch("transfer_functions", {"source_instance": "src", "target_instance": "dst"})
+    assert "src: transfer_features:" in result["error"]
+    assert message in result["error"]
+
+
 def row(addr, *chunks):
     digest, sketch = fingerprint(chunks)
     return dict(addr=addr, digest=digest, sketch=sketch, size=sum(map(len, chunks)), landmarks=[])

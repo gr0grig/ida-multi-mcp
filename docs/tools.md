@@ -58,6 +58,8 @@ Callback signature comparison ignores top-level `const` and `volatile` on by-val
 
 Use `transfer_functions` when two open IDBs contain related builds for the same architecture. Both instances must run the updated plugin. Wait for analysis in each. The central MCP server keeps the eight most recent plans in memory. Restarting that server discards its plans.
 
+If a worker rejects a transfer request, the error identifies the instance, the failed worker method and its diagnostic. A missing `transfer_features` method means the indicated worker needs the updated plugin. Reopen that database after updating.
+
 1. Call `transfer_functions(action="match", source_instance="SRC", target_instance="DST")`. Check the input hashes and counts. This reads the two databases. Neither the function name nor its address contributes to its similarity score.
 2. Call `transfer_functions(action="page", plan_id=..., kind="similar", offset=0, limit=100)`. Follow `next_offset` with the same filter. Inspect callers and referenced data for pairs you intend to use. Byte equality can survive a change in the meaning of an external reference.
 3. Call `transfer_functions(action="preview", plan_id=..., pairs=[{"source_addr":"0x...", "target_addr":"0x..."}])`. Compare the current source and destination values. The default fields are the user-assigned function name, function comment and repeatable function comment. Add `metadata` to a pair or the whole request to select additional fields.

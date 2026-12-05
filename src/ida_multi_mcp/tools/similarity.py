@@ -14,6 +14,7 @@ import json
 import os
 import threading
 import time
+from functools import partial
 from typing import Any, Callable
 
 from . import index_store, sim_score
@@ -206,13 +207,22 @@ def _resolve_instance(arguments: dict) -> tuple[str | None, dict | None]:
     }
 
 
-def _call_ida(instance_id: str, tool: str, args: dict) -> dict | None:
+def _call_ida(instance_id: str, tool: str, args: dict, *, report_errors: bool = False) -> dict | None:
     """Route a tool call to an IDA instance and parse its structured result."""
     if _router is None:
         return None
     payload = dict(args)
     payload["instance_id"] = instance_id
     resp = _router.route_request("tools/call", {"name": tool, "arguments": payload})
+    if report_errors and isinstance(resp, dict) and (resp.get("error") or resp.get("isError")):
+        detail = resp.get("error") or " ".join(
+            item["text"] for item in resp.get("content", []) if item.get("type") == "text"
+        ) or "Worker request failed"
+        hint = resp.get("hint", "")
+        if str(detail) == f"Method '{tool}' not found":
+            detail += "."
+            hint = "Update the plugin in this instance and reopen its database."
+        raise ValueError(f"{instance_id}: {tool}: {detail} {hint}".rstrip())
     if not isinstance(resp, dict) or "error" in resp:
         return None
     content = resp.get("content", [])
@@ -780,7 +790,7 @@ def compare_functions(arguments: dict) -> dict:
 def dispatch(name: str, arguments: dict) -> dict:
     """Route a similarity tool call by name; never raises."""
     fn = {
-        "transfer_functions": lambda args: build_match.transfer(args, _call_ida),
+        "transfer_functions": lambda args: build_match.transfer(args, partial(_call_ida, report_errors=True)),
         "index_functions": index_functions,
         "index_status": index_status,
         "similar_functions": similar_functions,
