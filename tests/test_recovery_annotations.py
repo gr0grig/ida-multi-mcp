@@ -149,6 +149,31 @@ def test_missing_nan_call_tracks_parity_annotation(build):
         assert "observe_nan" in c.code("classify_nan")
 
 
+def test_intrinsic_preview_tracks_overlapping_ymm_views(build):
+    with live_session(build("decomp_x87_stack")) as c:
+        addr = c.exports["vector_find_zero"]
+        c.types(vector_find_zero="unsigned __fastcall f(const char *source, unsigned blocks)")
+        zero, compare, mask = c.python(
+            f"import idautils,idc\nprint(' '.join(hex(e) for e in idautils.FuncItems({addr}) "
+            "if idc.print_insn_mnem(e) in ('vxorps','vpcmpeqb','vpmovmskb')))"
+        ).split()
+        def edit(ea, decl, action="apply"):
+            return c.call("set_instruction_intrinsic", addr=ea, declaration=decl, action=action)
+
+        known_zero = "__m256i __usercall __spoils<> compare_zero@<ymm0>(const char *p@<ecx>);"
+        both_regs = ("__m256i __usercall __spoils<> compare_bytes@<ymm0>"
+                     "(__m256i pattern@<ymm1>, const char *p@<ecx>);")
+        edit(compare, known_zero)
+        edit(mask, "unsigned __usercall __spoils<> lane_mask@<eax>(__m256i bits@<ymm0>);")
+        edit(zero, "__m256i __usercall __spoils<> zero_vector@<ymm1>();")
+        before = c.code("vector_find_zero")
+        row, = edit(compare, both_regs, "preview")["introduced_ymm_overlaps"]
+        assert (row["register"], row["width"], row["byte_offsets"]) == ("xmm0", 32, [0, 16])
+        assert c.code("vector_find_zero") == before
+        edit(compare, both_regs)
+        assert edit(compare, known_zero, "preview")["resolved_ymm_overlaps"] == [row]
+
+
 def test_intrinsic_preview_tracks_undefined_reads(build):
     with live_session(build("decomp_round")) as c:
         addr = c.exports["round_remainder"]

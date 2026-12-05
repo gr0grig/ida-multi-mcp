@@ -46,3 +46,20 @@ API __declspec(naked) unsigned vector_sign_mask(const void *source) {
     __asm { add eax, ecx }
     __asm { ret }
 }
+
+API __declspec(naked) unsigned vector_find_zero(void) {
+    __asm {
+        vxorps ymm1, ymm1, ymm1
+    compare_block:
+        vpcmpeqb ymm0, ymm1, [ecx]
+        vpmovmskb eax, ymm0
+        test eax, eax
+        jnz finished
+        add ecx, 32
+        dec edx
+        jnz compare_block
+    finished:
+        vzeroupper
+        ret
+    }
+}

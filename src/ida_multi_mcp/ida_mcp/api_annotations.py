@@ -5,6 +5,7 @@ from typing import Annotated
 
 import ida_bytes
 import ida_funcs
+import ida_ida
 import ida_idaapi
 import ida_hexrays as hx
 import ida_typeinf
@@ -59,6 +60,44 @@ def _undefined_reads(cf):
     return {(row["ea"], row["evidence"]): row for row in scan.rows.values()}
 
 
+def _ymm_overlaps(cf):
+    if ida_ida.inf_get_procname() != "metapc":
+        return {}
+    locals_ = cf.get_lvars()
+    offsets = {}
+    for item in cf.treeitems:
+        if item.op != hx.cot_ptr:
+            continue
+        expr = item.cexpr
+        if expr.type.get_size() != 32 or expr.x.op != hx.cot_cast:
+            continue
+        base = expr.x.x
+        offset = 0
+        if base.op == hx.cot_ref and base.x.op == hx.cot_idx and base.x.y.op == hx.cot_num:
+            offset = base.x.y.numval()
+            base = base.x.x
+        if base.op != hx.cot_var:
+            continue
+        index = base.v.idx
+        var = locals_[index]
+        if (var.is_reg_var() and var.width >= 48 and var.type().is_array()
+                and var.type().get_array_element().get_size() == 1):
+            offsets.setdefault(index, set()).add(offset)
+    overlaps = {}
+    for index, views in offsets.items():
+        var = locals_[index]
+        reg = hx.get_mreg_name(var.get_reg1(), 16)
+        if not reg or not reg.startswith("xmm"):
+            continue
+        for offset in sorted(views):
+            if offset + 16 in views:
+                overlaps[reg, offset] = {
+                    "local": var.name, "register": reg, "width": 32,
+                    "byte_offsets": [offset, offset + 16],
+                }
+    return overlaps
+
+
 def _intrinsic_at(calls, ea):
     it = hx.udcall_map_find(calls, ea)
     if it == hx.udcall_map_end(calls):
@@ -99,7 +138,7 @@ def set_instruction_intrinsic(
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
     function_addr: Annotated[str, "Optional function entry whose pseudocode contains the instruction"] = "",
 ) -> dict:
-    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. For x86 FXAM use unsigned short __usercall __spoils<> x87_examine_status@<fpstat>(long double value@<st0>); the pseudocode register comment spells fpstat as fps. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. When Hex-Rays folds a newly visible unique helper into a mapped statement, pseudocode_ea gives its rendered address. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
+    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. For x86 FXAM use unsigned short __usercall __spoils<> x87_examine_status@<fpstat>(long double value@<st0>); the pseudocode register comment spells fpstat as fps. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. Preview also reports introduced_ymm_overlaps and resolved_ymm_overlaps for 32-byte views spaced 16 bytes apart in one x86 register-backed local. When Hex-Rays folds a newly visible unique helper into a mapped statement, pseudocode_ea gives its rendered address. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
     ea, entry, mnemonic = _instruction(addr)
     if function_addr:
         entry = parse_address(function_addr)
@@ -130,6 +169,7 @@ def set_instruction_intrinsic(
         previously_visible = bool(expected and _helper_calls(prior, expected["name"]))
         if action == "preview":
             previous_reads = _undefined_reads(prior)
+            prior_overlaps = _ymm_overlaps(prior)
         keep = False
         with _user_calls(entry) as edited:
             it = hx.udcall_map_find(edited, ea)
@@ -152,9 +192,12 @@ def set_instruction_intrinsic(
                 result.update(_changes(before, str(after)))
                 if action == "preview":
                     reads = _undefined_reads(after)
+                    overlaps = _ymm_overlaps(after)
                     for label, current, other in (
                         ("introduced_reads", reads, previous_reads),
                         ("resolved_reads", previous_reads, reads),
+                        ("introduced_ymm_overlaps", overlaps, prior_overlaps),
+                        ("resolved_ymm_overlaps", prior_overlaps, overlaps),
                     ):
                         delta = [row for key, row in current.items() if key not in other]
                         if delta:
