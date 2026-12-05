@@ -5,6 +5,46 @@ contents of a file that may have been replaced on disk.
 """
 
 
+import hashlib
+import os
+from pathlib import Path
+import stat
+
+
+def compare_disk_input(path: str, algorithm: str, recorded: str, check_cancel) -> dict:
+    """Compare a regular file at the loader path against the IDB's recorded digest."""
+    result = {"path": path, "algorithm": algorithm}
+    if not normalize_fingerprint({"algorithm": algorithm, "digest": recorded}):
+        return dict(result, status="unavailable", reason="No valid loader digest")
+    source = Path(path)
+    if not source.is_absolute() or source.drive.startswith("\\\\"):
+        return dict(result, status="unavailable", reason="Expected an absolute local file path")
+    digest = hashlib.new(algorithm)
+    try:
+        # Nonblocking open also permits rejecting a POSIX FIFO without waiting for a writer.
+        def open_input(name, flags):
+            return os.open(name, flags | getattr(os, "O_NONBLOCK", 0))
+
+        with open(source, "rb", opener=open_input) as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                return dict(result, status="unavailable", reason="Input is not a regular file")
+            while True:
+                check_cancel()
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+            after = source.stat()
+            if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                    or before.st_mtime_ns != after.st_mtime_ns):
+                return dict(result, status="unavailable", reason="Input changed during hashing")
+    except OSError as exc:
+        return dict(result, status="unavailable", reason=str(exc))
+    value = digest.hexdigest()
+    return dict(result, status="match" if value == recorded.lower() else "mismatch", digest=value)
+
+
 def normalize_fingerprint(value: object) -> dict[str, str] | None:
     if not isinstance(value, dict):
         return None

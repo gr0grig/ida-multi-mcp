@@ -584,15 +584,23 @@
   },
   {
     "name": "binary_fingerprint",
-    "description": "Content fingerprint of the loaded binary for similarity index keying.\n\n    Returns the input file's sha256 and md5 (hex, or null if unavailable), the\n    total function count, and an arch label (e.g. 'x86_64'). The sha256 keys the\n    per-binary similarity index so the same binary shares one index across\n    instances; md5 is the fallback when sha256 is unavailable.",
+    "description": "Content fingerprint of the loaded binary for similarity index keying.\n\n    Returns the input file's sha256 and md5 (hex, or null if unavailable), the\n    total function count, and an arch label (e.g. 'x86_64'). The sha256 keys the\n    per-binary similarity index so the same binary shares one index across\n    instances; md5 is the fallback when sha256 is unavailable. Set verify_disk to\n    compare the file at the loader path and return disk_input with status match,\n    mismatch or unavailable. The top-level hashes always describe the IDB input.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "verify_disk": {
+          "type": "boolean",
+          "description": "Compare the file at the IDA loader path to its recorded hash"
+        }
+      },
       "required": []
     },
     "outputSchema": {
       "type": "object",
       "properties": {
+        "disk_input": {
+          "type": "object"
+        },
         "sha256": {
           "anyOf": [
             {
@@ -621,6 +629,7 @@
         }
       },
       "required": [
+        "disk_input",
         "sha256",
         "md5",
         "function_count",

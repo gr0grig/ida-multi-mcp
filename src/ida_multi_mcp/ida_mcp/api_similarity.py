@@ -21,7 +21,9 @@ module (shared with the server so signatures compare across binaries).
 from __future__ import annotations
 
 import re
-from typing import Annotated, TypedDict
+from typing import Annotated, NotRequired, TypedDict
+
+import ida_nalt
 
 import ida_funcs
 import idaapi
@@ -29,7 +31,8 @@ import idautils
 import idc
 
 from . import compat
-from ..identity import read_input_digest
+from ..identity import compare_disk_input, read_input_digest
+from .zeromcp.jsonrpc import get_current_cancel_event, RequestCancelledError
 from .api_analysis import _decode_insn_at
 from .rpc import tool
 from .sync import idasync, tool_timeout
@@ -119,6 +122,7 @@ class FuncFeaturesResult(TypedDict):
 
 
 class BinaryFingerprintResult(TypedDict):
+    disk_input: NotRequired[dict]
     sha256: str | None
     md5: str | None
     function_count: int
@@ -421,15 +425,33 @@ def func_features(
 
 
 @tool
-@idasync
-def binary_fingerprint() -> BinaryFingerprintResult:
+def binary_fingerprint(
+    verify_disk: Annotated[bool, "Compare the file at the IDA loader path to its recorded hash"] = False,
+) -> BinaryFingerprintResult:
     """Content fingerprint of the loaded binary for similarity index keying.
 
     Returns the input file's sha256 and md5 (hex, or null if unavailable), the
     total function count, and an arch label (e.g. 'x86_64'). The sha256 keys the
     per-binary similarity index so the same binary shares one index across
-    instances; md5 is the fallback when sha256 is unavailable.
+    instances; md5 is the fallback when sha256 is unavailable. Set verify_disk to
+    compare the file at the loader path and return disk_input with status match,
+    mismatch or unavailable. The top-level hashes always describe the IDB input.
     """
+    result, path = _binary_identity(verify_disk)
+    if verify_disk:
+        cancel_event = get_current_cancel_event()
+
+        def check_cancel():
+            if cancel_event is not None and cancel_event.is_set():
+                raise RequestCancelledError("Input file comparison cancelled")
+
+        algorithm = "sha256" if result["sha256"] else "md5"
+        result["disk_input"] = compare_disk_input(path, algorithm, result[algorithm] or "", check_cancel)
+    return result
+
+
+@idasync
+def _binary_identity(include_path):
     function_count = sum(1 for _ in idautils.Functions())
 
     return {
@@ -437,7 +459,7 @@ def binary_fingerprint() -> BinaryFingerprintResult:
         "md5": read_input_digest("md5"),
         "function_count": function_count,
         "arch": _arch(),
-    }
+    }, ida_nalt.get_input_file_path() if include_path else ""
 
 
 # ---------------------------------------------------------------------------

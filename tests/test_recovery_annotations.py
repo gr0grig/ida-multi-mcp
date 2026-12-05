@@ -30,6 +30,17 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
         assert "readCpu(" not in c.code("cpu_features")
 
 
+def test_binary_fingerprint_compares_the_loaded_input_on_request(build):
+    with live_session(build("decomp_round")) as c:
+        original = c.call("binary_fingerprint")
+        assert "disk_input" not in original
+        verified = c.call("binary_fingerprint", verify_disk=True)
+        disk = verified.pop("disk_input")
+        assert verified == original
+        assert disk["status"] == "match"
+        assert disk["digest"] == original[disk["algorithm"]]
+
+
 def test_eh4_data_target_preview_stops_before_handler(build):
     with live_session(build("decomp_seh_data")) as c:
         table = c.exports["scope_table"]

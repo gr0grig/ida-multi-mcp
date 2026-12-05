@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from ida_multi_mcp.health import query_binary_identity, rediscover_instances
-from ida_multi_mcp.identity import normalize_fingerprint, read_input_digest, read_input_fingerprint
+from ida_multi_mcp.identity import compare_disk_input, normalize_fingerprint, read_input_digest, read_input_fingerprint
 from ida_multi_mcp.registry import InstanceRegistry
 from ida_multi_mcp.router import InstanceRouter
 from ida_multi_mcp.tools import similarity
@@ -22,6 +22,38 @@ from ida_multi_mcp.tools import similarity
 
 def fingerprint(data):
     return {"algorithm": "sha256", "digest": hashlib.sha256(data).hexdigest()}
+
+
+@pytest.mark.parametrize("algorithm", ["sha256", "md5"])
+def test_verify_disk_input_handles_match_replacement_and_removal(tmp_path, algorithm):
+    source = tmp_path / "host.exe"
+    source.write_bytes(b"first")
+    digest = hashlib.new(algorithm, b"first").hexdigest()
+    def compare():
+        return compare_disk_input(str(source), algorithm, digest, lambda: None)
+    assert compare()["status"] == "match"
+    source.write_bytes(b"second")
+    result = compare()
+    assert result["status"] == "mismatch"
+    assert result["digest"] == hashlib.new(algorithm, b"second").hexdigest()
+    source.unlink()
+    assert compare()["status"] == "unavailable"
+
+
+def test_verify_disk_input_rejects_changes_and_propagates_cancel(tmp_path):
+    source = tmp_path / "sample.exe"
+    source.write_bytes(b"abc")
+    digest = hashlib.sha256(b"abc").hexdigest()
+    def mutate():
+        if source.stat().st_size == 3:
+            with source.open("ab") as stream:
+                stream.write(b"d")
+    result = compare_disk_input(str(source), "sha256", digest, mutate)
+    assert result["status"] == "unavailable" and "changed" in result["reason"]
+    def cancel():
+        raise RuntimeError("cancelled")
+    with pytest.raises(RuntimeError, match="cancelled"):
+        compare_disk_input(str(source), "sha256", digest, cancel)
 
 
 ORIGINAL = fingerprint(b"first executable")
