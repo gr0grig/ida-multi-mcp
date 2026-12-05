@@ -248,6 +248,10 @@ def get_global_variable_value_internal(ea: int) -> str:
     if not has_type:
         tif = ida_typeinf.tinfo_t()
         has_type = ida_nalt.get_tinfo(tif, ea)
+        head = ida_bytes.get_item_head(ea)
+        if ea != head and not (has_type and idaapi.get_name(ea)):
+            raise IDAError(f"Address {ea:#x} is inside the item at {head:#x} without a distinct "
+                           "typed field or array element here. Use get_int or get_bytes for a raw read.")
     if not has_type:
         if not ida_bytes.has_any_name(ea):
             raise IDAError(f"Failed to get type information for variable at {ea:#x}")
@@ -281,7 +285,7 @@ def get_global_value(
         list[str] | str, "Global variable addresses or names to read values from"
     ],
 ) -> list[dict]:
-    """Read static global variable values by address or name. At an interior address, the start of an unambiguous struct field or array element uses its declared width. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error."""
+    """Read static global variable values by address or name. At an interior address, the start of an unambiguous struct field or array element uses its declared width. For padding or the middle of a scalar, request an explicit width with get_int or get_bytes. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error."""
     from .utils import looks_like_address
 
     queries = normalize_list_input(queries)

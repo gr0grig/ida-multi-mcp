@@ -78,6 +78,11 @@ def test_global_value_uses_enclosing_field_width(build):
                  "assert s.add_segm(0,0x5000,0x5100,'values','DATA')\n"
                  "assert idc.SetType(0x5000,'ValueTable')\n"
                  "b.put_bytes(0x5000,bytes(range(28)))")
+        c.declare("struct PaddedValue { char tag; unsigned value; };")
+        c.python("import idc\nassert idc.SetType(0x5040,'PaddedValue')")
+        for site in ("0x5009", "0x5017", "0x5042"):
+            row, = c.call("get_global_value", queries=site)
+            assert row["value"] is None and "without a distinct typed field" in row["error"]
         rows = c.call("get_global_value", queries=["0x5008", "0x5010", "0x5016"])
         assert [(r["value"], r["error"]) for r in rows] == [
             ("0xb0a0908", None), ("0x13121110", None), ("0x1716", None)
