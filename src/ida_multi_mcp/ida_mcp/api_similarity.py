@@ -566,8 +566,10 @@ def transfer_features(offset: int = 0, count: int = 32) -> dict:
 
 @tool
 @idasync
-def transfer_annotations(addr: str, digest: str, input_hash: str, values: dict | None = None) -> dict:
-    """Read or merge function names and comments, guarded by input and byte hashes."""
+def transfer_annotations(addr: str, digest: str, input_hash: str, values: dict | None = None,
+                         metadata: dict | None = None, source_metadata: dict | None = None,
+                         apply_metadata: bool = False) -> dict:
+    """Read, preview or merge reviewed function, type, global and local metadata under input and byte guards."""
     import ida_name
     import ida_bytes
 
@@ -577,6 +579,12 @@ def transfer_annotations(addr: str, digest: str, input_hash: str, values: dict |
     func = ida_funcs.get_func(ea)
     if not func or func.start_ea != ea or _transfer_record(ea).get("digest") != digest:
         raise ValueError("Function start or bytes changed")
+    if metadata is not None:
+        from .transfer_metadata import transfer_metadata
+        try:
+            return transfer_metadata(ea, metadata, source_metadata, apply_metadata)
+        except (ValueError, KeyError, RuntimeError) as exc:
+            return {"error": str(exc)}
     current = {}
     if ida_bytes.has_user_name(ida_bytes.get_flags(ea)):
         current["name"] = idc.get_func_name(ea)

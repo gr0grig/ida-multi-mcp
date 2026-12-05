@@ -71,3 +71,14 @@ def test_import_slot_reused_for_different_ordinal():
     assert (result["target"], result["kind"]) == (3, "import_thunk")
     result, = match_functions([left], [wrong])
     assert result["target"] is None
+
+
+@pytest.mark.parametrize("opts", [
+    {"locals": [{"source": "a", "target": "z"}, {"source": "b", "target": "z"}]},
+    {"globals": [{"source": "0x10", "target": "0x20"}, {"source": "16", "target": "0x30"}]},
+    {"locals": [{"name": "v1"}]}, {"prototype": 1}, {"types": "Header"},
+])
+def test_bad_metadata_options(opts):
+    from ida_multi_mcp.tools.build_match import _metadata_options
+    with pytest.raises(ValueError):
+        _metadata_options(opts)

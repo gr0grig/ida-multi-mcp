@@ -179,7 +179,7 @@ def transfer(args, call):
             result.append({"error": "Expected a pair object"})
             continue
         try:
-            result.append({**pair, **_transfer_pair(plan, action, pair, call)})
+            result.append({**pair, **_transfer_pair(plan, action, {**args, **pair}, call)})
         except (ValueError, KeyError) as exc:
             result.append({**pair, "error": str(exc)})
     return {"results": result}
@@ -193,29 +193,77 @@ def _transfer_pair(plan, action, args, call):
     def endpoint(side, addr, digest, **extra):
         result = call(plan[side], "transfer_annotations", dict(
             addr=addr, digest=digest, input_hash=plan[side + "_hash"], **extra))
-        if not isinstance(result, dict) or ("values" not in result and "fields" not in result):
+        if isinstance(result, dict) and result.get("error"):
+            raise ValueError(f"{side}: {result['error']}")
+        if not isinstance(result, dict) or not {"values", "fields", "metadata"}.intersection(result):
             raise ValueError(f"Could not verify or access {side} annotations")
         return result
+    metadata_result = {}
+    if "metadata" in args:
+        opts = _metadata_options(args["metadata"])
+        exported = endpoint("source", source, plan["left"][source], metadata=opts)
+        if "metadata" not in exported:
+            raise ValueError("Update the source IDA plugin to transfer typed metadata")
+        merged = endpoint("target", target, plan["right"][target], metadata=opts,
+                          source_metadata=exported["metadata"], apply_metadata=action == "apply")
+        if "metadata" not in merged:
+            raise ValueError("Update the target IDA plugin to transfer typed metadata")
+        metadata_result = {"metadata": merged["metadata"]}
     values = endpoint("source", source, plan["left"][source])["values"]
     if action == "apply":
-        return endpoint("target", target, plan["right"][target], values=values)
+        return {**endpoint("target", target, plan["right"][target], values=values), **metadata_result}
     existing = endpoint("target", target, plan["right"][target])["values"]
-    return dict(match=match, source_values=values, target_values=existing)
+    return dict(match=match, source_values=values, target_values=existing, **metadata_result)
 
+
+def _metadata_options(options):
+    if not isinstance(options, dict) or options.keys() - {"prototype", "types", "globals", "locals"}:
+        raise ValueError("Expected metadata options: prototype, types, globals, locals")
+    opts = dict(options)
+    if "prototype" in opts and not isinstance(opts["prototype"], bool):
+        raise ValueError("prototype must be a boolean")
+    names = opts.get("types", [])
+    if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+        raise ValueError("types must be a list of named IDA types")
+    for category in ("globals", "locals"):
+        pairs = opts.get(category, False)
+        if isinstance(pairs, bool):
+            continue
+        if not isinstance(pairs, list):
+            raise ValueError(f"{category} must be a boolean or list of explicit source/target bindings")
+        normalized = []
+        for pair in pairs:
+            if not isinstance(pair, dict) or set(pair) != {"source", "target"} or not all(
+                    isinstance(v, str) and v for v in pair.values()):
+                raise ValueError("Expected a source and target per binding")
+            normalized.append({k: hex(int(v, 0)) for k, v in pair.items()} if category == "globals" else pair)
+        if any(len({p[k] for p in normalized}) != len(normalized) for k in ("source", "target")):
+            raise ValueError("Bindings must be one-to-one")
+        opts[category] = normalized
+    return opts
+
+
+_BINDINGS = {"oneOf": [{"type": "boolean"}, {"type": "array", "items": {
+    "type": "object", "required": ["source", "target"],
+    "properties": {"source": {"type": "string"}, "target": {"type": "string"}}}}]}
+_METADATA = {"type": "object", "description": "Optional extended metadata. Set globals/locals to true for unique reference or storage matches, or supply reviewed source/target address or local_id pairs. Explicit type names and dependencies are included. Generated local names are skipped.",
+             "properties": {"prototype": {"type": "boolean"}, "types": {"type": "array", "items": {"type": "string"}},
+                            "globals": _BINDINGS, "locals": _BINDINGS}, "additionalProperties": False}
 
 SCHEMA = {
     "name": "transfer_functions",
-    "description": "Match functions in related builds without using addresses or names. Match returns a paged plan. Preview or apply an explicit pair to copy user function names and comments into empty destination fields. Import thunks use their imported module and symbol. Review similar candidates before applying. Use pairs for up to 50 reviewed transfers.",
+    "description": "Match functions in related builds without using addresses or names. Match returns a paged plan. Preview or apply an explicit pair to copy user function names and comments into empty destination fields. Import thunks use their imported module and symbol. Use metadata to merge prototypes, named types, global names/types and saved local names/types. Review similar candidates before applying. Use pairs for up to 50 reviewed transfers.",
     "outputSchema": {"type": "object", "additionalProperties": True},
     "inputSchema": {"type": "object", "properties": {
         "action": {"enum": ["match", "page", "preview", "apply"], "type": "string"},
         **{key: {"type": "string"} for key in ("source_instance", "target_instance", "plan_id", "source_addr", "target_addr")},
+        "metadata": _METADATA,
         "kind": {"type": "string", "enum": ["identical_bytes", "import_thunk", "similar", "ambiguous", "unmatched"],
                  "description": "Optional result filter applied before pagination. Use the same filter on each page."},
         "pairs": {"type": "array", "minItems": 1, "maxItems": 50,
                   "description": "Explicit reviewed pairs for preview or apply. Each reports its own outcome.",
                   "items": {"type": "object", "required": ["source_addr", "target_addr"],
-                            "properties": {"source_addr": {"type": "string"}, "target_addr": {"type": "string"}}}},
+                            "properties": {"source_addr": {"type": "string"}, "target_addr": {"type": "string"}, "metadata": _METADATA}}},
         "offset": {"type": "integer", "minimum": 0},
         "limit": {"type": "integer", "minimum": 1, "maximum": 200},
     }},
