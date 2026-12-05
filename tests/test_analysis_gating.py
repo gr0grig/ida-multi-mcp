@@ -249,4 +249,6 @@ def test_instructions_are_advertised_on_initialize(srv):
     )
     assert result["instructions"] == _SERVER_INSTRUCTIONS
     assert "official upstream repositories" in result["instructions"]
+    for heading in ("Full recovery checklist", "Structures and unions", "Global names and types", "Cross-module evidence"):
+        assert heading in result["instructions"]
     assert "Rename them only when the user explicitly requests it" in result["instructions"]
