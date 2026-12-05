@@ -37,3 +37,8 @@ __declspec(dllexport) unsigned mixed_codes(char key, unsigned value)
     }
 COMPARE(large_comparisons, 601, 701, 801)
 COMPARE(small_comparisons, 3, 5, 7)
+
+__declspec(dllexport) int status_code(unsigned value)
+{
+    return value > 0xc0000417u;
+}

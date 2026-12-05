@@ -248,7 +248,15 @@ def set_pseudocode_constant(
             labels = ", ".join(hex(v) for v in sorted(values))
             raise IDAError(f"Hex-Rays shares operand {operand} at {ea:#x} across literals {labels}; "
                            "a saved number format would affect all of them. Inspect the enclosing statements for comment locations")
-        if edm.value not in values:
+        # IDA sign-extends negative enum members to 64 bits, even for a DWORD enum.
+        widths = {item.cexpr.type.get_size() for item in cf.treeitems
+                  if item.op == hx.cot_num and item.ea == ea and ord(item.cexpr.n.nf.opnum) == operand}
+        member_value = edm.value
+        if widths == {tif.get_size()} and 0 < tif.get_size() < 8:
+            mask = (1 << (8 * tif.get_size())) - 1
+            member_value &= mask
+            values = {value & mask for value in values}
+        if member_value not in values:
             raise IDAError("The enum member value differs from the pseudocode literal")
         serial = next((i for i in range(256)
                        if tif.get_edm_by_value(edm.value, ida_typeinf.DEFMASK64, i)[0] == idx), None)

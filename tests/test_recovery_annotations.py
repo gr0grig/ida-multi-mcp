@@ -60,6 +60,26 @@ print(hex(x.ea),ord(x.n.nf.opnum))
         assert c.call("set_pseudocode_constant", addr=site, operand=int(op), action="clear")["literals"] == before
 
 
+def test_signed_enum_member_labels_unsigned_dword(build):
+    with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
+        addr = c.exports["status_code"]
+        c.types(status_code="int __cdecl f(unsigned int value)")
+        c.declare("enum SignedStatus : int { SignedFailure=(int)0xc0000417, DifferentStatus=-1 };")
+        site, operand = c.python(f"""
+import ida_hexrays as h, ida_typeinf as t
+cf=h.decompile({addr}); cf.get_pseudocode()
+x=next(i.cexpr for i in cf.treeitems if i.op==h.cot_num and i.cexpr.numval()==0xc0000417)
+ty=t.tinfo_t(); assert ty.get_named_type('SignedStatus')
+assert ty.get_edm('SignedFailure')[1].value==0xffffffffc0000417
+print(hex(x.ea),ord(x.n.nf.opnum))
+""").split()
+        args = dict(addr=site, operand=int(operand), enum_name="SignedStatus")
+        with pytest.raises(AssertionError, match="value differs"):
+            c.call("set_pseudocode_constant", **args, member="DifferentStatus", action="apply")
+        result = c.call("set_pseudocode_constant", **args, member="SignedFailure", action="apply")
+        assert result["literals"][0]["label"] == "SignedFailure"
+
+
 def test_switch_enum_preview_restores_previous_labels(build):
     with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
         addr = c.exports["integer_codes"]
