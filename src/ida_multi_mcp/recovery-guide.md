@@ -23,6 +23,8 @@ Apply this checklist to each module in scope. Work through known library code fi
 - [ ] **Control flow and observable behavior.** Trace each application entry point through switches, loops, error handling, exceptions and cleanup. Establish side effects, resource ownership, synchronization and return semantics. Check casts, x87 stack state, precision, rounding and SIMD lanes at the instruction level where relevant.
 - [ ] **Cross-module evidence.** For a project split across an executable, DLLs or plugins, consult the other IDA instances for the same project. Use `list_instances` to find the module that defines a symbol or owns its storage. Query each database with its own `instance_id`. Match build identity, architecture and symbol or module-relative address before comparing locations. Use the other module's exports, callers, type definitions, vtables, initializers or actual global bytes to resolve ambiguities. Record the source module and location, then verify the conclusion against the module being restored.
 
+For different builds of the same module, use `transfer_functions(action="match", source_instance=..., target_instance=...)` after analysis finishes in both databases. Page through the candidates and inspect corresponding callers, references and behavior before accepting a pair. Preview the selected pairs, apply the confirmed names and function comments, then save the target database. A byte match alone cannot establish that external references have the same meaning.
+
 ## Verify and save
 
 Use `read_struct`, `get_global_value`, `get_int`, `get_bytes` and `get_string` to check layout and values. For an external address, examine the matching module's database. Distinguish zero-filled storage from unavailable bytes.

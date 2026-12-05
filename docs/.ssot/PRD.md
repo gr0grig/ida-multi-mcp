@@ -1,6 +1,6 @@
 # Product Requirements Document (PRD)
 
-Last updated: 2026-12-04
+Last updated: 2026-12-05
 Status: Active
 Change class: B (scope/architecture)
 
@@ -9,6 +9,7 @@ Change class: B (scope/architecture)
 
 ## 2. Core Requirements
 - Explicit per-instance routing: every IDA tool call requires `instance_id`.
+- Reviewed annotation transfer matches functions across related same-architecture builds. See [usage and validation](../tools.md#cross-build-function-transfer) and [implementation](../../src/ida_multi_mcp/tools/build_match.py).
 - Multi-instance operation: supports concurrent analysis of multiple binaries.
 - Loaded-input identity verification follows [Routing Contract v2.1](contracts/routing_contract.md#loaded-input-identity), implemented by `src/ida_multi_mcp/router.py` and `src/ida_multi_mcp/identity.py`.
 - End-to-end cooperative request cancellation follows [Routing Contract v2.1](contracts/routing_contract.md#request-cancellation), implemented by `src/ida_multi_mcp/server.py`, `src/ida_multi_mcp/router.py`, and `src/ida_multi_mcp/ida_mcp/sync.py`.

@@ -6,6 +6,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 
 | Command | What changed |
 | --- | --- |
+| `transfer_functions` (new) | Match identical and edited functions between builds at different addresses. Preview and transfer user function names and both kinds of function comment for reviewed pairs. [Usage and Heroes III validation](docs/tools.md#cross-build-function-transfer) |
 | Routed tool calls | Distinguish connection failures from lost responses after an edit or save, and return the downstream request ID if delivery is uncertain. |
 | `set_instruction_intrinsic` (new) | Preview, apply, inspect and clear a register-aware instruction model in Hex-Rays, including multi-register CPUID and XGETBV results. |
 | `operand_offset` (new) | Verify a signed operand reference or nested structure member path and preview the rendered instruction. |

@@ -1,6 +1,6 @@
 # Tool Reference
 
-Last updated: 2026-12-04
+Last updated: 2026-12-05
 
 [Documentation index](README.md)
 
@@ -53,6 +53,33 @@ A `type_conflict` cast review checks whether one record contains the other at of
 On 32-bit x86, the `noreturn` and `call_signature` checks inspect the predecessors of a return block. An isolated epilogue directly after a call to a known nonreturning function can remain in the IDB. A branch, independent code or data reference, user label or recorded exception range keeps the return eligible for review. Native Hex-Rays prototype warnings remain visible.
 
 Callback signature comparison ignores top-level `const` and `volatile` on by-value parameters. For example, `void *const p` and `void *p` accept the same argument. The qualifier in `const void *p` applies to the pointed-to object and remains significant.
+
+## Cross-build function transfer
+
+Use `transfer_functions` when two open IDBs contain related builds for the same architecture. Both instances must run the updated plugin. Wait for analysis in each. The central MCP server keeps the eight most recent plans in memory. Restarting that server discards its plans.
+
+1. Call `transfer_functions(action="match", source_instance="SRC", target_instance="DST")`. Check the input hashes and counts. This reads the two databases. Neither the function name nor its address contributes to its similarity score.
+2. Call `transfer_functions(action="page", plan_id=..., kind="similar", offset=0, limit=100)`. Follow `next_offset` with the same filter. Inspect callers and referenced data for pairs you intend to use. Byte equality can survive a change in the meaning of an external reference.
+3. Call `transfer_functions(action="preview", plan_id=..., pairs=[{"source_addr":"0x...", "target_addr":"0x..."}])`. Compare the current source and destination values. The supported fields are the user-assigned function name, function comment and repeatable function comment. Function prototypes, locals and global data are outside this command's transfer scope.
+4. Send the reviewed pairs with `action="apply"`, up to 50 at a time. Each destination field reports `applied`, `unchanged`, `conflict` or `failed`. Existing differing fields are preserved. Each pair is independent. A retry rereads the current values. Save the destination with `idb_save(instance_id="DST")`.
+
+The exact pass hashes all function chunks with their lengths. The fuzzy pass indexes up to 48 eight-byte shingles per function, drops common shingles and requires a clear winner in both directions. Import thunks are matched by module and imported symbol or ordinal. Duplicate exact keys, tied candidates and nonreciprocal winners are withheld. These passes run without decompilation or a prebuilt index. For a single function with few surviving byte sequences, `similar_functions` also provides instruction and control-flow signals. For comparison, Diaphora includes byte-hash and function-hash passes among its [published heuristics](https://github.com/joxeankoret/diaphora/blob/master/diaphora_heuristics.py).
+
+### Heroes III validation on IDA Pro 9.2
+
+Measurements on 2026-12-05 used separate GUI databases. Times cover extracting both inputs and creating the plan. The three comparisons ran concurrently. Hashes below are SHA-256 prefixes.
+
+| Source → target | Functions in source | Identical bytes | Similar | Import thunk | Ambiguous | Unmatched | Resolved at different addresses | Seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SoD 3.2 EN `c9ae6f99` → Heroes3 from HotA `60f0df04` | 6,896 | 6,780 | 0 | 28 | 88 | 0 | 0 | 17.03 |
+| SoD 3.2 EN `c9ae6f99` → Heroes3.exe `7cbffd54` | 6,896 | 909 | 3,204 | 27 | 1,167 | 1,589 | 4,072 | 16.89 |
+| heroes3_re build `001b4ce` (`9aa9572d`) → `088684b` (`feb4058f`) | 9,945 | 1,438 | 4,183 | 63 | 2,322 | 1,939 | 5,530 | 19.67 |
+
+The two reconstruction builds have independent MSVC linker maps. Of 5,458 IDA source functions with a single expected target in the maps, the matcher resolved 4,143 (75.9%). All 4,143 agreed with the maps, including 3,044 similar functions and 4,096 pairs at different addresses. It withheld 979 ambiguous and 336 unmatched functions. The retail rows report candidate counts only. Without independent labels, those counts do not measure precision.
+
+Live transfer on 50 labelled, shifted pairs copied 140 fields and preserved ten conflicting destination comments. Repeating the request reported unchanged fields and the same ten conflicts. A separate save-and-reopen check confirmed the transferred name and both comments in a new GUI instance. The import-thunk regression uses a Bink ordinal stub whose jump bytes stayed identical while its import slot changed meaning.
+
+To repeat the comparison, run `python bench/similarity/harness/run_transfer.py SRC DST --maps SOURCE.map TARGET.map` with the GUI instance IDs. Omit the maps to collect coverage and timing only. [Matcher](../src/ida_multi_mcp/tools/build_match.py) · [Evaluation harness](../bench/similarity/harness/run_transfer.py)
 
 ## Call analysis
 
