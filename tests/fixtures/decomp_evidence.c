@@ -20,6 +20,16 @@ API __declspec(naked) int plus_reg(void) {
     __asm { add eax, edx }
     __asm { ret }
 }
+API __declspec(naked) double round_remainder(void) {
+    __asm {
+        fld st(0)
+        frndint
+        fsubr st(1), st(0)
+        fstp st(0)
+        ret
+    }
+}
+
 API __declspec(naked) unsigned cpu_features(void) {
     __asm { push ebx }
     __asm { mov eax, 1 }

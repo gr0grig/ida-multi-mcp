@@ -27,6 +27,24 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
         assert "readCpu(" not in c.code("cpu_features")
 
 
+def test_intrinsic_preview_tracks_undefined_reads(build):
+    with live_session(build("decomp_evidence")) as c:
+        addr = c.exports["round_remainder"]
+        c.types(round_remainder="double __usercall f@<st0>(double value@<st0>)")
+        site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) "
+                        "if idc.print_insn_mnem(e)=='frndint')))")
+
+        def edit(reg, action):
+            decl = f"long double __usercall __spoils<> rounded@<{reg}>(long double x@<{reg}>);"
+            return c.call("set_instruction_intrinsic", addr=site, action=action, declaration=decl)
+
+        assert edit("st1", "preview")["resolved_reads"]
+        edit("st1", "apply")
+        before = c.code("round_remainder")
+        assert edit("st0", "preview")["introduced_reads"][0]["ea"]
+        assert c.code("round_remainder") == before
+
+
 def test_constant_annotation_preserves_other_operands(build, tmp_path):
     saved = tmp_path / "numbers.i64"
     with live_session(build("decomp_switch_labels", optimization="/Od")) as c:

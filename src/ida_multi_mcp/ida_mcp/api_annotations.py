@@ -49,6 +49,16 @@ def _user_calls(entry):
         hx.udcall_map_free(calls)
 
 
+def _undefined_reads(cf):
+    from .api_decomp_scan import Inspection
+
+    scan = Inspection(ida_funcs.get_func(cf.entry_ea), {"uninitialized_local"}, set())
+    failure = scan.inspect(cf)
+    if failure:
+        raise IDAError(failure)
+    return {(row["ea"], row["evidence"]): row for row in scan.rows.values()}
+
+
 def _intrinsic_at(calls, ea):
     it = hx.udcall_map_find(calls, ea)
     if it == hx.udcall_map_end(calls):
@@ -64,7 +74,7 @@ def set_instruction_intrinsic(
     declaration: Annotated[str, "Hex-Rays call declaration with a name, input and result register locations"] = "",
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
 ) -> dict:
-    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. Preview returns a pseudocode diff and restores the prior annotation. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
+    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
     ea, entry, mnemonic = _instruction(addr)
     if action not in ("inspect", "preview", "apply", "clear"):
         raise IDAError("Expected inspect, preview, apply or clear")
@@ -83,7 +93,10 @@ def set_instruction_intrinsic(
             expected = {"name": replacement.name, "type": str(replacement.tif)}
         if previous == expected:
             return dict(result, current=previous, changed=False, diff="", diff_truncated=False)
-        before = str(_fresh(entry))
+        prior = _fresh(entry)
+        before = str(prior)
+        if action == "preview":
+            previous_reads = _undefined_reads(prior)
         keep = False
         with _user_calls(entry) as edited:
             it = hx.udcall_map_find(edited, ea)
@@ -104,6 +117,15 @@ def set_instruction_intrinsic(
                 ):
                     raise IDAError("The intrinsic call is absent from fresh pseudocode at this instruction")
                 result.update(_changes(before, str(after)))
+                if action == "preview":
+                    reads = _undefined_reads(after)
+                    for label, current, other in (
+                        ("introduced_reads", reads, previous_reads),
+                        ("resolved_reads", previous_reads, reads),
+                    ):
+                        delta = [row for key, row in current.items() if key not in other]
+                        if delta:
+                            result[label] = delta
                 keep = action != "preview"
                 return dict(result, current=expected if keep else previous, proposed=expected, changed=keep)
             finally:

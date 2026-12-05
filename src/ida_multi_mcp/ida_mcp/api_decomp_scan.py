@@ -971,7 +971,7 @@ class Inspection:
                     self.add("ida_problem", pos, evidence)
                     pos = ida_problems.get_problem(kind, pos + 1)
 
-    def inspect(self):
+    def inspect(self, cfunc=None):
         if self.selected & {"function_prototype", "callback_prototype"}:
             entry_type = _declared_type(self.ea)
             self.prototype = (
@@ -1005,7 +1005,7 @@ class Inspection:
                 )
         failure = hx.hexrays_failure_t()
         try:
-            self.cf = hx.decompile(
+            self.cf = cfunc if cfunc is not None else hx.decompile(
                 self.ea,
                 failure,
                 hx.DECOMP_NO_WAIT | hx.DECOMP_NO_CACHE | hx.DECOMP_GXREFS_NOUPD,
