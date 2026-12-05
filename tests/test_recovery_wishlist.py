@@ -4,6 +4,40 @@ import pytest
 from test_decomp_scan_gui import build, live_session, pytestmark
 
 
+def test_enum_upsert_signed_retry(build):
+    with live_session(build("decomp_evidence")) as c:
+        c.declare("enum RetryCode : signed short { RetryBase = -1 };")
+        enum_state = ("import ida_typeinf as t\nf=t.tinfo_t(); f.get_named_type(None,'RetryCode')\n"
+                      "print(f.get_size(), f.is_signed())")
+        assert c.python(enum_state) == "2 True"
+        c.python("import ida_segment as s, ida_bytes as b, idc\n"
+                 "assert s.add_segm(0,0x31000000,0x31001000,'enum_retry','DATA')\n"
+                 "b.patch_word(0x31000000,0xffff); assert b.create_word(0x31000000,2)\n"
+                 "assert idc.op_enum(0x31000000,0,idc.get_enum('RetryCode'),0)")
+        rendered = "import idc\nprint(idc.generate_disasm_line(0x31000000,0))"
+        assert "RetryBase" in c.python(rendered)
+
+        def upsert(name, value):
+            row, = c.call("enum_upsert", queries=dict(
+                name="RetryCode", members=[dict(name=name, value=value)]))
+            return row["members"][0]
+
+        assert upsert("RetryDenorm", -2)["created"]
+        for value in (-2, 65534):
+            assert upsert("RetryDenorm", value)["skipped"]
+        for value in (-3, -65538, 131070):
+            assert "conflict" in upsert("RetryDenorm", value)["error"].lower()
+        assert "conflict" in upsert("RetryAlias", -2)["error"].lower()
+        assert upsert("RetryDenorm", -2)["skipped"]
+        assert c.python(enum_state) == "2 True"
+        assert "RetryBase" in c.python(rendered)
+        fresh = dict(name="RetryFlags", bitfield=True, members=[dict(name="RetryFlagA", value=1)])
+        row, = c.call("enum_upsert", queries=fresh)
+        assert row["members"][0]["created"]
+        row, = c.call("enum_upsert", queries=fresh)
+        assert row["members"][0]["skipped"]
+
+
 def test_global_preview_reports_each_reference_without_retyping(build):
     with live_session(build("decomp_evidence")) as c:
         base = 0x30000000

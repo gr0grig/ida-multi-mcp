@@ -1219,7 +1219,8 @@ def enum_upsert(
     """Create or extend local enums in an idempotent way. Creates the enum if
     it doesn't exist, then upserts each member: skips if name+value already match,
     reports conflict if name or value collides with a different entry. Never
-    destructively replaces existing members."""
+    destructively replaces existing members. A signed value and its bit pattern
+    at the enum's width identify the same member."""
     queries = normalize_dict_list(queries)
     results = []
 
@@ -1248,7 +1249,8 @@ def enum_upsert(
                 results.append({"name": enum_name, "enum_id": hex(enum_id),
                                 "error": f"Enum bitfield mismatch for {enum_name}"})
                 continue
-            idc.set_enum_bf(enum_id, bitfield)
+            if created and bitfield:
+                idc.set_enum_bf(enum_id, True)
 
             member_results = []
             created_count = skipped_count = conflict_count = 0
@@ -1261,6 +1263,9 @@ def enum_upsert(
                     continue
                 try:
                     value = _parse_enum_value(member.get("value"))
+                    enum_type = ida_typeinf.tinfo_t()
+                    if not enum_type.get_type_by_tid(enum_id):
+                        raise ValueError(f"Could not read enum {enum_name}")
                 except Exception as exc:
                     member_results.append({"name": member_name, "error": str(exc)})
                     conflict_count += 1
@@ -1270,7 +1275,11 @@ def enum_upsert(
                 if existing_mid != idc.BADADDR:
                     existing_enum = idc.get_enum_member_enum(existing_mid)
                     existing_value = idc.get_enum_member_value(existing_mid)
-                    if existing_enum == enum_id and existing_value == value:
+                    comparable_value = value
+                    mask = enum_type.calc_enum_mask()
+                    if -((mask + 1) // 2) <= value < 0:
+                        comparable_value = value & mask
+                    if existing_enum == enum_id and existing_value == comparable_value:
                         member_results.append({"name": member_name, "value": value, "skipped": True})
                         skipped_count += 1
                         continue
@@ -1295,10 +1304,16 @@ def enum_upsert(
                     conflict_count += 1
                     continue
 
-                rc = idc.add_enum_member(enum_id, member_name, value, -1)
-                if rc != 0:
-                    member_results.append({"name": member_name, "value": value,
-                                           "error": f"add_enum_member failed: rc={rc}"})
+                try:
+                    signed = enum_type.is_signed()
+                    enum_type.add_edm(member_name, value)
+                    if enum_type.is_signed() != signed:
+                        sign = ida_typeinf.type_signed if signed else ida_typeinf.type_unsigned
+                        if enum_type.set_enum_sign(sign) != ida_typeinf.TERR_OK:
+                            enum_type.del_edm(member_name)
+                            raise ValueError(f"Could not preserve signedness of {enum_name}")
+                except (ValueError, OverflowError, TypeError) as exc:
+                    member_results.append({"name": member_name, "value": value, "error": str(exc)})
                     conflict_count += 1
                     continue
                 member_results.append({"name": member_name, "value": value, "created": True})

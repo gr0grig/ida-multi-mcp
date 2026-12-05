@@ -1614,7 +1614,7 @@
   },
   {
     "name": "enum_upsert",
-    "description": "Create or extend local enums in an idempotent way. Creates the enum if\n    it doesn't exist, then upserts each member: skips if name+value already match,\n    reports conflict if name or value collides with a different entry. Never\n    destructively replaces existing members.",
+    "description": "Create or extend local enums in an idempotent way. Creates the enum if\n    it doesn't exist, then upserts each member: skips if name+value already match,\n    reports conflict if name or value collides with a different entry. Never\n    destructively replaces existing members. A signed value and its bit pattern\n    at the enum's width identify the same member.",
     "inputSchema": {
       "type": "object",
       "properties": {

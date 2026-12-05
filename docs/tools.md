@@ -8,6 +8,8 @@ For `declare_type`, pass a complete declaration as a string, including any comma
 
 For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"typedef int (__cdecl *ForwardHandler)(...);"}`. This selects IDA's registered C++ parser for the supplied blocks. Omitting `language` uses the existing C declaration parser.
 
+`enum_upsert` accepts a signed value or its unsigned bit pattern at the enum's width. For example, repeating a 16-bit member with value `-2` or `65534` returns `skipped`. A different value for the same name returns a conflict. [Implementation](../src/ida_multi_mcp/ida_mcp/api_types.py)
+
 ## Instance settings
 
 Call `ida_settings(instance_id="ID")` to list the supported names, units, ranges and scopes. Use `action="get", name="IDA_XREFNUM"` to read one setting. `IDA_XREFNUM`, `IDA_INDENT` and `IDA_CMT_INDENT` use live IDB values and persist when the database is saved.
