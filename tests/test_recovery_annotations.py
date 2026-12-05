@@ -301,6 +301,25 @@ print(hex(x.ea),ord(x.n.nf.opnum))
         assert c.call("set_pseudocode_constant", addr=site, operand=int(op), action="clear")["literals"] == before
 
 
+def test_constant_annotation_tracks_saved_format_with_automatic_label(build):
+    with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
+        addr = c.exports["large_comparisons"]
+        c.declare("enum TestKey { TestFirst=601, TestSecond=701, TestThird=801 };")
+        c.types(large_comparisons="unsigned __cdecl f(TestKey key, unsigned value)")
+        site, operand = c.python(
+            f"import ida_hexrays as h\nf=h.decompile({addr}); f.get_pseudocode()\n"
+            "x=next(i.cexpr for i in f.treeitems if i.op==h.cot_num and i.cexpr.numval()==601)\n"
+            "print(hex(x.ea),ord(x.n.nf.opnum))"
+        ).split()
+        args = dict(addr=site, operand=int(operand), enum_name="TestKey", member="TestFirst")
+        for action, changed in [("preview", False), ("apply", True), ("apply", False),
+                                ("clear", True), ("clear", False)]:
+            result = c.call("set_pseudocode_constant", action=action, **args)
+            assert result["literals"][0]["label"] == "TestFirst"
+            assert result["changed"] is changed
+            assert not result.get("diff")
+
+
 def test_signed_enum_member_labels_unsigned_dword(build):
     with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
         addr = c.exports["status_code"]

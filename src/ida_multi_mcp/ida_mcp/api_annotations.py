@@ -320,6 +320,13 @@ def _literals(cf, ea, operand):
     return result
 
 
+def _saved_number_format(formats, key):
+    if not formats or key not in formats:
+        return None
+    fmt = formats[key]
+    return fmt.flags, fmt.props, fmt.serial, fmt.org_nbytes, fmt.type_name
+
+
 @tool
 @idasync
 def set_pseudocode_constant(
@@ -329,7 +336,7 @@ def set_pseudocode_constant(
     member: Annotated[str, "Exact enum member to display"] = "",
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
 ) -> dict:
-    """Name one pseudocode constant without changing its disassembly operand. Inspect returns values and labels at the instruction and rendered_expression when a surrounding cast prints differently. A hidden enum label fails verification. When different values share an operand, inspect also returns the enclosing comparison and statement_addr when available. Pass statement_addr to set_comments to annotate a comparison. Apply checks the enum value and the label in fresh pseudocode. Clear removes the saved pseudocode format. Preview shows the diff and restores the previous format."""
+    """Name one pseudocode constant without changing its disassembly operand. Inspect returns values and labels at the instruction and rendered_expression when a surrounding cast prints differently. A hidden enum label fails verification. When different values share an operand, inspect also returns the enclosing comparison and statement_addr when available. Pass statement_addr to set_comments to annotate a comparison. Apply checks the enum value and the label in fresh pseudocode. Clear removes the saved pseudocode format. The changed flag reports changes to the saved format even when the displayed text stays the same. Preview shows the diff and restores the previous format."""
     ea, entry, _ = _instruction(addr)
     cf = _fresh(entry)
     before = _literals(cf, ea, operand)
@@ -376,10 +383,14 @@ def set_pseudocode_constant(
         if key in cf.numforms:
             del cf.numforms[key]
         cf.numforms[key] = nf
+    expected = _saved_number_format(cf.numforms, key)
+    previous = _saved_number_format(original, key)
     listing = str(cf)
     keep = False
     try:
         cf.save_user_numforms()
+        if _saved_number_format(hx.restore_user_numforms(entry), key) != expected:
+            raise IDAError("Hex-Rays did not save the requested pseudocode number format")
         after = _fresh(entry)
         rows = _literals(after, ea, operand)
         if action != "clear" and (not rows or any(r["label"].split("::")[-1] != member for r in rows)):
@@ -394,7 +405,7 @@ def set_pseudocode_constant(
             raise IDAError("Pseudocode format was not cleared")
         diff = _changes(listing, str(after))
         keep = action != "preview"
-        return dict(diff, changed=keep and before != rows, before=before, literals=rows)
+        return dict(diff, changed=keep and previous != expected, before=before, literals=rows)
     finally:
         if not keep:
             hx.save_user_numforms(entry, original)
