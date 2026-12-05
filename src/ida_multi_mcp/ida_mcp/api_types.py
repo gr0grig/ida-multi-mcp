@@ -32,6 +32,7 @@ from .utils import (
     StructureMember,
     StructureDefinition,
     StructRead,
+    static_object_type,
     TypeEdit,
     read_bytes_bss_safe,
     read_int_bss_safe,
@@ -101,8 +102,8 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
     given address as instances of that struct type.
 
     If struct name is not provided, attempts to auto-detect from address.
-    Auto-detection only works if IDA already has type information applied
-    at that address
+    Auto-detection uses the record at that address, including nested records and
+    elements of typed arrays spanning separate IDA data items.
 
     Bitfields include bit_offset and bit_size. Their values use the declared
     width and signedness. A zero-width alignment field has a null value.
@@ -143,34 +144,21 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
                 )
                 continue
 
-            # Auto-detect struct type from address if not provided
-            if not struct_name:
-                tif_auto = ida_typeinf.tinfo_t()
-                if ida_nalt.get_tinfo(tif_auto, addr) and tif_auto.is_udt():
-                    struct_name = tif_auto.get_type_name()
-
-            if not struct_name:
-                results.append(
-                    {
-                        "addr": addr_str,
-                        "struct": None,
-                        "members": None,
-                        "error": "No struct specified and could not auto-detect from address",
-                    }
-                )
-                continue
-
-            tif = ida_typeinf.tinfo_t()
-            if not tif.get_named_type(None, struct_name):
-                results.append(
-                    {
-                        "addr": addr_str,
-                        "struct": struct_name,
-                        "members": None,
-                        "error": f"Struct '{struct_name}' not found",
-                    }
-                )
-                continue
+            if struct_name:
+                tif = ida_typeinf.tinfo_t()
+                if not tif.get_named_type(None, struct_name):
+                    raise ValueError(f"Struct '{struct_name}' not found")
+            else:
+                tif = ida_typeinf.tinfo_t()
+                if not ida_nalt.get_tinfo(tif, addr) or not tif.is_udt():
+                    tif = static_object_type(addr)
+                while tif is not None and tif.is_array():
+                    tif = tif.get_array_element()
+                if tif is None or not tif.is_udt():
+                    results.append({"addr": addr_str, "struct": None, "members": None,
+                                    "error": "No struct specified and could not auto-detect from address"})
+                    continue
+                struct_name = tif.get_type_name() or tif.dstr()
 
             udt_data = ida_typeinf.udt_type_data_t()
             if not tif.get_udt_details(udt_data):

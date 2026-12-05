@@ -1705,7 +1705,7 @@ def verify_packed_records(c, signatures, architecture):
     packet = int(c.exports["packet_data"], 16)
     queries = [
         {"addr": hex(packet)},
-        {"addr": hex(packet + 1), "struct": "Flags"},
+        {"addr": hex(packet + 1)},
         {"addr": c.exports["wide_data"]},
         {"addr": c.exports["split_data"]},
         {"addr": c.exports["zero_data"]},
@@ -1714,6 +1714,9 @@ def verify_packed_records(c, signatures, architecture):
         {"addr": c.exports["sparse_data"], "struct": "Flags"},
         {"addr": hex(packet + 5), "struct": "PointerWidths"},
     ]
+    outer, = c.call("read_struct", queries={"addr": hex(packet + 9)})
+    assert outer["struct"] == "OuterWord"
+    assert [m["name"] for m in outer["members"]] == ["inner", "raw"]
     results = c.call("read_struct", queries=queries)
     assert all(r.get("members") for r in results), results
     header, flags, wide, split, zero, inner, sparse, sparse_flags, pointers = [
@@ -2149,6 +2152,10 @@ ida_nalt.set_tinfo({base}, a)
 ida_nalt.set_userti({base})
 """)
         assert value_at(6) == "0x1234"
+        records = c.call("read_struct", queries=[{"addr": hex(base + off)} for off in (0, 4, 8, 6, 12)])
+        assert [r["struct"] for r in records[:3]] == ["FieldPair"] * 3
+        assert records[1]["members"][2]["value"] == "0x1234 (4660)"
+        assert all(r["members"] is None and r["error"] for r in records[3:])
 
 
 def test_x87_register_argument_tracks_stack_slots(build):

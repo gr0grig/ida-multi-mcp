@@ -535,6 +535,53 @@ def enclosing_named_aggregate(head):
     return None
 
 
+def static_object_type(ea):
+    """Resolve the declared object at a data address, including distinct interior members."""
+    head = ida_bytes.get_item_head(ea)
+    tif = ida_typeinf.tinfo_t()
+    if ida_nalt.get_tinfo(tif, head):
+        return _type_at_offset(tif, ea - head)
+    if not ida_bytes.is_data(ida_bytes.get_flags(head)):
+        return None
+    aggregate = enclosing_named_aggregate(head)
+    if aggregate is None:
+        return None
+    base, owner = aggregate
+    field = _type_at_offset(owner, ea - base)
+    if field is None:
+        raise ValueError(f"Address {ea:#x} is inside the aggregate at {base:#x} without a distinct "
+                         "typed field or array element here. Use get_int or get_bytes for a raw read.")
+    return field
+
+
+def _type_at_offset(tif, offset):
+    while offset:
+        if offset >= tif.get_size():
+            return None
+        if tif.is_array():
+            element = tif.get_array_element()
+            size = element.get_size()
+            if not 0 < size < ida_typeinf.BADSIZE:
+                return None
+            offset %= size
+            tif = element
+        elif tif.is_struct():
+            fields = ida_typeinf.udt_type_data_t()
+            if not tif.get_udt_details(fields):
+                return None
+            matches = [m for m in fields if m.offset <= offset * 8 < m.offset + m.size]
+            if len(matches) != 1:
+                return None
+            field = matches[0]
+            if field.offset % 8 or field.type.is_bitfield() or field.size != field.type.get_size() * 8:
+                return None
+            offset -= field.offset // 8
+            tif = ida_typeinf.tinfo_t(field.type)
+        else:
+            return None
+    return tif
+
+
 def read_bytes_bss_safe(ea: int, size: int, *, stop_at_unavailable: bool = False) -> bytes:
     """Read bytes from the IDB, substituting zeros for unloaded BSS bytes."""
     if size <= 0:
