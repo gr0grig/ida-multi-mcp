@@ -210,7 +210,7 @@ Use `set_pseudocode_constant(addr, action="inspect")` to list each literal at an
 
 ### Signed operand references and member displacements
 
-Use `operand_offset(addr, operand)` to read the disassembly expression, instruction data references, signed bias and stored offset target or structure path. `action="preview"` temporarily applies the representation and verifies restoration. `action="apply"` keeps the verified representation. For the CRT lock loop use `addr="0x200f383", operand=1, target="0x201ff78", delta=-24`. For an interior pointer, supply `struct="WishOuter", members=["inner", "selected"], delta=4`. The raw displacement plus the signed bias must equal the member's byte offset. The returned reference list covers the whole instruction. Save the IDB to retain an applied edit.
+Use `operand_offset(addr, operand)` to read the disassembly expression, instruction data references, signed bias and stored offset target or structure path. `action="preview"` temporarily applies the representation and verifies restoration. `action="apply"` keeps the verified representation. For the CRT lock loop use `addr="0x200f383", operand=1, target="0x201ff78", delta=-24`. For an interior pointer, supply `struct="WishOuter", members=["inner", "selected"], delta=4`. The raw displacement plus the signed bias must equal the member's byte offset. An array member can include an index, such as `members=["_Sh[1]"]` for the high word of a UCRT `_float_val`. IDA may render the element as the member name plus a byte displacement. The tool checks the array bounds, element size and encoded offset. The returned reference list covers the whole instruction. Save the IDB to retain an applied edit.
 
 ### Physical function prototypes
 

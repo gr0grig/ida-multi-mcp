@@ -91,6 +91,16 @@ def test_operand_member_path_signed_bias_and_reopen(build, tmp_path):
         site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) if idc.get_operand_type(e,1)==4 and idc.get_operand_value(e,1)==4)))")
         request = dict(addr=site, operand=1, struct="WishOuter", members=["inner", "selected"], delta=4)
         original = c.call("operand_offset", addr=site, operand=1)
+        c.declare("union WishWords { unsigned short halves[4]; unsigned raw[2]; };")
+        words = dict(addr=site, operand=1, struct="WishWords", members=["halves[2]"])
+        array_preview = c.call("operand_offset", **words, action="preview")
+        assert "halves" in array_preview["after"]["expression"]
+        assert len(array_preview["after"]["path_ids"]) == 2
+        with pytest.raises(AssertionError, match="out of bounds"):
+            c.call("operand_offset", **dict(words, members=["halves[4]"]), action="apply")
+        with pytest.raises(AssertionError, match="do not select"):
+            c.call("operand_offset", **dict(words, members=["halves[1]"]), action="apply")
+        assert c.call("operand_offset", addr=site, operand=1) == original
         with pytest.raises(AssertionError, match="do not select"):
             c.call("operand_offset", **dict(request, delta=3), action="apply")
         preview = c.call("operand_offset", **request, action="preview")

@@ -3063,7 +3063,7 @@
               "type": "null"
             }
           ],
-          "description": "Member names in order inside the root type"
+          "description": "Member names in order, with optional array indices such as _Sh[1]"
         }
       },
       "required": [

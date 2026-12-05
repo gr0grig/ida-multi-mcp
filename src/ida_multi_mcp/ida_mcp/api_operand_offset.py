@@ -56,15 +56,28 @@ def _member_path(type_name, members):
         raise IDAError("Expected a named structure or union")
     path = [tif.get_tid()]
     total = 0
-    for name in members:
+    for selector in members:
+        match = re.fullmatch(r"([^\[\]]+)((?:\[-?\d+\])*)", selector)
+        if not match:
+            raise IDAError(f"Invalid member path component {selector!r}")
+        name, indexes = match.groups()
         index, member = tif.get_udm(name)
         if index < 0 or member is None or member.offset % 8:
             raise IDAError(f"Unknown or non-byte-aligned member {name}")
         if tif.is_union():
             path.append(tif.get_udm_tid(index))
         total += member.offset // 8
-        tif = member.type
-    return path, total
+        tif = ida_typeinf.tinfo_t(member.type)
+        for subscript in re.findall(r"\[(-?\d+)\]", indexes):
+            array = ida_typeinf.array_type_data_t()
+            if not tif.get_array_details(array):
+                raise IDAError(f"Cannot subscript a non-array in {selector}")
+            element = int(subscript) - array.base
+            if not 0 <= element < array.nelems:
+                raise IDAError(f"Array index out of bounds in {selector}")
+            tif = ida_typeinf.tinfo_t(array.elem_type)
+            total += element * tif.get_size()
+    return path, total, name
 
 
 @tool
@@ -77,7 +90,7 @@ def operand_offset(
     delta: Annotated[int, "Signed bias in bytes; for a structure, displacement plus bias selects the member"] = 0,
     base: Annotated[str, "Offset reference base address"] = "0",
     struct: Annotated[str, "Root type for a structure displacement"] = "",
-    members: Annotated[list[str] | None, "Member names in order inside the root type"] = None,
+    members: Annotated[list[str] | None, "Member names in order, with optional array indices such as _Sh[1]"] = None,
 ) -> dict:
     """Inspect an operand or verify a signed address reference or a named structure-member path.
     Preview restores the previous operand format and checks the original references."""
@@ -99,7 +112,7 @@ def operand_offset(
     if struct:
         if not members:
             raise IDAError("Supply the named member path")
-        path, expected = _member_path(struct, members)
+        path, expected, leaf = _member_path(struct, members)
         if (value + delta) & mask != expected:
             raise IDAError("Operand displacement and bias do not select this member")
     else:
@@ -122,7 +135,7 @@ def operand_offset(
         after = _describe(ea, operand)
         if path:
             if (after.get("path_ids") != [hex(t) for t in path] or after.get("delta") != delta
-                    or not re.search(r"\b" + re.escape(members[-1]) + r"\b", after["expression"])):
+                    or not re.search(r"\b" + re.escape(leaf) + r"\b", after["expression"])):
                 raise IDAError("IDA did not render the requested member")
         elif after.get("target") != hex(dst) or after.get("delta") != delta or hex(dst) not in after["references"]:
             raise IDAError("IDA did not produce the requested offset reference")
