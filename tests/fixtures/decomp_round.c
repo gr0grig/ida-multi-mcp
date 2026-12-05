@@ -7,3 +7,7 @@ __declspec(dllexport) __declspec(naked) double round_remainder(void) {
         ret
     }
 }
+
+__declspec(dllexport) const char *render_status(void) {
+    return "status: ready";
+}

@@ -1114,14 +1114,9 @@ def decompile_function_safe(ea: int, *, fresh: bool = False) -> Optional[str]:
             item = ida_hexrays.ctree_item_t()
             line_ea = None
             if cfunc.get_line_item(sl.line, 0, False, None, item, None):
-                dstr: str | None = item.dstr()
-                if dstr:
-                    ds = dstr.split(": ")
-                    if len(ds) == 2:
-                        try:
-                            line_ea = int(ds[0], 16)
-                        except ValueError:
-                            pass
+                tree_item = item.it
+                if tree_item is not None and tree_item.ea != idaapi.BADADDR:
+                    line_ea = tree_item.ea
             text = compact_whitespace(ida_lines.tag_remove(sl.line))
             if line_ea is not None:
                 lines.append(f"{text} /*{line_ea:#x}*/")

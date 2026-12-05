@@ -4,6 +4,16 @@ import pytest
 from test_decomp_scan_gui import RECOVERY_CASES, build, live_session, pytestmark
 
 
+def test_pseudocode_address_survives_colon_in_string_literal(build):
+    with live_session(build("decomp_round")) as c:
+        addr = c.exports["render_status"]
+        window = c.call("decompile", addr=addr, match="status: ready", context_lines=0)
+        line = window["code"]
+        assert '"status: ready"' in line and line.endswith("*/")
+        ea = line.rsplit(" /*", 1)[1][:-2]
+        assert c.call("decompile", addr=addr, at_ea=ea, context_lines=0)["matching_lines"] >= 1
+
+
 def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
     saved = tmp_path / "intrinsic.i64"
     with live_session(build("decomp_evidence")) as c:
