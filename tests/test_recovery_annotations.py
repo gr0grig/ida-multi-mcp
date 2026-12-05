@@ -506,6 +506,25 @@ def test_intrinsic_preview_tracks_undefined_reads(build):
         assert c.code("round_remainder") == before
 
 
+def test_shared_literal_reports_distinct_uses(build):
+    with live_session(build("decomp_shared_literal")) as c:
+        addr = c.exports["shared_limit"]
+        c.types(shared_limit="int __cdecl f(unsigned n, int (__cdecl *consume)(unsigned, unsigned))")
+        site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) "
+                        "if idc.get_operand_type(e,1)==5 and idc.get_operand_value(e,1)==256)))")
+        c.declare("enum SharedLimit { BufferLimit=256 };")
+        args = dict(addr=site, operand=1, enum_name="SharedLimit", member="BufferLimit")
+        before = c.call("set_pseudocode_constant", action="inspect", **args)["literals"]
+        calls = [r for r in before if "call_argument_index" in r]
+        assert sorted(r["call_argument_index"] for r in calls) == [0, 1]
+        assert len({r["call_addr"] for r in calls}) == 1
+        assert any("comparison" in r and "statement_addr" in r for r in before)
+        assert {r["value"] for r in before} == {"0x100"}
+        preview = c.call("set_pseudocode_constant", action="preview", **args)
+        assert len(preview["literals"]) == len(before)
+        assert c.call("set_pseudocode_constant", action="inspect", **args)["literals"] == before
+
+
 def test_constant_label_hidden_by_handle_cast(build):
     with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
         addr = c.exports["special_handle"]
