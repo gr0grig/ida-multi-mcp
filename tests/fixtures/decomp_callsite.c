@@ -32,3 +32,33 @@ __declspec(dllexport) int discard_value(int value) {
     active_kernel.unary(value);
     return 17;
 }
+
+#ifdef _M_IX86
+__declspec(noinline) int __stdcall shared_sum(int a, int b, int c, int d) {
+    return a + b + c + d;
+}
+
+__declspec(dllexport,naked) int shared_call(int mode, int *values) {
+    __asm {
+        mov ecx, [esp+8]
+        cmp dword ptr [esp+4], 0
+        jz alternate
+        mov eax, [ecx+12]
+        sub eax, [ecx+4]
+        push eax
+        mov eax, [ecx+8]
+        sub eax, [ecx]
+        push eax
+        push dword ptr [ecx+4]
+        jmp invoke
+    alternate:
+        push dword ptr [ecx+8]
+        push dword ptr [ecx+12]
+        push 0
+    invoke:
+        push 17
+        call shared_sum
+        ret
+    }
+}
+#endif

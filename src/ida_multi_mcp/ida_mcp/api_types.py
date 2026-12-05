@@ -546,6 +546,32 @@ def _set_local_type(ea, edit):
         raise
 
 
+def _shared_call_site(func, jump):
+    if (ida_ida.inf_get_procname() != "metapc" or jump.get_canon_mnem() != "jmp"
+            or jump.ops[0].type != ida_ua.o_near):
+        return None
+    pc = jump.ops[0].addr
+    insn = ida_ua.insn_t()
+    while ida_funcs.func_contains(func, pc) and ida_bytes.is_code(ida_bytes.get_flags(pc)):
+        size = ida_ua.decode_insn(insn, pc)
+        if not size:
+            return None
+        if ida_idp.is_call_insn(insn):
+            if insn.ops[0].type not in (ida_ua.o_near, ida_ua.o_mem):
+                return None
+            target = insn.ops[0].addr
+            cf = decompile_checked(func.start_ea, fresh=True)
+            cf.get_pseudocode()
+            sites = {item.ea for item in cf.treeitems
+                     if item.ea in (jump.ea, pc) and item.op == ida_hexrays.cot_call
+                     and item.cexpr.x.op == ida_hexrays.cot_obj and item.cexpr.x.obj_ea == target}
+            return pc if sites == {jump.ea, pc} else None
+        if ida_idp.is_basic_block_end(insn, True):
+            return None
+        pc += size
+    return None
+
+
 def _callsite_edit(edit):
     if not edit.get("ty"):
         raise ValueError("kind=callsite requires ty with a function pointer typedef or declaration. "
@@ -560,6 +586,10 @@ def _callsite_edit(edit):
         ida_idp.is_indirect_jump_insn(insn) and insn.get_canon_feature() & ida_idp.CF_STOP
         and not ida_nalt.get_switch_info(ea)
     ):
+        site = _shared_call_site(func, insn)
+        if site is not None:
+            raise ValueError(f"Pseudocode call at {ea:#x} is rendered on a jump. "
+                             f"Use the shared machine call at {site:#x}; its type applies to both paths.")
         raise ValueError("Expected a call or unconditional indirect tail jump")
     pointer = get_type_by_name(edit["ty"])
     if not pointer.is_funcptr():
@@ -905,7 +935,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     or external segment when the implementation lives in a different module.
     Function edits accept named C declarations and prototypes from export_funcs.
     For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
-    type in ty. The result includes the verified expression and argument count. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call."""
+    type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call."""
 
     def parse_addr_type(s: str) -> dict:
         # Support "addr:typename" format (auto-detects kind)

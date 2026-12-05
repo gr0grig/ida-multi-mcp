@@ -973,6 +973,17 @@ def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architectur
         assert ".ternary(" in c.code("three_values") and ".unary(" in c.code("one_value")
 
 
+def test_callsite_reports_shared_machine_call(build):
+    with live_session(build("decomp_callsite", "x86")) as c:
+        addr = c.exports["shared_call"]
+        jump, site = c.python(f"import idautils,idc\nprint(' '.join(hex(e) for e in idautils.FuncItems({addr}) "
+                              "if idc.print_insn_mnem(e) in ('jmp', 'call')))").split()
+        edit = dict(kind="callsite", addr=jump, ty="int (__stdcall *)(int,int,int,int)")
+        row, = c.call("set_type", edits=edit)
+        assert f"shared machine call at {site}" in row["error"]
+        assert c.call("set_type", edits=dict(edit, addr=site, preview=True))[0]["ok"]
+
+
 @pytest.mark.parametrize("architecture", ["x86", "x64"])
 def test_callsite_discarded_scalar_return(build, architecture):
     with live_session(build("decomp_callsite", architecture)) as c:
