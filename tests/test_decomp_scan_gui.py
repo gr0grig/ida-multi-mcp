@@ -82,6 +82,12 @@ class Client:
         self.exports = {}
 
     def call(self, name, /, **args):
+        data = self.call_result(name, **args)
+        if isinstance(data, dict):
+            assert not data.get("error"), data
+        return data
+
+    def call_result(self, name, /, **args):
         reply = self.server.server.registry.dispatch(
             {
                 "jsonrpc": "2.0",
@@ -96,10 +102,7 @@ class Client:
         assert "error" not in reply, reply
         result = reply["result"]
         assert not result.get("isError"), result
-        data = result["structuredContent"]
-        if isinstance(data, dict):
-            assert not data.get("error"), data
-        return data
+        return result["structuredContent"]
 
     def python(self, code):
         result = self.call("py_eval", code=code)

@@ -137,7 +137,7 @@ def test_decompile_windows_use_one_based_lines_and_exact_addresses():
             line_addresses.update({1: 50, 3: 50})
         return source if fresh else "stale"
 
-    api = load_operations(decompile_function_safe=render,
+    api = load_operations(decompile_function_safe=render, DecompilationError=RuntimeError,
                           parse_address=lambda value, **kw: int(value), ida_hexrays=SimpleNamespace(decompile=lambda ea: cf))
     assert api.decompile("40") == {"addr": "40", "code": source}
     window = api.decompile("40", match="needle", occurrence=2, context_lines=1)

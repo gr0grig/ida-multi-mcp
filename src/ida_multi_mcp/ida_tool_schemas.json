@@ -1230,7 +1230,7 @@
   },
   {
     "name": "decompile",
-    "description": "Decompile one function to Hex-Rays pseudocode.\n\n    Use match or at_ea for a pseudocode window and matching-line count. Requires the\n    Hex-Rays decompiler. For many functions at once use decompile_to_file —\n    decompiling in a loop blocks the instance for every other caller.",
+    "description": "Decompile one function to Hex-Rays pseudocode.\n\n    Use match or at_ea for a pseudocode window and matching-line count. Requires the\n    Hex-Rays decompiler. For many functions at once use decompile_to_file —\n    decompiling in a loop blocks the instance for every other caller.\n    Native failures include a failure object with the Hex-Rays code, reason and\n    available address. A failed direct call can also include the callee and its prototype.",
     "inputSchema": {
       "type": "object",
       "properties": {

@@ -8,6 +8,49 @@ import pytest
 from test_decomp_scan_gui import build, live_session, pytestmark
 
 
+def test_call_analysis_failure_identifies_only_a_direct_callee(build):
+    with live_session(build("decomp_evidence")) as client:
+        # Both call sites omit the stack arguments required by their applied prototypes.
+        client.python(r"""
+import ida_bytes, ida_funcs, ida_nalt, ida_segment, ida_typeinf, ida_ua, idc
+base = 0x32010000
+assert ida_segment.add_segm(0, base, base + 0x1000, 'badcall_test', 'CODE')
+def function(ea, code):
+    ida_bytes.put_bytes(ea, code)
+    end = ea + len(code)
+    start = ea
+    while ea < end:
+        size = ida_ua.create_insn(ea)
+        assert size > 0
+        ea += size
+    assert ida_funcs.add_func(start, end)
+
+target = base + 0x100
+function(target, bytes.fromhex("b8 01 00 00 00 c2 20 00"))
+params = "(int,int,int,int,int,int,int,int)"
+assert idc.SetType(target, "int __stdcall wants_words" + params + ";")
+direct = base + 0x20
+function(direct, b'\xe8' + (target - direct - 5).to_bytes(4, 'little') + b'\xc3')
+indirect = base + 0x80
+function(indirect, bytes.fromhex("ff d0 c3"))
+tif = ida_typeinf.tinfo_t()
+assert ida_typeinf.parse_decl(tif, None, "int (__stdcall *fn)" + params + ";", ida_typeinf.PT_SIL)
+assert ida_nalt.set_op_tinfo(indirect, 0, tif)
+""")
+        badcall = int(client.python("import ida_hexrays as h\nprint(h.MERR_BADCALL)"))
+        for addr in ("0x32010020", "0x32010080"):
+            result = client.call_result("decompile", addr=addr)
+            assert result["code"] is None and result["error"]
+            failure = result["failure"]
+            assert failure["code"] == badcall and failure["ea"] == addr
+            assert failure["instruction"].startswith("call") and failure["reason"]
+            if addr == "0x32010020":
+                callee = failure["direct_callee"]
+                assert callee["addr"] == "0x32010100" and "__stdcall" in callee["prototype"]
+            else:
+                assert "direct_callee" not in failure
+
+
 def test_settings_size_limit_and_isolation(build, tmp_path):
     dll = build("decomp_evidence")
     other = tmp_path / "settings-peer.dll"
@@ -33,8 +76,11 @@ assert ida_funcs.add_func(ea, ea + 2049)
             return first.call("ida_settings", action="set", name="MAX_FUNCSIZE", value=limit)
 
         assert set_limit(1)["value"] == 1
-        with pytest.raises(AssertionError, match="MAX_FUNCSIZE.*3 KiB"):
-            first.call("decompile", addr="0x32000000")
+        failed = first.call_result("decompile", addr="0x32000000")
+        assert failed["code"] is None and "MAX_FUNCSIZE" in failed["error"] and "3 KiB" in failed["error"]
+        details = failed["failure"]
+        assert details["code"] == int(first.python("import ida_hexrays as h\nprint(h.MERR_FUNCSIZE)"))
+        assert details["reason"] and "direct_callee" not in details
         assert first.python("import ida_hexrays as h\nf=h.hexrays_failure_t()\n"
                             "print(h.decompile(0x32000000,f) is None, f.code==h.MERR_FUNCSIZE)") == "True True"
         assert peer.call("decompile", addr="0x32000000")["code"]

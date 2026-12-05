@@ -36,6 +36,7 @@ from .utils import (
     get_prototype,
     get_stack_frame_variables_internal,
     decompile_function_safe,
+    DecompilationError,
     compact_whitespace,
     get_assembly_lines,
     get_all_xrefs,
@@ -186,7 +187,9 @@ def decompile(
 
     Use match or at_ea for a pseudocode window and matching-line count. Requires the
     Hex-Rays decompiler. For many functions at once use decompile_to_file —
-    decompiling in a loop blocks the instance for every other caller."""
+    decompiling in a loop blocks the instance for every other caller.
+    Native failures include a failure object with the Hex-Rays code, reason and
+    available address. A failed direct call can also include the callee and its prototype."""
     try:
         start = parse_address(addr, function_names=True)
         line_addresses = {} if at_ea else None
@@ -218,6 +221,8 @@ def decompile(
             end = min(len(lines), line + context_lines + 1)
             result.update(code="\n".join(lines[first:end]), first_line=first + 1, match_line=line + 1)
         return result
+    except DecompilationError as e:
+        return {"addr": addr, "code": None, "error": str(e), "failure": e.details}
     except Exception as e:
         return {"addr": addr, "code": None, "error": str(e)}
 

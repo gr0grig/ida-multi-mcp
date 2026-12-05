@@ -1081,6 +1081,30 @@ def local_id(ea, var):
     return f"{ea:x}:{var.defea:x}:{loc}"
 
 
+class DecompilationError(IDAError):
+    def __init__(self, message, failure):
+        super().__init__(message)
+        self.details = {"code": failure.code, "reason": failure.desc()}
+        ea = failure.errea
+        if ea == idaapi.BADADDR:
+            return
+        self.details["ea"] = hex(ea)
+        if failure.code != ida_hexrays.MERR_BADCALL or not ida_bytes.is_code(ida_bytes.get_flags(ea)):
+            return
+        self.details["instruction"] = idc.generate_disasm_line(ea, 0)
+        insn = ida_ua.insn_t()
+        if not ida_ua.decode_insn(insn, ea) or not ida_idp.is_call_insn(insn):
+            return
+        if not any(op.type in (ida_ua.o_near, ida_ua.o_far) for op in insn.ops):
+            return
+        targets = {x.to for x in idautils.XrefsFrom(ea, 0) if x.type in (idaapi.fl_CF, idaapi.fl_CN)}
+        if len(targets) == 1:
+            target = targets.pop()
+            self.details["direct_callee"] = {
+                "addr": hex(target), "name": idc.get_name(target), "prototype": idc.get_type(target),
+            }
+
+
 def decompile_checked(addr: int, *, fresh: bool = False):
     """Decompile a function and raise IDAError on failure."""
     if not ida_hexrays.init_hexrays_plugin():
@@ -1090,8 +1114,8 @@ def decompile_checked(addr: int, *, fresh: bool = False):
     cfunc = ida_hexrays.decompile(addr, hf, flags)
     if not cfunc:
         if hf.code == ida_hexrays.MERR_LICENSE:
-            raise IDAError(
-                "Decompiler license is not available. Use `disassemble_function` to get the assembly code instead."
+            raise DecompilationError(
+                "Decompiler license is not available. Use `disasm` to get the assembly code instead.", hf
             )
 
         message = f"Decompilation failed at {hex(addr)}"
@@ -1106,7 +1130,7 @@ def decompile_checked(addr: int, *, fresh: bool = False):
             message += ". Raise MAX_FUNCSIZE in this instance with ida_settings(action='set') and retry."
             if kib:
                 message += f" The function occupies {kib} KiB rounded up."
-        raise IDAError(message)
+        raise DecompilationError(message, hf)
     return cfunc
 
 
