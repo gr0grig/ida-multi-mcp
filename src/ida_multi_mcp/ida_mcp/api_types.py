@@ -48,11 +48,14 @@ from .utils import (
 @idasync
 def declare_type(
     decls: Annotated[list[str] | str, "C type declarations"],
+    language: Annotated[str, "Declaration language: c (default) or c++"] = "c",
 ) -> list[dict]:
-    """Declare C types (structs, unions, enums, typedefs) into the IDB.
+    """Declare C or C++ types (structs, unions, enums, typedefs) into the IDB.
 
     Pass one C declaration block as a string, or a list of blocks for a batch.
     Commas in parameter lists, enums and C++ base declarations are preserved.
+    Select language='c++' for C++ syntax such as an ellipsis-only callback.
+    This requires a registered IDA C++ parser. The default uses IDA's C parser.
     Returns a result per input with the declaration and any parser error count.
     Apply a declared type to an address with set_type."""
     decls = normalize_list_input([decls] if isinstance(decls, str) else decls)
@@ -60,7 +63,20 @@ def declare_type(
 
     for decl in decls:
         try:
-            errors = ida_typeinf.parse_decls(None, decl, None, ida_typeinf.HTI_DCL)
+            if language == "c++":
+                import ida_srclang
+
+                errors = ida_srclang.parse_decls_for_srclang(
+                    ida_srclang.SRCLANG_CPP, ida_typeinf.get_idati(), decl, False
+                )
+                if errors == -1:
+                    results.append({"decl": decl, "error": "No IDA C++ parser is registered"})
+                    continue
+            elif language == "c":
+                errors = ida_typeinf.parse_decls(None, decl, None, ida_typeinf.HTI_DCL)
+            else:
+                results.append({"decl": decl, "error": "language must be 'c' or 'c++'"})
+                continue
             if errors:
                 results.append(
                     {"decl": decl, "error": f"Failed to parse (error count: {errors})"}

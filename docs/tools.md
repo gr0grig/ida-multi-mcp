@@ -6,6 +6,8 @@ Last updated: 2026-12-05
 
 For `declare_type`, pass a complete declaration as a string, including any commas in the C syntax. For example, `{"decls":"typedef int (*Compare)(const void *left, const void *right);"}` produces one parser result. To receive a separate result for each declaration, pass an array of strings. [Implementation](../src/ida_multi_mcp/ida_mcp/api_types.py)
 
+For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"typedef int (__cdecl *ForwardHandler)(...);"}`. This selects IDA's registered C++ parser for the supplied blocks. Omitting `language` uses the existing C declaration parser.
+
 ## Instance settings
 
 Call `ida_settings(instance_id="ID")` to list the supported names, units, ranges and scopes. Use `action="get", name="IDA_XREFNUM"` to read one setting. `IDA_XREFNUM`, `IDA_INDENT` and `IDA_CMT_INDENT` use live IDB values and persist when the database is saved.

@@ -1330,6 +1330,16 @@ def test_restore_inheritance_and_nested_arrays(
             "fn = ti.tinfo_t('SensorCallback').get_pointed_object()\n"
             "print(fn.get_func_details(details), len(details))"
         ) == "True 2"
+        variadic = "typedef int (__cdecl *VariadicHandler)(...);"
+        rejected, accepted = c.call("declare_type", decls=[invalid, variadic], language="c++")
+        assert rejected["decl"] == invalid and "error" in rejected
+        assert accepted == {"decl": variadic, "ok": True}
+        assert c.python(
+            "import ida_typeinf as ti\n"
+            "details = ti.func_type_data_t()\n"
+            "fn = ti.tinfo_t('VariadicHandler').get_pointed_object()\n"
+            "print(fn.get_func_details(details), len(details), fn.is_vararg_cc())"
+        ) == "True 0 True"
         c.declare(
             "typedef Header SensorHeader;",
             "struct __cppobj Counter : Header { int field_4; };",
