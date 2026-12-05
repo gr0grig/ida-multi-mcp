@@ -118,7 +118,7 @@ class TestCheckInstanceHealth:
 # ---------------------------------------------------------------------------
 
 class TestCleanupStaleInstances:
-    def test_removes_dead_keeps_alive(self, populated_registry):
+    def test_removes_dead_keeps_alive(self, populated_registry, capsys):
         instances = populated_registry.list_instances()
         ids = list(instances.keys())
 
@@ -129,6 +129,9 @@ class TestCleanupStaleInstances:
             removed = cleanup_stale_instances(populated_registry)
 
         assert len(removed) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert f"Removed dead instance '{removed[0]}'" in captured.err
         # Remaining should be alive
         remaining = populated_registry.list_instances()
         assert len(remaining) == 2
