@@ -55,6 +55,7 @@ GROUPS = {
     "virtual_calls": ("method_table", "virtual_slot"),
     "width": ("partial_value", "bit_coercion", "packed_bits"),
     "control_flow": (
+        "xadd_zero_test",
         "missing_nan_call",
         "missing_x87_env_store",
         "folded_x87_word",
@@ -1367,6 +1368,47 @@ class Inspection:
         return (op.type == ida_ua.o_displ and not op.specflag1
                 and ida_idp.get_reg_name(op.reg, 4) == "ebp")
 
+    def check_xadd_zero_test(self, call):
+        if (ida_ida.inf_get_procname() != "metapc" or call.a.size() != 2
+                or _number(call.a[1]) not in (-1, 0xFFFFFFFF)):
+            return
+        insn = ida_ua.insn_t()
+        if (call.ea == BAD or ida_bytes.get_byte(call.ea) != 0xF0
+                or not ida_ua.decode_insn(insn, call.ea)
+                or insn.get_canon_mnem().lower() != "xadd"
+                or insn.ops[0].dtype != ida_ua.dt_dword):
+            return
+        branch = call.ea + insn.size
+        jump = ida_ua.print_insn_mnem(branch)
+        if (jump not in {"jz", "jnz", "je", "jne"}
+                or list(idautils.CodeRefsTo(branch, True)) != [call.ea]):
+            return
+
+        # Match the boolean operand belonging to this native branch. An explicit
+        # comparison against 1 already accounts for the helper's pre-add result.
+        test = call
+        parent = self.parents.get(call.index)
+        if parent is not None and parent.op == hx.cot_lnot:
+            test = parent
+        elif parent is not None and parent.op in (hx.cot_eq, hx.cot_ne):
+            other = parent.y if parent.x.index == call.index else parent.x
+            if _number(other) != 0:
+                return
+            test = parent
+        owner = self.cf.body.find_parent_of(test)
+        if owner is None or owner.ea not in (call.ea, branch):
+            return
+        if owner.op in (hx.cot_land, hx.cot_lor):
+            if owner.cexpr.x.index != test.index:
+                return
+        elif owner.op != hx.cit_if or owner.cinsn.cif.expr.index != test.index:
+            return
+        self.add("xadd_zero_test", call.ea,
+                 f"LOCK XADD decrements a 32-bit value. {jump.upper()} at {branch:#x} "
+                 "tests the updated value for zero (previous value == 1). The pseudocode "
+                 "tests the previous value returned by _InterlockedExchangeAdd for zero.",
+                 status="defect")
+
     def check_nan_calls(self, exprs):
         represented = {expr.ea for expr in exprs if expr.op == hx.cot_call} | self.asm_eas
         for block in ida_gdl.FlowChart(self.func):
@@ -1542,6 +1584,9 @@ class Inspection:
 
     def expression(self, e):
         op = e.op
+        if ("xadd_zero_test" in self.selected and op == hx.cot_call
+                and e.x.op == hx.cot_helper and e.x.helper == "_InterlockedExchangeAdd"):
+            self.check_xadd_zero_test(e)
         if (
             op in (hx.cot_band, hx.cot_sshr, hx.cot_asgxor)
             and "field_type" in self.selected

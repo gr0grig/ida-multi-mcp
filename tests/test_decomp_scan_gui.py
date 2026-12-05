@@ -71,6 +71,7 @@ RECOVERY_CASES = {
     "eh4_data": {"get_scope_table": "seh_target_data"},
     "x87_environment": {"update_status": "missing_x87_env_store", "folded_control": "folded_x87_word"},
     "nan_call": {"classify_nan": "missing_nan_call"},
+    "xadd": {"release_at_zero": "xadd_zero_test"},
 }
 
 

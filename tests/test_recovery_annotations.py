@@ -4,6 +4,27 @@ import pytest
 from test_decomp_scan_gui import RECOVERY_CASES, build, live_session, pytestmark
 
 
+def test_xadd_distinguishes_updated_and_previous_zero_tests(build):
+    with live_session(build("decomp_xadd", native_entry="check_fixture")) as c:
+        rule = RECOVERY_CASES["xadd"]["release_at_zero"]
+        rows = c.scan(addrs=[c.exports["release_at_zero"], c.exports["test_previous"]], kinds=rule)
+        assert [(r["function"], r["status"]) for r in rows["findings"]] == [
+            (c.exports["release_at_zero"], "defect")
+        ]
+        assert "previous value == 1" in rows["findings"][0]["evidence"]
+        site = rows["findings"][0]["ea"]
+        annotation = dict(addr=site, declaration=(
+            "bool __usercall __spoils<ecx> atomic_decrement_is_zero@<zf>(volatile long *count@<eax>);"
+        ))
+        preview = c.call("set_instruction_intrinsic", action="preview", **annotation)
+        assert "atomic_decrement_is_zero" in preview["diff"] and not preview["changed"]
+        assert c.call("set_instruction_intrinsic", action="apply", **annotation)["changed"]
+        assert "if ( atomic_decrement_is_zero(" in c.code("release_at_zero")
+        assert not c.scan(addrs=c.exports["release_at_zero"], kinds=rule)["findings"]
+        assert c.call("set_instruction_intrinsic", addr=site, action="clear")["changed"]
+        assert c.scan(addrs=c.exports["release_at_zero"], kinds=rule)["counts"] == {rule: 1}
+
+
 def test_pseudocode_address_survives_colon_in_string_literal(build):
     with live_session(build("decomp_round")) as c:
         addr = c.exports["render_status"]
