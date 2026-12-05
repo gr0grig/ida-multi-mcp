@@ -963,7 +963,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     """Apply function, global, local, stack or named field types. Field edits require expected_type.
 
     Global edits require a data item start or an undefined data address. They
-    reject external function entries. Results include the address and name.
+    reject external function entries. Multidimensional arrays retain their declared dimensions. Results include the address and name.
     When both addr and name are supplied, both must resolve to the same global.
     A function signature can also annotate a named, unbacked address in a code
     or external segment when the implementation lives in a different module.
@@ -1090,9 +1090,17 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                 applied = ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE)
                 saved_type = ida_typeinf.tinfo_t()
                 has_type = ida_nalt.get_tinfo(saved_type, ea)
+                physical = ida_bytes.get_item_size(ea)
+                # apply_tinfo can create the correct data item but store a flat
+                # array. Preserve the requested dimensions on that same item.
+                if (applied and has_type and saved_type != tif and tif.is_array()
+                        and tif.get_array_element().is_array() and saved_type.is_array()
+                        and physical == tif.get_size() == saved_type.get_size()
+                        and tif.get_final_element() == saved_type.get_final_element()):
+                    ida_nalt.set_tinfo(ea, tif)
+                    has_type = ida_nalt.get_tinfo(saved_type, ea)
                 verified = applied and has_type and saved_type == tif
                 size = saved_type.get_size() if has_type else None
-                physical = ida_bytes.get_item_size(ea)
                 result = {
                     "edit": edit,
                     "addr": hex(ea),

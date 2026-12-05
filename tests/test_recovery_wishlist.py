@@ -74,6 +74,33 @@ def test_pointer_declaration_over_larger_struct_reports_physical_item(build):
         assert (row["declared_size"], row["physical_size"]) == (4, 12)
 
 
+def test_global_array_dimensions_survive_retry_and_reopen(build, tmp_path):
+    saved = tmp_path / "arrays.i64"
+    cases = [(0x31000000, "char[32][1024]", 32768),
+             (0x31008000, "unsigned short[2][3][4]", 48)]
+
+    def verify(client, ea, declaration, size):
+        state = client.python(
+            "import ida_bytes, ida_nalt, ida_typeinf as t\n"
+            "actual = t.tinfo_t()\n"
+            f"assert ida_nalt.get_tinfo(actual, {ea})\n"
+            f"print(actual.equals_to(t.tinfo_t({declaration!r})), ida_bytes.get_item_size({ea}))"
+        )
+        assert state == f"True {size}"
+
+    with live_session(build("decomp_evidence")) as c:
+        c.python("import ida_segment\nassert ida_segment.add_segm(0,0x31000000,0x31009000,'arrays','DATA')")
+        for ea, declaration, size in cases:
+            for _ in range(2):
+                row, = c.call("set_type", edits=dict(kind="global", addr=hex(ea), ty=declaration))
+                assert row["ok"] and row["declared_size"] == row["physical_size"] == size, row
+                verify(c, ea, declaration, size)
+        assert c.call("idb_save", path=str(saved))["ok"]
+    with live_session(saved) as c:
+        for ea, declaration, size in cases:
+            verify(c, ea, declaration, size)
+
+
 def test_atomic_direct_callsite_types_preview_rollback_and_reopen(build, tmp_path):
     saved = tmp_path / "direct.i64"
     with live_session(build("decomp_callsite")) as c:
