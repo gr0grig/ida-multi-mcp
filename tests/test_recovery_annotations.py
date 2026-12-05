@@ -30,6 +30,24 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
         assert "readCpu(" not in c.code("cpu_features")
 
 
+def test_missing_nan_call_tracks_parity_annotation(build):
+    with live_session(build("decomp_nan_call")) as c:
+        addr = c.exports["classify_nan"]
+        site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) "
+                        "if idc.print_insn_mnem(e)=='ucomisd')))")
+        def findings():
+            page = c.scan(addrs=addr, kinds="missing_nan_call")
+            assert not page["errors"]
+            return page["findings"]
+
+        rows = findings()
+        assert len(rows) == 1 and site in rows[0]["evidence"]
+        decl = "bool __usercall __spoils<> is_nan@<pf>(double x@<xmm0>);"
+        c.call("set_instruction_intrinsic", addr=site, action="apply", declaration=decl)
+        assert not findings()
+        assert "observe_nan" in c.code("classify_nan")
+
+
 def test_intrinsic_preview_tracks_undefined_reads(build):
     with live_session(build("decomp_round")) as c:
         addr = c.exports["round_remainder"]

@@ -54,6 +54,7 @@ GROUPS = {
     "virtual_calls": ("method_table", "virtual_slot"),
     "width": ("partial_value", "bit_coercion", "packed_bits"),
     "control_flow": (
+        "missing_nan_call",
         "jumpout",
         "ida_problem",
         "decompile_failed",
@@ -1119,12 +1120,44 @@ class Inspection:
                         item.ea,
                         f"Integral switch on {_text(selector, self.cf)} has {len(values)} distinct case values: [{', '.join(labels)}]",
                     )
+        if "missing_nan_call" in self.selected and ida_ida.inf_get_procname() == "metapc":
+            self.check_nan_calls(exprs)
         for e in exprs:
             self.expression(e)
         if self.conditions:
             self.inspect_discriminants()
         self.finish()
         return None
+
+    def check_nan_calls(self, exprs):
+        represented = {expr.ea for expr in exprs if expr.op == hx.cot_call} | self.asm_eas
+        for block in ida_gdl.FlowChart(self.func):
+            branch = ida_bytes.prev_head(block.end_ea, block.start_ea)
+            jump = ida_ua.print_insn_mnem(branch)
+            if jump not in {"jp", "jpe", "jnp", "jpo"}:
+                continue
+            compare = ida_bytes.prev_head(branch, block.start_ea)
+            insn = ida_ua.insn_t()
+            if compare == BAD or not ida_ua.decode_insn(insn, compare):
+                continue
+            mnemonic = insn.get_canon_mnem().lower().removeprefix("v")
+            if mnemonic not in {"comisd", "comiss", "ucomisd", "ucomiss"}:
+                continue
+            left, right = insn.ops[0], insn.ops[1]
+            if left.type != ida_ua.o_reg or right.type != ida_ua.o_reg or left.reg != right.reg:
+                continue
+            for successor in block.succs():
+                fallthrough = successor.start_ea == block.end_ea
+                if fallthrough != (jump in {"jnp", "jpo"}) or len(list(successor.preds())) != 1:
+                    continue
+                for ea in idautils.Heads(successor.start_ea, successor.end_ea):
+                    if ea in represented or not ida_ua.decode_insn(insn, ea):
+                        continue
+                    if ida_idp.is_call_insn(insn) and insn.ops[0].type == ida_ua.o_near:
+                        self.add("missing_nan_call", ea,
+                                 f"Unordered self-comparison at {compare:#x} and parity branch at {branch:#x} "
+                                 f"reach a direct call to {insn.ops[0].addr:#x} without a call at this site "
+                                 "in the final pseudocode. Verify the NaN path.")
 
     def check_abi(self):
         if ida_ida.inf_get_procname() != "metapc" or not ida_ida.inf_is_32bit_exactly():
