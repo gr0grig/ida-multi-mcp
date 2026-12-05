@@ -41,6 +41,22 @@ def test_binary_fingerprint_compares_the_loaded_input_on_request(build):
         assert disk["digest"] == original[disk["algorithm"]]
 
 
+@pytest.mark.parametrize("arch", ["x86", "x64"])
+def test_wide_field_store_uses_declared_member_boundaries(build, arch):
+    with live_session(build("decomp_field_store", arch)) as c:
+        addr = c.exports["set_format"]
+        c.declare("struct Format { unsigned header; unsigned short planes, bit_count; };",
+                  "struct Padded { unsigned header; unsigned char low; unsigned short high; };")
+        c.types(set_format="void __cdecl f(Format *fmt)")
+        def evidence():
+            page = c.scan(addrs=addr, kinds="packed_bits")
+            assert not page["errors"]
+            return [r["evidence"] for r in page["findings"]]
+        assert any("planes=0x1, bit_count=0x20" in s for s in evidence())
+        c.types(set_format="void __cdecl f(Padded *fmt)")
+        assert not any("constant store" in s for s in evidence())
+
+
 def test_eh4_data_target_preview_stops_before_handler(build):
     with live_session(build("decomp_seh_data")) as c:
         table = c.exports["scope_table"]
