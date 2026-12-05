@@ -2238,7 +2238,7 @@
   },
   {
     "name": "get_string",
-    "description": "Read NUL-terminated strings at one or more addresses.\n\n    Use when you have a pointer from decompiler output; to search for a string\n    by content use find(type=\"string\") instead. Explicit encoding also works\n    for character arrays that IDA has not defined as string literals. Automatic reads use the defined IDA string type and recognize empty C strings and empty char arrays.",
+    "description": "Read NUL-terminated strings at one or more addresses.\n\n    Use when you have a pointer from decompiler output; to search for a string\n    by content use find(type=\"string\") instead. Explicit encoding also works\n    for character arrays that IDA has not defined as string literals. Automatic reads use the defined IDA string type and recognize empty C strings and empty char arrays. Wide character arrays use the IDB byte order and require a terminator within the array.",
     "inputSchema": {
       "type": "object",
       "properties": {

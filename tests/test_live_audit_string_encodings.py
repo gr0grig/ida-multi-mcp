@@ -8,13 +8,14 @@ import pytest
 
 def load_reader(raw):
     path=Path(__file__).parents[1]/'src/ida_multi_mcp/ida_mcp/api_memory.py'
-    node=next(n for n in ast.parse(path.read_text(encoding='utf-8')).body
-              if isinstance(n,ast.FunctionDef) and n.name=='get_string')
-    node.decorator_list=[]
+    nodes = [node for node in ast.parse(path.read_text(encoding='utf-8')).body
+             if isinstance(node, ast.FunctionDef) and node.name in ('get_string', '_read_terminated_text')]
+    for node in nodes:
+        node.decorator_list = []
     ns={'codecs':codecs,'normalize_list_input':lambda x:x if isinstance(x,list) else [x],
-        'parse_address':lambda x:int(x,0),'read_bytes_bss_safe':lambda ea,size,**kwargs:raw[:size],
-        'idaapi':SimpleNamespace(getseg=lambda ea:SimpleNamespace(end_ea=ea+len(raw)))}
-    tree=ast.fix_missing_locations(ast.Module(body=[ast.ImportFrom(module='__future__',names=[ast.alias(name='annotations')],level=0),node],type_ignores=[]))
+        'parse_address':lambda x:int(x,0),'read_bytes_bss_safe':lambda ea,size,**kwargs:raw[ea-0x1000:ea-0x1000+size],
+        'idaapi':SimpleNamespace(getseg=lambda ea:SimpleNamespace(end_ea=0x1000+len(raw)))}
+    tree=ast.fix_missing_locations(ast.Module(body=[ast.ImportFrom(module='__future__',names=[ast.alias(name='annotations')],level=0),*nodes],type_ignores=[]))
     exec(compile(tree,str(path),'exec'),ns)
     return ns['get_string']
 

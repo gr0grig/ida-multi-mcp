@@ -72,6 +72,30 @@ def test_untyped_global_fallback_uses_data_item_flags(build):
         assert code["value"] is None and code["error"]
 
 
+@pytest.mark.parametrize("order", ["le", "be"])
+def test_wide_character_arrays_use_target_order_and_object_bounds(build, order):
+    with live_session(build("decomp_round")) as c:
+        c.python("import ida_segment as s\nassert s.add_segm(0,0x5000,0x7000,'array_data','DATA')")
+        # The surrogate pair straddles the 4096-byte read boundary.
+        text16 = "a" * 2047 + "\U0001f600"
+        cases = [(0x5000, "wchar_t[2050]", text16, 16),
+                 (0x6100, "WCHAR[3]", "\u0416\u042f", 16),
+                 (0x6120, "char32_t[2]", "\U0001f600", 32),
+                 (0x6140, "char16_t[1]", "", 16),
+                 (0x6160, "wchar_t[2]", "AB", 16)]
+        for ea, ty, value, bits in cases:
+            raw = (value + "\0").encode(f"utf-{bits}-{order}")
+            c.python(f"import idc,ida_bytes as b\nb.put_bytes({ea},{raw!r})\n"
+                     f"assert idc.SetType({ea},{ty!r}) and not b.is_strlit(b.get_flags({ea}))")
+        try:
+            c.python(f"import ida_ida\nida_ida.inf_set_be({order == 'be'})")
+            rows = c.call("get_string", addrs=[hex(ea) for ea, _, _, _ in cases])
+            assert [r["value"] for r in rows[:-1]] == [value for _, _, value, _ in cases[:-1]]
+            assert rows[-1]["value"] is None and "terminator" in rows[-1]["error"]
+        finally:
+            c.python("import ida_ida\nida_ida.inf_set_be(False)")
+
+
 def test_auto_string_uses_ida_width_and_recognizes_empty_char_arrays(build):
     with live_session(build("decomp_round")) as c:
         value = "Привет 🎮"

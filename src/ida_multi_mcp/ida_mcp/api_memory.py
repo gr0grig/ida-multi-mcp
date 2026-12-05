@@ -9,6 +9,7 @@ import codecs
 
 from typing import Annotated
 import ida_bytes
+import ida_ida
 import ida_nalt
 import ida_typeinf
 import idaapi
@@ -146,6 +147,26 @@ def get_int(
     return results
 
 
+def _read_terminated_text(ea, limit, codec, width):
+    segment = idaapi.getseg(ea)
+    if segment is None:
+        raise ValueError("Address is not mapped in the IDB")
+    limit = min(limit, segment.end_ea - ea)
+    data = bytearray()
+    terminator = bytes(width)
+    for offset in range(0, limit, 4096):
+        size = min(4096, limit - offset)
+        chunk = read_bytes_bss_safe(ea + offset, size, stop_at_unavailable=True)
+        for pos in range(0, len(chunk) - width + 1, width):
+            if chunk[pos:pos + width] == terminator:
+                data.extend(chunk[:pos])
+                return data.decode(codec)
+        data.extend(chunk)
+        if len(chunk) != size:
+            break
+    raise ValueError("NUL terminator not found within the read bounds")
+
+
 @tool
 @idasync
 def get_string(
@@ -157,7 +178,7 @@ def get_string(
 
     Use when you have a pointer from decompiler output; to search for a string
     by content use find(type="string") instead. Explicit encoding also works
-    for character arrays that IDA has not defined as string literals. Automatic reads use the defined IDA string type and recognize empty C strings and empty char arrays."""
+    for character arrays that IDA has not defined as string literals. Automatic reads use the defined IDA string type and recognize empty C strings and empty char arrays. Wide character arrays use the IDB byte order and require a terminator within the array."""
     addrs = normalize_list_input(addrs)
     results = []
 
@@ -168,24 +189,25 @@ def get_string(
                 if not 1 <= max_length <= 65536:
                     raise ValueError("max_length must be between 1 and 65536 bytes")
                 codec = codecs.lookup(encoding).name
-                segment = idaapi.getseg(ea)
-                if segment is None:
-                    raise ValueError("Address is not mapped in the IDB")
-                raw = read_bytes_bss_safe(ea, min(max_length, segment.end_ea-ea), stop_at_unavailable=True)
                 width = 4 if codec.startswith('utf-32') else 2 if codec.startswith('utf-16') else 1
-                terminator = next((i for i in range(0,len(raw)-width+1,width)
-                                   if raw[i:i+width] == b'\0'*width), None)
-                if terminator is None:
-                    raise ValueError("NUL terminator not found within max_length or segment")
-                results.append({"addr":addr,"value":raw[:terminator].decode(codec)})
+                results.append({"addr": addr, "value": _read_terminated_text(ea, max_length, codec, width)})
                 continue
             defined = ida_bytes.is_strlit(ida_bytes.get_flags(ea))
+            tif = ida_typeinf.tinfo_t()
+            array = not defined and ida_nalt.get_tinfo(tif, ea) and tif.is_array()
+            if array:
+                element = tif.get_array_element()
+                width = element.get_size()
+                if (element.is_integral() and width in (2, 4)
+                        and {element.get_type_name(), element.get_final_type_name()}
+                        & {"wchar_t", "WCHAR", "char16_t", "char32_t"}):
+                    codec = f"utf-{width * 8}-{'be' if ida_ida.inf_is_be() else 'le'}"
+                    results.append({"addr": addr, "value": _read_terminated_text(ea, tif.get_size(), codec, width)})
+                    continue
             strtype = ida_nalt.get_str_type(ea) if defined else ida_nalt.STRTYPE_C
             raw = idaapi.get_strlit_contents(ea, -1, strtype)
             if not raw:
-                tif = ida_typeinf.tinfo_t()
-                char_array = (ida_nalt.get_tinfo(tif, ea) and tif.is_array()
-                              and tif.get_array_element().is_decl_char())
+                char_array = array and tif.get_array_element().is_decl_char()
                 c_string = ida_nalt.get_str_type_code(strtype) in (
                     ida_nalt.STRTYPE_C, ida_nalt.STRTYPE_C_16, ida_nalt.STRTYPE_C_32)
                 if (defined and c_string) or char_array:
