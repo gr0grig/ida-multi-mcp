@@ -88,6 +88,20 @@ class TestToolsCall:
 
 
 class TestDecompileToFile:
+    def test_long_symbol_exports_keep_full_names_and_distinct_files(self, server, tmp_path):
+        prefix = "\u0416" * 160
+        names = [prefix + "?A", prefix + "/A"]
+        with patch.object(server.router, "route_request",
+                          return_value={"content": [{"text": json.dumps({"code": "return 0;"})}]}):
+            result = server._handle_decompile_to_file({
+                "addrs": names, "instance_id": "test", "output_dir": str(tmp_path),
+                "allow_outside_cwd": True,
+            })
+        assert result["success"] == 2 and len(set(result["files"])) == 2
+        for name, filename in zip(names, result["files"]):
+            assert len(filename.encode("utf-8")) <= 255
+            assert name in (tmp_path / filename).read_text(encoding="utf-8")
+
     def test_path_traversal_blocked(self, server):
         resp = _call(server, "tools/call", {
             "name": "decompile_to_file",

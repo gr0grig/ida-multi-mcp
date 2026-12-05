@@ -5,6 +5,7 @@ Aggregates tools from multiple IDA instances and routes requests.
 
 import os
 import copy
+import hashlib
 import re
 import sys
 import json
@@ -664,12 +665,16 @@ class IdaMultiMcpServer:
                 code = decomp.get("code")
                 if code:
                     name = addr_names.get(addr) or decomp.get("name") or addr
-                    safe_name = re.sub(r'[<>:"/\\|?*]', "_", name)
-                    # Security: strip '..' path traversal sequences from function names
-                    safe_name = safe_name.replace("..", "_")
-                    # Include address to avoid collisions across duplicate function names.
-                    addr_suffix = re.sub(r"[^0-9A-Fa-fx]", "_", str(addr))
-                    filename = f"{safe_name}_{addr_suffix}.c"
+                    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).replace("..", "_")
+                    selector = str(addr)
+                    if re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]{1,16}", selector):
+                        suffix = f"_{selector}.c"
+                    else:
+                        digest = hashlib.sha256(selector.encode("utf-8")).hexdigest()[:16]
+                        suffix = f"_{digest}.c"
+                    # Reserve space for the suffix even when the IDB name contains multibyte characters.
+                    prefix = safe_name.encode("utf-8")[:255 - len(suffix)].decode("utf-8", errors="ignore")
+                    filename = prefix + suffix
                     filepath = os.path.join(output_dir, filename)
                     with open(filepath, "w", encoding="utf-8") as f:
                         f.write(f"// {name} @ {addr}\n")
@@ -841,7 +846,7 @@ class IdaMultiMcpServer:
                     "addrs": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Function addresses to decompile (e.g. ['0x1800011A0', '0x180004B20']). Required unless 'all' is true."
+                        "description": "Function addresses or names to decompile. Single-file-per-function mode bounds filenames and preserves full names in the file headers. Required unless 'all' is true."
                     },
                     "all": {
                         "type": "boolean",
