@@ -541,7 +541,15 @@ def _transfer_record(ea):
     if not chunks or not all(chunks):
         return {"addr": hex(ea), "error": "Unreadable function chunk"}
     digest, sketch = fingerprint(chunks)
-    return {"addr": hex(ea), "digest": digest, "sketch": sketch}
+    record = {"addr": hex(ea), "digest": digest, "sketch": sketch}
+    func = ida_funcs.get_func(ea)
+    if func.flags & ida_funcs.FUNC_THUNK:
+        dest = ida_funcs.calc_thunk_func_target(func)
+        if isinstance(dest, tuple):
+            dest = dest[0]
+        if dest not in (None, idaapi.BADADDR):
+            record["thunk_target"] = hex(dest)
+    return record
 
 
 @tool

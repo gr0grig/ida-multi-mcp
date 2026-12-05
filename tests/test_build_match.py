@@ -34,6 +34,8 @@ def test_plan_pages_and_selected_pair():
     ends = {"a": [row("0x10", b"identical")], "b": [row("0x20", b"identical")]}
     writes = []
     def call(iid, tool, args):
+        if tool == "analysis_status":
+            return {"finished": True}
         if tool == "binary_fingerprint":
             return {"sha256": iid * 64, "arch": "x86", "function_count": 1}
         if tool == "transfer_features":
@@ -54,3 +56,18 @@ def test_plan_pages_and_selected_pair():
     assert not writes
     assert transfer(dict(args, action="apply"), call)["fields"]["comment"] == "applied"
     assert writes == [("b", {"comment": "source note"})]
+    batch = transfer(dict(action="preview", plan_id=plan["plan_id"], pairs=[
+        {"source_addr": "0x10", "target_addr": "0x21"},
+        {"source_addr": "0x10", "target_addr": "0x20"},
+    ]), call)["results"]
+    assert "error" in batch[0] and batch[1]["source_values"] == {"comment": "source note"}
+
+
+def test_import_slot_reused_for_different_ordinal():
+    left = dict(row(1, b"jump A"), import_key=("BINK", "#36"))
+    wrong = dict(row(2, b"jump A"), import_key=("BINK", "#43"))
+    right = dict(row(3, b"jump B"), import_key=("BINK", "#36"))
+    result, = match_functions([left], [wrong, right])
+    assert (result["target"], result["kind"]) == (3, "import_thunk")
+    result, = match_functions([left], [wrong])
+    assert result["target"] is None

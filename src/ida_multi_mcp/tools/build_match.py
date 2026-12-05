@@ -57,13 +57,32 @@ def _rank_candidates(source, target):
 
 def match_functions(source, target):
     """Keep fuzzy pairs only if each function independently selects the other."""
-    matches = _rank_candidates(source, target)
+    # IAT slots can be reassigned to a different DLL ordinal in the next build
+    # while the jump instruction remains byte-for-byte identical.
+    source_imports = Counter(row.get("import_key") for row in source if row.get("import_key"))
+    target_imports = defaultdict(list)
+    for row in target:
+        if row.get("import_key"):
+            target_imports[row["import_key"]].append(row)
+    ordinary_source = [row for row in source if not row.get("import_key")]
+    ordinary_target = [row for row in target if not row.get("import_key")]
+    matches = _rank_candidates(ordinary_source, ordinary_target)
     if any(row["kind"] == "similar" for row in matches):
-        reverse = {row["source"]: row for row in _rank_candidates(target, source)}
+        reverse = {row["source"]: row for row in _rank_candidates(ordinary_target, ordinary_source)}
         for row in matches:
             if row["kind"] == "similar" and reverse[row["target"]]["target"] != row["source"]:
                 row.update(kind="ambiguous", target=None)
-    return matches
+    by_addr = {row["source"]: row for row in matches}
+    for row in source:
+        imp = row.get("import_key")
+        if not imp:
+            continue
+        candidates = target_imports[imp]
+        unique = len(candidates) == source_imports[imp] == 1
+        by_addr[row["addr"]] = dict(source=row["addr"], kind="import_thunk" if unique else
+                                    ("ambiguous" if candidates else "unmatched"),
+                                    target=candidates[0]["addr"] if unique else None)
+    return [by_addr[row["addr"]] for row in source]
 
 # Plans contain only per-function match results and input guards. Eviction requires
 # a fresh preview, so a client cannot inadvertently apply a different comparison.
@@ -72,6 +91,9 @@ _lock = Lock()
 
 
 def _snapshot(call, iid):
+    status = call(iid, "analysis_status", {})
+    if not isinstance(status, dict) or not status.get("finished"):
+        raise ValueError(f"Wait for analysis to finish in {iid} before matching")
     identity = call(iid, "binary_fingerprint", {})
     if not identity or not identity.get("sha256"):
         raise ValueError(f"Missing input SHA-256 for {iid}")
@@ -87,6 +109,21 @@ def _snapshot(call, iid):
                 skipped += 1
             else:
                 rows.append(row)
+    if any("thunk_target" in row for row in rows):
+        imports = {}
+        offset = 0
+        while offset is not None:
+            page = call(iid, "imports", {"offset": offset, "count": 100})
+            if not isinstance(page, dict) or "data" not in page:
+                raise ValueError(f"Could not read imports from {iid}")
+            for item in page["data"]:
+                imports[item["addr"]] = (item["module"], item["imported_name"])
+            offset = page.get("next_offset")
+        for row in rows:
+            row["import_key"] = imports.get(row.get("thunk_target"))
+    after = call(iid, "binary_fingerprint", {})
+    if after != identity or len({row["addr"] for row in rows}) != len(rows):
+        raise ValueError(f"The database changed during fingerprinting in {iid}; retry")
     return identity, rows, skipped
 
 
@@ -122,11 +159,33 @@ def transfer(args, call):
         if offset < 0 or not 1 <= limit <= 200:
             raise ValueError("Expected offset >= 0 and limit in 1..200")
         rows = plan["matches"]
+        if args.get("kind"):
+            rows = [row for row in rows if row["kind"] == args["kind"]]
         return dict(plan_id=key, source_hash=plan["source_hash"], target_hash=plan["target_hash"],
                     counts=plan["counts"], skipped=plan["skipped"], matches=rows[offset:offset + limit],
                     next_offset=offset + limit if offset + limit < len(rows) else None)
     if action not in ("preview", "apply"):
         raise ValueError("Unknown action")
+    pairs = args.get("pairs")
+    if pairs is None:
+        return _transfer_pair(plan, action, args, call)
+    if not isinstance(pairs, list) or not 1 <= len(pairs) <= 50:
+        raise ValueError("Expected 1..50 explicit pairs")
+    if "source_addr" in args or "target_addr" in args:
+        raise ValueError("Use either pairs or one source_addr/target_addr pair")
+    result = []
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            result.append({"error": "Expected a pair object"})
+            continue
+        try:
+            result.append({**pair, **_transfer_pair(plan, action, pair, call)})
+        except (ValueError, KeyError) as exc:
+            result.append({**pair, "error": str(exc)})
+    return {"results": result}
+
+
+def _transfer_pair(plan, action, args, call):
     source, target = args["source_addr"], args["target_addr"]
     match = plan["lookup"].get(source)
     if not match or match["target"] != target or target is None:
@@ -146,10 +205,17 @@ def transfer(args, call):
 
 SCHEMA = {
     "name": "transfer_functions",
-    "description": "Match functions in related builds without using addresses or names. Match returns a paged plan. Preview or apply an explicit pair to copy user function names and comments into empty destination fields. Review similar candidates before applying.",
+    "description": "Match functions in related builds without using addresses or names. Match returns a paged plan. Preview or apply an explicit pair to copy user function names and comments into empty destination fields. Import thunks use their imported module and symbol. Review similar candidates before applying. Use pairs for up to 50 reviewed transfers.",
+    "outputSchema": {"type": "object", "additionalProperties": True},
     "inputSchema": {"type": "object", "properties": {
         "action": {"enum": ["match", "page", "preview", "apply"], "type": "string"},
         **{key: {"type": "string"} for key in ("source_instance", "target_instance", "plan_id", "source_addr", "target_addr")},
+        "kind": {"type": "string", "enum": ["identical_bytes", "import_thunk", "similar", "ambiguous", "unmatched"],
+                 "description": "Optional result filter applied before pagination. Use the same filter on each page."},
+        "pairs": {"type": "array", "minItems": 1, "maxItems": 50,
+                  "description": "Explicit reviewed pairs for preview or apply. Each reports its own outcome.",
+                  "items": {"type": "object", "required": ["source_addr", "target_addr"],
+                            "properties": {"source_addr": {"type": "string"}, "target_addr": {"type": "string"}}}},
         "offset": {"type": "integer", "minimum": 0},
         "limit": {"type": "integer", "minimum": 1, "maximum": 200},
     }},
