@@ -52,51 +52,7 @@ def _load_static_ida_tools() -> list[dict]:
     return _STATIC_IDA_TOOLS or []
 
 
-_SERVER_INSTRUCTIONS = """\
-ida-multi-mcp routes tool calls to one or more running IDA Pro instances.
-
-WORKFLOW — follow this order when you start on a binary:
-
-1. `list_instances()` to see what is loaded and get each `instance_id`.
-2. `analysis_wait(instance_id=...)` BEFORE any analysis work on a newly opened
-   binary. IDA analyses in the background, and until it settles the function
-   list, xrefs, strings and decompiler output are all INCOMPLETE — on a 23MB DLL
-   that was 12,885 missing functions, not a rounding error. If it returns
-   `finished: false` it timed out rather than failed, so call it again. Treat
-   `finished` as a snapshot rather than a latch: IDA re-queues work, so the flag
-   can flip back. `functions_added` reaching 0 across successive calls is the
-   durable signal. `analysis_status()` is the non-blocking check.
-3. `survey_binary(instance_id=...)` for a one-call overview before drilling in.
-
-ROUTING — pass `instance_id` on every tool call. It is required whenever two or
-more instances are registered; with exactly one it may be omitted.
-
-COST — IDA runs each instance on a single main thread. Calls to different
-instances proceed in parallel, but calls to the SAME instance queue behind one
-another, and a long scan makes that instance unresponsive. Prefer the batch and
-`*_query` tools over looping, paginate with count/offset on large binaries, and
-use `decompile_to_file` instead of decompiling functions one at a time.
-
-PERSISTENCE — renames, retypes and comments live in memory until `idb_save()`.
-
-LARGE RESULTS — for a truncated response, the text before the truncation
-notice is the first page of the serialized JSON. Append chunks from
-`get_cached_output` starting at the offset in the notice, then parse the JSON.
-The structured result contains a preview. Use offset 0 to read the full JSON
-from the cache when starting from that preview.
-
-PYTHON CONTEXTS — `py_eval(code=...)` uses a fresh namespace by default.
-Use `py_context(action="create", name="recovery", instance_id=...)`, then pass
-its `context_id` to `py_eval` to retain variables, functions and IDA imports.
-Use `py_context` list/inspect/reset/delete to manage explicit contexts. Contexts
-belong to one open IDB, survive MCP client reconnects, and are cleared on IDB
-close/switch or IDA exit. They are in-memory namespaces, not disk snapshots.
-Keep the selected IDA plugin updated before using newly added parameters/tools.
-
-CANCELLATION — send `notifications/cancelled` with the original client requestId.
-The server forwards cancellation to the exact downstream operation. Cancellation
-is cooperative, returns JSON-RPC -32800, and does not roll back earlier changes.
-"""
+_SERVER_INSTRUCTIONS = Path(__file__).with_name("recovery-guide.md").read_text(encoding="utf-8")
 
 
 # Tools whose results are silently wrong on a partially analysed IDB.

@@ -34,4 +34,4 @@ where = ["src"]
 include = ["ida_multi_mcp*"]
 
 [tool.setuptools.package-data]
-ida_multi_mcp = ["vendor/**/*", "ida_tool_schemas.json", "tools/jtrans_tokenizer/*"]
+ida_multi_mcp = ["vendor/**/*", "ida_tool_schemas.json", "recovery-guide.md", "tools/jtrans_tokenizer/*"]

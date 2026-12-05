@@ -248,3 +248,5 @@ def test_instructions_are_advertised_on_initialize(srv):
         protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "t", "version": "0"}
     )
     assert result["instructions"] == _SERVER_INSTRUCTIONS
+    assert "official upstream repositories" in result["instructions"]
+    assert "Rename them only when the user explicitly requests it" in result["instructions"]
