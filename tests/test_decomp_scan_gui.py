@@ -2078,6 +2078,22 @@ assert ida_name.get_ea_name(ea).startswith("dword_")
         verify_names(c)
 
 
+def test_global_scan_finds_undefined_data_reference_once_across_pages(build):
+    with live_session(build("decomp_evidence")) as c:
+        c.python("""import ida_segment, ida_bytes, ida_xref, ida_name
+assert ida_segment.add_segm(0,0x31000000,0x31000100,"refs","DATA")
+for src in (0x31000000,0x31000004):
+    assert ida_bytes.create_dword(src,4)
+    assert ida_name.set_name(src,"ref_%x" % src)
+    assert ida_xref.add_dref(src,0x31000020,ida_xref.dr_O | ida_xref.XREF_USER)
+assert ida_bytes.is_unknown(ida_bytes.get_flags(0x31000020))
+""")
+        page = c.call("decomp_scan", kinds="globals", global_start="0x31000000", count=1)
+        row, = page["findings"]
+        assert row["global_ea"] == "0x31000020" and row["related_addrs"] == ["0x31000000"]
+        assert not c.call("decomp_scan", kinds="globals", global_start=page["next_global_start"], count=1)["findings"]
+
+
 def test_unnamed_globals_respects_named_array_across_item_heads(build):
     src = build("decomp_evidence")
     with live_session(src) as c:
