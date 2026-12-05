@@ -2078,6 +2078,20 @@ assert ida_name.get_ea_name(ea).startswith("dword_")
         verify_names(c)
 
 
+def test_scan_argument_errors_explain_how_to_correct_request(build):
+    with live_session(build("decomp_evidence")) as c:
+        for arguments, message in [
+            ({"count": 101}, "count 1..100"),
+            ({"limit": 501}, "limit 1..500"),
+            ({"kinds": []}, "Choose at least one kind"),
+            ({"kinds": "unknown"}, "Unknown kind"),
+            ({"kinds": "globals", "offset": 1}, "Use global_start"),
+            ({"kinds": "names", "global_start": "0x1000"}, "global_start requires"),
+        ]:
+            with pytest.raises(AssertionError, match=message):
+                c.call("decomp_scan", **arguments)
+
+
 def test_global_scan_finds_undefined_data_reference_once_across_pages(build):
     with live_session(build("decomp_evidence")) as c:
         c.python("""import ida_segment, ida_bytes, ida_xref, ida_name

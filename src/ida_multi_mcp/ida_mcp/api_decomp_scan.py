@@ -25,7 +25,7 @@ import ida_ua
 import idautils
 
 from .rpc import tool
-from .sync import CancelledError, IDASyncError, idasync
+from .sync import CancelledError, IDAError, IDASyncError, idasync
 from .utils import enclosing_named_aggregate, parse_address
 
 BAD = ida_idaapi.BADADDR
@@ -169,9 +169,9 @@ def _select(kinds, include_remnants):
             selected.add(kind)
             visible_remnants.add(kind)
         else:
-            raise ValueError(f"Unknown kind {kind!r}. Choose from {GROUPS} or 'all'.")
+            raise IDAError(f"Unknown kind {kind!r}. Use a rule ID, all, or a group: {', '.join(GROUPS)}.")
     if not selected:
-        raise ValueError("Choose at least one kind.")
+        raise IDAError("Choose at least one kind.")
     return selected, selected if include_remnants else visible_remnants
 
 
@@ -2148,19 +2148,19 @@ def decomp_scan(
         or not 1 <= count <= 100
         or not 1 <= limit <= 500
     ):
-        raise ValueError("Require nonnegative offsets, count 1..100 and limit 1..500")
+        raise IDAError("Require nonnegative offsets, count 1..100 and limit 1..500")
     from .api_reviews import ReviewFilter
     reviews = ReviewFilter(include_reviewed)
     selectors = kinds.split(",") if isinstance(kinds, str) else kinds
     if {s.strip() for s in selectors} == {"globals"} and addrs == "":
         if offset:
-            raise ValueError("Use global_start to page through global data")
+            raise IDAError("Use global_start to page through global data")
         start = (
             parse_address(global_start) if global_start else ida_ida.inf_get_min_ea()
         )
         return _scan_globals(start, count, finding_offset, limit, reviews)
     if global_start:
-        raise ValueError("global_start requires kinds='globals' without addrs")
+        raise IDAError("global_start requires kinds='globals' without addrs")
     items = ([addrs] if addrs else None) if isinstance(addrs, str) else addrs
     total = ida_funcs.get_func_qty() if items is None else len(items)
     end = min(total, offset + count)
