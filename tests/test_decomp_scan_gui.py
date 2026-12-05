@@ -69,7 +69,7 @@ RECOVERY_CASES = {
     "callbacks": {"via_argument": "function_prototype callback_prototype"},
     "failure": {"long_body": "decompile_failed"},
     "eh4_data": {"get_scope_table": "seh_target_data"},
-    "x87_environment": {"update_status": "missing_x87_env_store"},
+    "x87_environment": {"update_status": "missing_x87_env_store", "folded_control": "folded_x87_word"},
     "nan_call": {"classify_nan": "missing_nan_call"},
 }
 

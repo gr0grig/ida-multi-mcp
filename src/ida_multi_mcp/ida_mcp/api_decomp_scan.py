@@ -57,6 +57,7 @@ GROUPS = {
     "control_flow": (
         "missing_nan_call",
         "missing_x87_env_store",
+        "folded_x87_word",
         "seh_target_data",
         "jumpout",
         "ida_problem",
@@ -1130,6 +1131,9 @@ class Inspection:
         if ("missing_x87_env_store" in self.selected and ida_ida.inf_is_32bit_exactly()
                 and ida_ida.inf_get_procname() == "metapc"):
             self.check_x87_env_stores(exprs)
+        if ("folded_x87_word" in self.selected and ida_ida.inf_is_32bit_exactly()
+                and ida_ida.inf_get_procname() == "metapc"):
+            self.check_folded_x87_words(exprs)
         for e in exprs:
             self.expression(e)
         if self.conditions:
@@ -1181,6 +1185,82 @@ class Inspection:
                     self.add("seh_target_data", target, f"EH4 {role} pointer at {slot:#x} in table "
                              f"{table:#x} refers to data in an executable segment. Preview: {detail}.",
                              subject=f"{slot:#x}")
+
+    def check_folded_x87_words(self, exprs):
+        for call in exprs:
+            if (call.op != hx.cot_call or call.x.op != hx.cot_obj or not len(call.a)
+                    or _bare(call.a[0]).op != hx.cot_num or call.ea == BAD):
+                continue
+            tif = call.x.type
+            if tif.is_ptr():
+                tif = tif.get_pointed_object()
+            details = ida_typeinf.func_type_data_t()
+            if (not tif.get_func_details(details) or not len(details)
+                    or not details[0].argloc.is_stkoff() or details[0].argloc.stkoff() != 0):
+                continue
+            insn = ida_ua.insn_t()
+            if (not ida_ua.decode_insn(insn, call.ea) or not ida_idp.is_call_insn(insn)
+                    or insn.ops[0].type != ida_ua.o_near or insn.ops[0].addr != call.x.obj_ea):
+                continue
+            store = self._pushed_x87_word(call.ea)
+            if store is not None:
+                self.add("folded_x87_word", store,
+                         f"x87 word saved at {store:#x} is loaded as the first stack argument "
+                         f"to the call at {call.ea:#x}, rendered as {_text(call.a[0], self.cf)}.")
+
+    def _pushed_x87_word(self, call_ea):
+        # Walk the bounded producer sequence backwards. Only a forward conditional
+        # bypass of flag tests or a disjoint MXCSR store may intervene before MOVZX.
+        insn = ida_ua.insn_t()
+        pc = call_ea
+
+        def previous():
+            nonlocal pc
+            prev = ida_bytes.prev_head(pc, self.func.start_ea)
+            if (prev == BAD or not ida_funcs.func_contains(self.func, prev)
+                    or not ida_ua.decode_insn(insn, prev) or prev + insn.size != pc):
+                return ""
+            pc = prev
+            return insn.get_canon_mnem()
+
+        if previous() != "push" or insn.ops[0].type != ida_ua.o_reg or insn.ops[0].dtype != ida_ua.dt_dword:
+            return None
+        reg = insn.ops[0].reg
+        if ida_idp.get_reg_name(reg, 4) in ("esp", "ebp"):
+            return None
+        mnemonic = previous()
+        if mnemonic == "push" and insn.ops[0].type == ida_ua.o_reg:
+            mnemonic = previous()
+        if (mnemonic != "movzx" or insn.ops[0].type != ida_ua.o_reg or insn.ops[0].reg != reg
+                or insn.ops[0].dtype != ida_ua.dt_dword or insn.ops[1].dtype != ida_ua.dt_word
+                or insn.segpref or not self._ebp_displacement(insn.ops[1])):
+            return None
+        slot, load = insn.ops[1].addr, pc
+        for _ in range(8):
+            mnemonic = previous()
+            op = insn.ops[0]
+            if mnemonic in ("fnstcw", "fstcw", "fnstsw", "fstsw"):
+                if not (self._ebp_displacement(op) and op.addr == slot and op.dtype == ida_ua.dt_word
+                        and not insn.segpref and ida_bytes.is_stkvar(ida_bytes.get_flags(pc), 0)):
+                    return None
+                # Every incoming path to each head after the store must execute it.
+                heads = set(idautils.Heads(pc, call_ea + 1))
+                if any(ida_tryblks.is_ea_tryblks(ea, ida_tryblks.TBEA_SEHLPAD) for ea in heads if ea != pc):
+                    return None
+                if any(pred not in heads or pred >= ea for ea in heads if ea != pc
+                       for pred in idautils.CodeRefsTo(ea, True)):
+                    return None
+                return pc
+            if mnemonic in ("cmp", "test", "nop"):
+                continue
+            if (mnemonic.startswith("j") and mnemonic != "jmp" and op.type == ida_ua.o_near
+                    and pc < op.addr <= load):
+                continue
+            if (mnemonic == "stmxcsr" and self._ebp_displacement(op) and not insn.segpref
+                    and (op.addr + 4 <= slot or slot + 2 <= op.addr)):
+                continue
+            break
+        return None
 
     def check_x87_env_stores(self, exprs):
         restores = {ea for ea in self.asm_eas if ida_ua.print_insn_mnem(ea) == "fldenv"}

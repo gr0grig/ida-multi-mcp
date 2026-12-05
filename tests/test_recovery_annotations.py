@@ -166,6 +166,22 @@ def test_missing_x87_environment_store_tracks_rendered_update(build):
         assert not findings()
 
 
+def test_folded_x87_word_argument(build):
+    with live_session(build("decomp_x87_environment")) as c:
+        def findings(name):
+            page = c.scan(addrs=c.exports[name], kinds=RECOVERY_CASES["x87_environment"]["folded_control"])
+            assert not page["errors"]
+            return page["findings"]
+        row, = findings("folded_control")
+        assert "first stack argument" in row["evidence"]
+        assert not findings("overwritten_control")
+        assert not findings("bypassed_control")
+        c.declare("struct SavedWord { unsigned other; unsigned short word; };")
+        c.call("set_instruction_intrinsic", addr=row["ea"], action="apply",
+               declaration="void __usercall __spoils<> save_word(SavedWord *frame@<esp>);")
+        assert not findings("folded_control")
+
+
 def test_intrinsic_folded_into_following_branch(build):
     with live_session(build("decomp_x87_environment")) as c:
         addr = c.exports["classify_control"]
