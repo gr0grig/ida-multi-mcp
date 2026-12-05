@@ -1,5 +1,6 @@
 """Read-only, evidence-based inspection of final Hex-Rays ctrees."""
 
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from itertools import islice
 from typing import Annotated, NotRequired, TypedDict
@@ -55,6 +56,7 @@ GROUPS = {
     "width": ("partial_value", "bit_coercion", "packed_bits"),
     "control_flow": (
         "missing_nan_call",
+        "seh_target_data",
         "jumpout",
         "ida_problem",
         "decompile_failed",
@@ -986,7 +988,9 @@ class Inspection:
                 )
         if "ida_problem" in self.selected:
             self.problem_list()
-        if self.selected <= {"function_prototype", "ida_problem"}:
+        if "seh_target_data" in self.selected:
+            self.check_seh_target_data()
+        if self.selected <= {"function_prototype", "ida_problem", "seh_target_data"}:
             return None
         name = ida_funcs.get_func_name(self.ea)
         if AUTO_FN.fullmatch(name):
@@ -1128,6 +1132,51 @@ class Inspection:
             self.inspect_discriminants()
         self.finish()
         return None
+
+    def check_seh_target_data(self):
+        if ida_ida.inf_get_procname() != "metapc" or not ida_ida.inf_is_32bit_exactly():
+            return
+        seen = set()
+        for ea in idautils.FuncItems(self.ea):
+            for table in idautils.DataRefsFrom(ea):
+                if table in seen or not ida_bytes.is_struct(ida_bytes.get_flags(table)):
+                    continue
+                seen.add(table)
+                table_type = ida_typeinf.tinfo_t()
+                if not ida_nalt.get_tinfo(table_type, table) or table_type.get_final_type_name() != "_EH4_SCOPETABLE":
+                    continue
+                # Four cookie offsets followed by 12-byte x86 EH4 scope records.
+                size = ida_bytes.get_item_size(table)
+                if size < 28 or (size - 16) % 12:
+                    continue
+                slots = [(record + off, role, ida_bytes.get_dword(record + off))
+                         for record in range(table + 16, table + size, 12)
+                         for off, role in ((4, "filter"), (8, "handler"))]
+                targets = sorted({target for _, _, target in slots})
+                for slot, role, target in slots:
+                    seg = ida_segment.getseg(target)
+                    if not seg or not (seg.perm & ida_segment.SEGPERM_EXEC):
+                        continue
+                    head = ida_bytes.get_item_head(target)
+                    if not ida_bytes.is_data(ida_bytes.get_flags(head)):
+                        continue
+                    following = bisect_right(targets, target)
+                    limit = min(seg.end_ea, target + 16)
+                    if following < len(targets):
+                        limit = min(limit, targets[following])
+                    preview = []
+                    pc = target
+                    while pc < limit and len(preview) < 4:
+                        insn = ida_ua.insn_t()
+                        length = ida_ua.decode_insn(insn, pc)
+                        if length <= 0 or pc + length > limit:
+                            break
+                        preview.append(f"{pc:#x} {insn.get_canon_mnem()}")
+                        pc += length
+                    detail = ", ".join(preview) or "no complete instruction"
+                    self.add("seh_target_data", target, f"EH4 {role} pointer at {slot:#x} in table "
+                             f"{table:#x} refers to data in an executable segment. Preview: {detail}.",
+                             subject=f"{slot:#x}")
 
     def check_nan_calls(self, exprs):
         represented = {expr.ea for expr in exprs if expr.op == hx.cot_call} | self.asm_eas

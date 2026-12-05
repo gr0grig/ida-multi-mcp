@@ -30,6 +30,27 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
         assert "readCpu(" not in c.code("cpu_features")
 
 
+def test_eh4_data_target_preview_stops_before_handler(build):
+    with live_session(build("decomp_seh_data")) as c:
+        table = c.exports["scope_table"]
+        target = int(c.exports["filter_bytes"], 0)
+        c.declare("struct _EH4_SCOPETABLE { int cookies[4]; int enclosing; "
+                  "void *filter; void *handler; };")
+        c.python(f"import idc,ida_bytes as b,ida_auto\nida_auto.enable_auto(False)\n"
+                 f"assert idc.SetType({table}, 'const _EH4_SCOPETABLE')\n"
+                 f"assert b.del_items({target}, b.DELIT_SIMPLE, 4)\n"
+                 f"assert b.create_data({target}, b.FF_BYTE, 4, -1)")
+        addr = c.exports["get_scope_table"]
+        page = c.scan(addrs=addr, kinds="seh_target_data")
+        assert not page["errors"]
+        rows = page["findings"]
+        row = next(r for r in rows if "EH4 filter" in r["evidence"])
+        assert row["ea"] == hex(target)
+        assert any(r["ea"] == hex(target + 1) and "EH4 handler" in r["evidence"] for r in rows)
+        assert row["evidence"].endswith(f"Preview: {target:#x} nop.")
+        assert c.python(f"import ida_bytes as b\nprint(b.is_data(b.get_flags({target})))") == "True"
+
+
 def test_missing_nan_call_tracks_parity_annotation(build):
     with live_session(build("decomp_nan_call")) as c:
         addr = c.exports["classify_nan"]
