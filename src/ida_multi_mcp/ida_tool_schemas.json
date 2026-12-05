@@ -1217,7 +1217,7 @@
         },
         "at_ea": {
           "type": "string",
-          "description": "Return a window around a ctree item at this exact instruction address"
+          "description": "Return a window for this exact address, including line annotations and nested ctree items"
         },
         "context_lines": {
           "type": "integer",

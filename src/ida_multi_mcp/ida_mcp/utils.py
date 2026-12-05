@@ -1092,7 +1092,9 @@ def decompile_checked(addr: int, *, fresh: bool = False):
     return cfunc
 
 
-def decompile_function_safe(ea: int, *, fresh: bool = False) -> Optional[str]:
+def decompile_function_safe(
+    ea: int, *, fresh: bool = False, line_addresses: Optional[dict[int, int]] = None
+) -> Optional[str]:
     """Render a function, optionally refreshing its cached ctree before review."""
     import ida_lines
     import ida_kernwin
@@ -1119,6 +1121,8 @@ def decompile_function_safe(ea: int, *, fresh: bool = False) -> Optional[str]:
                     line_ea = tree_item.ea
             text = compact_whitespace(ida_lines.tag_remove(sl.line))
             if line_ea is not None:
+                if line_addresses is not None:
+                    line_addresses[len(lines)] = line_ea
                 lines.append(f"{text} /*{line_ea:#x}*/")
             else:
                 lines.append(text)

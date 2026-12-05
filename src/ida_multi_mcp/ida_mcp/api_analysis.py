@@ -178,7 +178,7 @@ def _resolve_immediate_insn_start(
 def decompile(
     addr: Annotated[str, "Function address, exact IDB name or undecorated C name from pseudocode"],
     match: Annotated[str, "Return a window around a literal substring in pseudocode"] = "",
-    at_ea: Annotated[str, "Return a window around a ctree item at this exact instruction address"] = "",
+    at_ea: Annotated[str, "Return a window for this exact address, including line annotations and nested ctree items"] = "",
     context_lines: Annotated[int, "Lines on either side of the selected line"] = 4,
     occurrence: Annotated[int, "One-based matching line to select"] = 1,
 ) -> dict:
@@ -189,7 +189,8 @@ def decompile(
     decompiling in a loop blocks the instance for every other caller."""
     try:
         start = parse_address(addr, function_names=True)
-        code = decompile_function_safe(start, fresh=True)
+        line_addresses = {} if at_ea else None
+        code = decompile_function_safe(start, fresh=True, line_addresses=line_addresses)
         if code is None:
             return {"addr": addr, "code": None, "error": "Decompilation failed"}
         if not (match or at_ea):
@@ -203,7 +204,7 @@ def decompile(
             target = parse_address(at_ea)
             cfunc = ida_hexrays.decompile(start)
             cfunc.get_pseudocode()
-            rows = set()
+            rows = {line for line, ea in line_addresses.items() if ea == target}
             for item in cfunc.treeitems:
                 if item.ea == target:
                     coords = cfunc.find_item_coords(item)

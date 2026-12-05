@@ -131,14 +131,20 @@ def test_decompile_windows_use_one_based_lines_and_exact_addresses():
     items = [SimpleNamespace(ea=50), SimpleNamespace(ea=50)]
     cf = SimpleNamespace(treeitems=items, get_pseudocode=lambda: None,
                          find_item_coords=lambda item: (0, 3))
-    api = load_operations(decompile_function_safe=lambda ea, *, fresh: source if fresh else "stale",
+    def render(ea, *, fresh, line_addresses):
+        if line_addresses is not None:
+            line_addresses.update({1: 50, 3: 50})
+        return source if fresh else "stale"
+
+    api = load_operations(decompile_function_safe=render,
                           parse_address=lambda value, **kw: int(value), ida_hexrays=SimpleNamespace(decompile=lambda ea: cf))
     assert api.decompile("40") == {"addr": "40", "code": source}
     window = api.decompile("40", match="needle", occurrence=2, context_lines=1)
     assert window == {"addr": "40", "code": "body\nneedle B\nend", "total_lines": 5,
                       "matching_lines": 2, "first_line": 3, "match_line": 4}
     mapped = api.decompile("40", at_ea="50", context_lines=0)
-    assert mapped["code"] == "needle B" and mapped["matching_lines"] == 1
+    assert mapped["code"] == "needle A" and mapped["matching_lines"] == 2
+    assert api.decompile("40", at_ea="50", context_lines=0, occurrence=2)["code"] == "needle B"
     assert api.decompile("40", at_ea="51")["matching_lines"] == 0
     assert api.decompile("40", match="needle", occurrence=3)["code"] == ""
     assert "error" in api.decompile("40", match="needle", at_ea="50")
