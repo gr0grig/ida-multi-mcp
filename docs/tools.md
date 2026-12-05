@@ -302,7 +302,7 @@ With the headless test environment configured, run `python -m pytest -q tests/te
 
 The live recovery suite was tested on **IDA Pro 9.2** on Windows. It exercises every rule advertised in the `decomp_scan` schema. The tests reopen saved IDBs in a new IDA process and check the recovered types or pseudocode alongside the scan results. The code-generation cases also verify that expected `remnant` findings remain visible when requested.
 
-If a call-site type fails verification after decompilation, the error includes the requested signature and the effective signature or the number of matching calls. Explicit register locations and spoil lists help explain differences. A failed edit restores the previous operand types for the group.
+If a call-site type fails verification after decompilation, the error includes the requested signature and the effective signature or the number of matching calls. Explicit register locations and spoil lists help explain differences. A failed edit restores the previous operand types for the group. On 32-bit x86, previews and failures during application or verification also report `ida_sp_delta` for each call instruction. This signed byte count is IDA's recorded stack change at the end of the instruction before the edit. Zero means IDA recorded no change. When one call retrieves a function pointer and a second call uses it, compare both values with the arguments each callee actually removes.
 
 When Hex-Rays loads a callback through a table base plus an integer byte offset, the scanner checks the declared element type of the base. A cast at the load alone leaves untyped slots open for review.
 

@@ -95,18 +95,25 @@ def test_atomic_direct_callsite_types_preview_rollback_and_reopen(build, tmp_pat
         before = stored()
         preview = c.call("set_type", edits=[dict(e, preview=True) for e in edits], atomic_calls=True)
         assert all(r.get("ok") and not r["applied"] for r in preview), preview
+        assert [r["ida_sp_delta"] for r in preview] == [0, 0]
         assert stored() == before
         rejected = c.call("set_type", edits=[edits[0], dict(edits[1], ty="int")], atomic_calls=True)
         assert all(not r["ok"] for r in rejected) and stored() == before
-        # Emulate an SDK write failure after the first operand has been updated.
+        # Model a misattributed stack cleanup on the second call, then fail
+        # the SDK write after the first operand has been updated.
+        c.python(f"import ida_frame, ida_bytes\n"
+                 f"assert ida_frame.add_user_stkpnt(ida_bytes.get_item_end({sites[1]}), 4)")
         c.python("import ida_nalt as n\nn._wish_set = n.set_op_tinfo\n"
                  f"n.set_op_tinfo = lambda ea, op, ty: False if ea == {int(sites[1], 16)} else n._wish_set(ea, op, ty)")
         try:
             rejected = c.call("set_type", edits=edits, atomic_calls=True)
             assert all(not r["ok"] and "rejected" in r["error"] for r in rejected)
+            assert [(r["addr"], r["ida_sp_delta"]) for r in rejected] == list(zip(sites, [0, 4]))
             assert stored() == before
         finally:
             c.python("import ida_nalt as n\nn.set_op_tinfo = n._wish_set\ndel n._wish_set")
+            c.python(f"import ida_frame, ida_bytes, ida_funcs\n"
+                     f"assert ida_frame.del_stkpnt(ida_funcs.get_func({sites[1]}), ida_bytes.get_item_end({sites[1]}))")
         applied = c.call("set_type", edits=edits, atomic_calls=True)
         assert all(r["ok"] and r["argument_count"] == 1 for r in applied), applied
         assert c.code("separate_caller") == original

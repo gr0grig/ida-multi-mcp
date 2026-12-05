@@ -613,7 +613,13 @@ def _callsite_edit(edit):
         raise ValueError("Expected a function pointer type for the call operand")
     old = ida_typeinf.tinfo_t()
     previous = old if ida_nalt.get_op_tinfo(old, ea, 0) else None
-    return ea, func.start_ea, pointer, previous
+    stack_delta = None
+    if (ida_ida.inf_get_procname() == "metapc" and ida_ida.inf_is_32bit_exactly()
+            and ida_idp.is_call_insn(insn)):
+        # IDA records the change at the end of the instruction. A tail jump
+        # has no returning call here and its successor can be unrelated code.
+        stack_delta = ida_frame.get_sp_delta(func, ea + insn.size)
+    return ea, func.start_ea, pointer, previous, stack_delta
 
 
 def _discarded_scalar_return(cf, call, requested):
@@ -648,13 +654,13 @@ def _set_callsite_group(edits):
     changed = []
     verified = False
     try:
-        for ea, entry, pointer, previous in specs:
+        for ea, entry, pointer, previous, _ in specs:
             if not ida_nalt.set_op_tinfo(ea, 0, pointer):
                 raise ValueError(f"IDA rejected the operand type at {ea:#x}")
             changed.append((ea, entry, previous))
         trees = {}
         results = []
-        for edit, (ea, entry, pointer, _) in zip(edits, specs):
+        for edit, (ea, entry, pointer, _, stack_delta) in zip(edits, specs):
             if entry not in trees:
                 ida_hexrays.mark_cfunc_dirty(entry)
                 cf = decompile_checked(entry, fresh=True)
@@ -687,7 +693,17 @@ def _set_callsite_group(edits):
                             "expression": calls[0].dstr()})
             if discarded:
                 results[-1]["discarded_return_type"] = str(requested.get_rettype())
+            if edit.get("preview") and stack_delta is not None:
+                results[-1]["ida_sp_delta"] = stack_delta
         verified = not previews.pop()
+        return results
+    except Exception as exc:
+        results = []
+        for edit, (ea, _, _, _, stack_delta) in zip(edits, specs):
+            row = {"edit": edit, "addr": hex(ea), "ok": False, "applied": False, "error": str(exc)}
+            if stack_delta is not None:
+                row["ida_sp_delta"] = stack_delta
+            results.append(row)
         return results
     finally:
         if not verified:
@@ -953,7 +969,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     or external segment when the implementation lives in a different module.
     Function edits accept named C declarations and prototypes from export_funcs.
     For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
-    type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call."""
+    type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit."""
 
     def parse_addr_type(s: str) -> dict:
         # Support "addr:typename" format (auto-detects kind)
