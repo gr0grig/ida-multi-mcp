@@ -2622,6 +2622,7 @@ def test_restore_callback_prototypes(build, tmp_path, architecture, optimization
         via_array="int __cdecl f(void *const *slots, unsigned index, const Job *job, int value)",
         wire_default="void __cdecl f(Hooks *hooks)",
         choose_callback="void *__cdecl f(unsigned choose)",
+        compare_callback="int __cdecl f(const Hooks *hooks, unsigned choose)",
         via_factory="int __cdecl f(unsigned choose, const Job *job, int value)",
         ordinary_scalar="int __cdecl f(int n)",
         direct_call="int __cdecl f(const Job *job, int value)",
@@ -2700,6 +2701,10 @@ def test_restore_callback_prototypes(build, tmp_path, architecture, optimization
             },
         )
         set_hook_type("void *", "Callback")
+        c.types(choose_callback="void *__cdecl f(unsigned choose)")
+        assert not subjects(c, "compare_callback"), c.code("compare_callback")
+        assert "return of choose_callback" in subjects(c, "via_factory")
+        c.types(choose_callback="Callback __cdecl f(unsigned choose)")
         c.declare("struct SourceHooks { unsigned tag; void *run; };")
         c.types(
             wire_argument="void __cdecl f(Hooks *hooks, void *cb)",

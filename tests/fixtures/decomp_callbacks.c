@@ -32,6 +32,9 @@ API void wire_default(Hooks *hooks) { hooks->run = accumulate; }
 API void wire_argument(Hooks *hooks, Callback cb) { hooks->run = cb; }
 API void wire_member(Hooks *hooks, const Hooks *source) { hooks->run = source->run; }
 API Callback choose_callback(unsigned choose) { return choose ? accumulate : subtract; }
+API int compare_callback(const Hooks *hooks, unsigned choose) {
+    return hooks->run == choose_callback(choose);
+}
 API void wire_factory(Hooks *hooks, unsigned choose) { hooks->run = choose_callback(choose); }
 API int via_factory(unsigned choose, const Job *job, int value) {
     return choose_callback(choose)(job, value) + 8;
@@ -43,6 +46,7 @@ API int read_tag(const Hooks *hooks) { return hooks->tag; }
 int __cdecl check_fixture(void) {
     Job job = {20};
     Hooks hooks = {31, subtract};
+    if (!compare_callback(&hooks, 0) || compare_callback(&hooks, 1)) return 11;
     const Callback slots[2] = {subtract, accumulate};
     if (via_array(slots, 1, &job, 3) != 32 || via_array(slots, 0, &job, 3) != 26) return 7;
     if (via_argument(subtract, &job, 3) != 18 || via_global(&job, 3) != 25) return 1;
