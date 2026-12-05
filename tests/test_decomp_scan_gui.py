@@ -298,9 +298,15 @@ print(sorted(idautils.FuncItems({owner})))
             assert "error" not in page, page
             return page
 
+        default = c.call("set_instruction_intrinsic", addr=hex(tail))
+        assert default["function"] == default["default_owner"] == hex(owner)
+        assert default["shared_owners"] == [hex(ea) for ea in sorted((owner, other))]
+        assert "shared_owners" not in c.call("set_instruction_intrinsic", addr=hex(owner))
         for func in (owner, other):
             annotation = c.call("set_instruction_intrinsic", addr=hex(tail), function_addr=hex(func))
             assert annotation["function"] == hex(func) and annotation["current"] is None
+            assert annotation["shared_owners"] == default["shared_owners"]
+            assert annotation["default_owner"] == default["default_owner"]
             (row,) = query(func=func, mnem="mov", op1="0x8")["matches"]
             assert row["addr"] == hex(tail)
             assert row["fn"]["addr"] == hex(func)

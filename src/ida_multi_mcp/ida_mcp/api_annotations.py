@@ -15,7 +15,7 @@ import ida_ua
 
 from .rpc import tool
 from .sync import IDAError, idasync
-from .utils import parse_address
+from .utils import iter_function_entries, parse_address
 
 
 def _instruction(addr):
@@ -139,8 +139,9 @@ def set_instruction_intrinsic(
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
     function_addr: Annotated[str, "Optional function entry whose pseudocode contains the instruction"] = "",
 ) -> dict:
-    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. For x86 FXAM use unsigned short __usercall __spoils<> x87_examine_status@<fpstat>(long double value@<st0>); the pseudocode register comment spells fpstat as fps. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. Preview also reports introduced_ymm_overlaps and resolved_ymm_overlaps for 32-byte views spaced 16 bytes apart in one x86 register-backed local. For a unique helper folded into a mapped statement, pseudocode_ea gives its rendered address. Editing the existing helper can reuse its verified rendered address. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
-    ea, entry, mnemonic = _instruction(addr)
+    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. For x86 FXAM use unsigned short __usercall __spoils<> x87_examine_status@<fpstat>(long double value@<st0>); the pseudocode register comment spells fpstat as fps. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. Preview also reports introduced_ymm_overlaps and resolved_ymm_overlaps for 32-byte views spaced 16 bytes apart in one x86 register-backed local. For a unique helper folded into a mapped statement, pseudocode_ea gives its rendered address. Editing the existing helper can reuse its verified rendered address. For a shared tail, shared_owners lists the function entries and default_owner identifies IDA's default. Use function_addr to inspect or edit one owner's mapping. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
+    ea, default_entry, mnemonic = _instruction(addr)
+    entry = default_entry
     if function_addr:
         entry = parse_address(function_addr)
         func = ida_funcs.get_func(entry)
@@ -151,6 +152,10 @@ def set_instruction_intrinsic(
     if action not in ("inspect", "preview", "apply", "clear"):
         raise IDAError("Expected inspect, preview, apply or clear")
     result = {"addr": hex(ea), "function": hex(entry), "instruction": mnemonic}
+    owners = sorted(iter_function_entries(ea))
+    if len(owners) > 1:
+        result["shared_owners"] = [hex(owner) for owner in owners]
+        result["default_owner"] = hex(default_entry)
     with _user_calls(entry) as original:
         previous = _intrinsic_at(original, ea)
         result["previous"] = previous

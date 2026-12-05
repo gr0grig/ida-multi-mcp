@@ -1250,6 +1250,17 @@ def get_callees(addr: str) -> list[dict]:
         return []
 
 
+def iter_function_entries(ea: int):
+    """Yield the entry of each IDA function that owns this instruction."""
+    chunk = ida_funcs.get_fchunk(ea)
+    if chunk is None:
+        return
+    if chunk.flags & ida_funcs.FUNC_TAIL:
+        yield from ida_funcs.func_parent_iterator_t(chunk)
+    else:
+        yield chunk.start_ea
+
+
 def get_callers(addr: str, limit: int = 50) -> list[Function]:
     """Get callers for a single function address"""
     try:
@@ -1257,19 +1268,11 @@ def get_callers(addr: str, limit: int = 50) -> list[Function]:
         for xref in idautils.XrefsTo(parse_address(addr), 0):
             if xref.type not in (idaapi.fl_CF, idaapi.fl_CN):
                 continue
-            chunk = ida_funcs.get_fchunk(xref.frm)
-            if chunk is None:
-                continue
-            if chunk.flags & ida_funcs.FUNC_TAIL:
-                it = ida_funcs.func_parent_iterator_t(chunk)
-                ok = it.first()
-                while ok and len(callers) < limit:
-                    entry = it.parent()
-                    if entry not in callers:
-                        callers[entry] = get_function(entry)
-                    ok = next(it)
-            elif chunk.start_ea not in callers and len(callers) < limit:
-                callers[chunk.start_ea] = get_function(chunk.start_ea)
+            for entry in iter_function_entries(xref.frm):
+                if len(callers) >= limit:
+                    break
+                if entry not in callers:
+                    callers[entry] = get_function(entry)
             if len(callers) >= limit:
                 break
 

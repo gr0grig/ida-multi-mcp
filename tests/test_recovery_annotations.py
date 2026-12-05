@@ -40,6 +40,43 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
         assert "readCpu(" not in c.code("cpu_features")
 
 
+def test_shared_tail_intrinsics_are_per_owner(build, tmp_path):
+    saved = tmp_path / "shared-intrinsic.i64"
+    first, second, tail = 0x30000000, 0x30000008, 0x30000010
+
+    def inspect(c, entry):
+        return c.call("set_instruction_intrinsic", addr=hex(tail), function_addr=hex(entry))["current"]
+
+    with live_session(build("decomp_evidence")) as c:
+        c.python(f"""import ida_segment, ida_ua, ida_bytes, ida_funcs, idc
+assert ida_segment.add_segm(0, {first}, {tail}+0x20, 'shared_intrinsic', 'CODE')
+for entry, value in [({first}, 1), ({second}, 2)]:
+    # mov eax, imm32; jmp short shared
+    ida_bytes.put_bytes(entry, bytes([0xB8, value, 0, 0, 0, 0xEB, {tail}-entry-7]))
+    assert ida_ua.create_insn(entry) and ida_ua.create_insn(entry+5)
+    assert ida_funcs.add_func(entry, entry+7)
+ida_bytes.put_bytes({tail}, bytes([0x40, 0xC3]))
+assert ida_ua.create_insn({tail}) and ida_ua.create_insn({tail}+1)
+for entry in [{first}, {second}]:
+    assert ida_funcs.append_func_tail(ida_funcs.get_func(entry), {tail}, {tail}+2)
+    assert idc.SetType(entry, 'int __cdecl f(void);')
+""")
+        args = dict(addr=hex(tail), function_addr=hex(second),
+                    declaration="int __usercall __spoils<> increment@<eax>(int value@<eax>);")
+        assert "increment" in c.call("set_instruction_intrinsic", action="preview", **args)["diff"]
+        assert inspect(c, first) is None and inspect(c, second) is None
+        applied = c.call("set_instruction_intrinsic", action="apply", **args)
+        assert applied["shared_owners"] == [hex(first), hex(second)]
+        assert inspect(c, first) is None and inspect(c, second)["name"] == "increment"
+        assert c.call("idb_save", path=str(saved))["ok"]
+    with live_session(saved) as c:
+        assert inspect(c, first) is None and inspect(c, second)["name"] == "increment"
+        assert "increment(" in c.call("decompile", addr=hex(second))["code"]
+        assert "increment(" not in c.call("decompile", addr=hex(first))["code"]
+        c.call("set_instruction_intrinsic", addr=hex(tail), function_addr=hex(second), action="clear")
+        assert inspect(c, first) is None and inspect(c, second) is None
+
+
 def test_static_reads_distinguish_missing_code_bytes_from_bss(build):
     with live_session(build("decomp_round")) as c:
         c.python("import ida_segment as s, ida_bytes as b, idc\n"
