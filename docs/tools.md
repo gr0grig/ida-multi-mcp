@@ -77,7 +77,7 @@ The exact pass hashes all function chunks with their lengths. The fuzzy pass ind
 
 ### Review a partial match by hand
 
-Use `transfer_functions(action="review", plan_id=..., source_addr="0x...")` for an ambiguous, unmatched or partial function, or to examine alternatives to a resolved pair. It returns up to five target addresses by default (`limit=1..20`). Each candidate reports exact byte equality, shared sketch entries, and any sampled eight-byte windows with addresses in both databases. Windows can start inside instructions. When two byte-identical neighbors bracket equal numbers of functions in both builds, the result can include the candidate at the corresponding position and the two flanking pairs. An order-only candidate needs independent evidence.
+Use `transfer_functions(action="review", plan_id=..., source_addr="0x...")` for an ambiguous, unmatched or partial function, or to examine alternatives to a resolved pair. It returns up to five target addresses by default (`limit=1..20`). Each candidate reports exact byte equality, shared sketch entries, and any sampled eight-byte windows with addresses in both databases. Windows can start inside instructions. When two byte-identical neighbors bracket equal numbers of functions in both builds, the result can include the candidate at the corresponding position and the two flanking pairs. The shortlist also uses nearby resolved functions to estimate target positions when functions are inserted or removed. Each estimate considers changes in function order, relative byte distance and object size. A new layout-only candidate needs support from two anchors. Inspect the returned `layout_anchors` pairs. Short thunks can also match by a previously matched destination, shown in `thunk_targets`. Verify layout-only results independently before editing.
 
 Pass the candidate's `target_addr` to the same `review` call. The result lists up to 20 aligned instruction ranges with exclusive end addresses, lengths, inspected counts and truncation flags. It considers the first 1,536 instructions per side and returns contiguous runs of at least three normalized instructions. Register operands and scalar immediates contribute to the comparison. Memory addresses, displacements and branch destinations can differ within a reported range. Chunk boundaries and embedded data break runs.
 
@@ -102,6 +102,22 @@ Typed transfer was tested on disposable copies of the two reconstruction builds.
 The partial-review pass was evaluated separately on the same IDA 9.2 GUI databases. On builds `001b4ce` and `088684b`, 1,316 map-labelled functions were withheld from whole-function transfer. The correct destination ranked first for 855 and appeared in the first five for 1,044. Of the 4,142 labelled pairs eligible for whole-function transfer, all agreed with the maps. Among the first 100 correctly shortlisted manual-review cases, 97 produced instruction ranges of at least three instructions. In 76 cases the harness also reread a sampled byte window in both IDBs. All 100 partial pairs were rejected by whole-function apply. In the adventure-options window destructor a four-instruction range in a noncontiguous tail mapped from `0x5d1d90` to `0x5d2030`. A test instruction comment was copied manually and read back at that destination. On SoD 3.2 EN versus Heroes3.exe, 1,849 of 2,756 unresolved functions received candidates, including 1,045 with byte windows. These retail counts measure availability only.
 
 A third reconstruction build, `07fd36a` (SHA-256 prefix `8f706cc9`), was held out during implementation. Against `001b4ce`, 4,417 resolved pairs agreed with the linker maps. Of another 1,228 labelled functions requiring manual review, 861 ranked first and 1,000 appeared in the first five. The sampled alignment check found instruction ranges in 97 of 100 shortlisted map-confirmed pairs. It reread byte windows in 79 pairs and verified whole-function apply rejection in all 100.
+
+#### Manual ranking before and after the miss audit
+
+The baseline is commit `7a9bfaa`. Each row uses the same source functions and expected target addresses in both runs. Linker symbols supply evaluation labels only. The updated MCP command was run against the open IDA databases. Counts include queries that received no candidates.
+
+| Source → target | Labelled unresolved | Correct first, before → after | Correct in first five, before → after |
+| --- | ---: | ---: | ---: |
+| `001b4ce → 088684b` | 1,316 | 855 → 1,203 | 1,044 → 1,243 |
+| `001b4ce → 07fd36a` | 1,228 | 861 → 1,132 | 1,000 → 1,168 |
+| `088684b → 07fd36a` | 1,268 | 830 → 1,175 | 1,013 → 1,215 |
+
+Of the 272 baseline top-five misses on the first pair, 223 expected functions were present in the target IDB but missing from candidate retrieval, 38 ranked below fifth, and 11 expected addresses were absent from the target function inventory. After the change those counts were 50, 12 and 11. The five-byte destructor stub at `0x405790` surfaced at rank one at `0x447ac0`. The constructor at `0x404700` moved from sixth to first at `0x404750`.
+
+Across the three comparisons, 571 previously missed pairs entered the top five and two previously correct pairs fell out, both on the third comparison. The first-place changes included 14 regressions. Reordered short functions and similar C++ wrappers can still outscore the true target. The third comparison also exposed a separate whole-function disagreement: `std::length_error::_Doraise` at `0x57e1b0` was matched to the `std::runtime_error` version at `0x419440`, while the map points to `0x57e390`. This was a resolved pair and is outside the manual-review denominators above.
+
+The SoD 3.2 EN → Heroes3.exe retail comparison returned suggestions for 2,673 of 2,756 unresolved functions (previously 1,849). No linker-map accuracy was measured for this pair.
 
 To repeat the comparison, run `python bench/similarity/harness/run_transfer.py SRC DST --maps SOURCE.map TARGET.map` with the GUI instance IDs. Add `--review` for manual shortlist metrics and sampled live inspections. Omit the maps to collect coverage and timing only. [Matcher](../src/ida_multi_mcp/tools/build_match.py) · [Evaluation harness](../bench/similarity/harness/run_transfer.py)
 
