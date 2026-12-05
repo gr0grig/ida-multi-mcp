@@ -28,7 +28,7 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
 
 
 def test_intrinsic_preview_tracks_undefined_reads(build):
-    with live_session(build("decomp_evidence")) as c:
+    with live_session(build("decomp_round")) as c:
         addr = c.exports["round_remainder"]
         c.types(round_remainder="double __usercall f@<st0>(double value@<st0>)")
         site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) "
