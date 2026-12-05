@@ -4664,7 +4664,7 @@
   },
   {
     "name": "transfer_annotations",
-    "description": "Read or merge function names and comments, guarded by input and byte hashes.",
+    "description": "Read, preview or merge reviewed function, type, global and local metadata under input and byte guards.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4686,6 +4686,29 @@
               "type": "null"
             }
           ]
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_metadata": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "apply_metadata": {
+          "type": "boolean"
         }
       },
       "required": [
