@@ -4663,6 +4663,61 @@
     }
   },
   {
+    "name": "transfer_annotations",
+    "description": "Read or merge function names and comments, guarded by input and byte hashes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "input_hash": {
+          "type": "string"
+        },
+        "values": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "addr",
+        "digest",
+        "input_hash"
+      ]
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "transfer_features",
+    "description": "Read one bounded page of address-independent function fingerprints for cross-IDB transfer.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "offset": {
+          "type": "integer"
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "undefine",
     "description": "Undefine item(s) at each address, converting them back to raw bytes.\n    Size is determined from `end` (exclusive) or `size`; defaults to 1 byte.\n    Uses ida_bytes.DELIT_EXPAND so adjacent items spanning into the range are\n    fully removed. Returns {addr, start, size} on success.",
     "inputSchema": {

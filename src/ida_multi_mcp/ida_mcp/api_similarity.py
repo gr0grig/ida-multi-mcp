@@ -532,3 +532,63 @@ def func_tokens(
     next_off = offset + count
     cursor = {"next": next_off} if next_off < total else {"done": True}
     return {"tokens": tokens, "total": total, "cursor": cursor}
+
+def _transfer_record(ea):
+    from ..tools.build_match import fingerprint
+    import ida_bytes
+
+    chunks = [ida_bytes.get_bytes(a, b - a) for a, b in idautils.Chunks(ea)]
+    if not chunks or not all(chunks):
+        return {"addr": hex(ea), "error": "Unreadable function chunk"}
+    digest, sketch = fingerprint(chunks)
+    return {"addr": hex(ea), "digest": digest, "sketch": sketch}
+
+
+@tool
+@idasync
+def transfer_features(offset: int = 0, count: int = 32) -> dict:
+    """Read one bounded page of address-independent function fingerprints for cross-IDB transfer."""
+    if offset < 0 or not 1 <= count <= 64:
+        raise ValueError("Expected offset >= 0 and count in 1..64")
+    total = ida_funcs.get_func_qty()
+    rows = [_transfer_record(ida_funcs.getn_func(i).start_ea)
+            for i in range(offset, min(total, offset + count))]
+    return {"rows": rows, "total": total}
+
+
+@tool
+@idasync
+def transfer_annotations(addr: str, digest: str, input_hash: str, values: dict | None = None) -> dict:
+    """Read or merge function names and comments, guarded by input and byte hashes."""
+    import ida_name
+    import ida_bytes
+
+    if read_input_digest("sha256") != input_hash:
+        raise ValueError("Input identity changed")
+    ea = parse_address(addr)
+    func = ida_funcs.get_func(ea)
+    if not func or func.start_ea != ea or _transfer_record(ea).get("digest") != digest:
+        raise ValueError("Function start or bytes changed")
+    current = {}
+    if ida_bytes.has_user_name(ida_bytes.get_flags(ea)):
+        current["name"] = idc.get_func_name(ea)
+    for field, repeatable in (("comment", False), ("repeatable_comment", True)):
+        value = ida_funcs.get_func_cmt(func, repeatable)
+        if value:
+            current[field] = value
+    if values is None:
+        return {"values": current}
+    fields = {"name", "comment", "repeatable_comment"}
+    if not values.keys() <= fields or not all(isinstance(v, str) and v for v in values.values()):
+        raise ValueError("Unsupported or empty annotation")
+    status = {}
+    for field, value in values.items():
+        if field in current:
+            status[field] = "unchanged" if current[field] == value else "conflict"
+            continue
+        if field == "name":
+            ok = ida_name.set_name(ea, value, ida_name.SN_CHECK | ida_name.SN_NOWARN)
+        else:
+            ok = ida_funcs.set_func_cmt(func, value, field == "repeatable_comment")
+        status[field] = "applied" if ok else "failed"
+    return {"fields": status}

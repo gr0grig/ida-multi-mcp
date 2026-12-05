@@ -63,8 +63,10 @@ NEURAL_RECALL_K = int(os.environ.get("IDA_MCP_SIM_NEURAL_K", "50"))
 # index is usable (non-neural immediately; neural recall over whatever is embedded).
 EMBED_BATCH = int(os.environ.get("IDA_MCP_SIM_EMBED_BATCH", "64"))
 
+from . import build_match
+
 TOOL_NAMES = frozenset(
-    {"index_functions", "index_status", "similar_functions", "compare_functions"}
+    {"index_functions", "index_status", "similar_functions", "compare_functions", "transfer_functions"}
 )
 
 
@@ -778,6 +780,7 @@ def compare_functions(arguments: dict) -> dict:
 def dispatch(name: str, arguments: dict) -> dict:
     """Route a similarity tool call by name; never raises."""
     fn = {
+        "transfer_functions": lambda args: build_match.transfer(args, _call_ida),
         "index_functions": index_functions,
         "index_status": index_status,
         "similar_functions": similar_functions,
@@ -796,6 +799,7 @@ def _obj_schema(props: dict, required: list[str]) -> dict:
 
 
 SIMILARITY_TOOL_SCHEMAS = [
+    build_match.SCHEMA,
     {
         "name": "index_functions",
         "description": "Build or refresh the per-binary function-similarity index for an instance "
