@@ -82,7 +82,7 @@ def set_instruction_intrinsic(
         func = ida_funcs.get_func(entry)
         if not func or func.start_ea != entry:
             raise IDAError("function_addr must identify a function entry")
-        if not func.contains(ea) and ea not in _fresh(entry).get_eamap().keys():
+        if not ida_funcs.func_contains(func, ea) and ea not in _fresh(entry).get_eamap().keys():
             raise IDAError("Instruction is outside this function and its decompiled address map")
     if action not in ("inspect", "preview", "apply", "clear"):
         raise IDAError("Expected inspect, preview, apply or clear")

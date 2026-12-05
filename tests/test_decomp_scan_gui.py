@@ -298,6 +298,8 @@ print(sorted(idautils.FuncItems({owner})))
             return page
 
         for func in (owner, other):
+            annotation = c.call("set_instruction_intrinsic", addr=hex(tail), function_addr=hex(func))
+            assert annotation["function"] == hex(func) and annotation["current"] is None
             (row,) = query(func=func, mnem="mov", op1="0x8")["matches"]
             assert row["addr"] == hex(tail)
             assert row["fn"]["addr"] == hex(func)
