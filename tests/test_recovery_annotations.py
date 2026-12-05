@@ -146,6 +146,31 @@ def test_length_prefixed_strings_preserve_nuls_and_respect_item_size(build):
         assert malformed["value"] is None and "exceeds" in malformed["error"]
 
 
+def test_length_prefix_byte_order_is_independent_of_payload_encoding(build):
+    with live_session(build("decomp_round")) as c:
+        c.python("import ida_segment as s,ida_ida\n"
+                 "assert s.add_segm(0,0x5000,0x5400,'pascal_be','DATA')\n"
+                 "ida_ida.inf_set_be(True)")
+        try:
+            addresses = []
+            text = "Ж\0Я"
+            for layout, prefix in enumerate((1, 2, 4), 1):
+                for width_code, codec in ((0, "windows-1251"), (1, "utf-16le"),
+                                          (1, "utf-16be"), (2, "utf-32le"), (2, "utf-32be")):
+                    payload = text.encode(codec)
+                    units = len(payload) // (1 << width_code)
+                    raw = units.to_bytes(prefix, "big") + payload
+                    ea = 0x5000 + 32 * len(addresses)
+                    c.python(f"import ida_bytes as b,ida_nalt as n\n"
+                             f"enc=n.add_encoding({codec!r});assert enc>0\n"
+                             f"ty=n.make_str_type({layout * 4 + width_code},enc)\n"
+                             f"b.put_bytes({ea},{raw!r});assert b.create_strlit({ea},{len(raw)},ty)")
+                    addresses.append(hex(ea))
+            assert [r["value"] for r in c.call("get_string", addrs=addresses)] == [text] * len(addresses)
+        finally:
+            c.python("import ida_ida\nida_ida.inf_set_be(False)")
+
+
 def test_auto_string_uses_ida_width_and_recognizes_empty_char_arrays(build):
     with live_session(build("decomp_round")) as c:
         value = "Привет 🎮"
