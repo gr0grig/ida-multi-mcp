@@ -42,3 +42,8 @@ __declspec(dllexport) int status_code(unsigned value)
 {
     return value > 0xc0000417u;
 }
+
+__declspec(dllexport) int special_handle(int (__stdcall *callback)(void *))
+{
+    return callback((void *)-1);
+}

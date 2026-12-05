@@ -1,6 +1,7 @@
 """Persist and verify instruction-level Hex-Rays annotations."""
 from contextlib import contextmanager
 from difflib import unified_diff
+import re
 from typing import Annotated
 
 import ida_bytes
@@ -296,9 +297,17 @@ def _literals(cf, ea, operand):
     for row in result:
         values.setdefault(row["operand"], set()).add(row["value"])
     for row, index in zip(result, items):
+        parent = cf.body.find_parent_of(cf.treeitems[index])
+        rendered = None
+        while parent is not None and parent.op == hx.cot_cast:
+            rendered = cf.treeitems[parent.index].cexpr
+            parent = cf.body.find_parent_of(parent)
+        if rendered is not None:
+            text = ida_lines.tag_remove(rendered.print1(cf))
+            if text != row["label"]:
+                row["rendered_expression"] = text
         if len(values[row["operand"]]) < 2:
             continue
-        parent = cf.body.find_parent_of(cf.treeitems[index])
         while parent is not None:
             if parent.op >= hx.cit_empty:
                 if parent.ea != ida_idaapi.BADADDR:
@@ -320,7 +329,7 @@ def set_pseudocode_constant(
     member: Annotated[str, "Exact enum member to display"] = "",
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
 ) -> dict:
-    """Name one pseudocode constant without changing its disassembly operand. Inspect returns values and labels at the instruction. When different values share an operand, inspect also returns the enclosing comparison and statement_addr when available. Pass statement_addr to set_comments to annotate a comparison. Apply checks the enum value and the label in fresh pseudocode. Clear removes the saved pseudocode format. Preview shows the diff and restores the previous format."""
+    """Name one pseudocode constant without changing its disassembly operand. Inspect returns values and labels at the instruction and rendered_expression when a surrounding cast prints differently. A hidden enum label fails verification. When different values share an operand, inspect also returns the enclosing comparison and statement_addr when available. Pass statement_addr to set_comments to annotate a comparison. Apply checks the enum value and the label in fresh pseudocode. Clear removes the saved pseudocode format. Preview shows the diff and restores the previous format."""
     ea, entry, _ = _instruction(addr)
     cf = _fresh(entry)
     before = _literals(cf, ea, operand)
@@ -375,6 +384,12 @@ def set_pseudocode_constant(
         rows = _literals(after, ea, operand)
         if action != "clear" and (not rows or any(r["label"].split("::")[-1] != member for r in rows)):
             raise IDAError("Requested label was not displayed at this operand")
+        if action != "clear":
+            for row in rows:
+                rendered = row.get("rendered_expression")
+                if rendered is not None and not re.search(rf"(?<!\w){re.escape(member)}(?!\w)", rendered):
+                    raise IDAError(f"Hex-Rays renders {rendered!r} in the enclosing cast at {ea:#x}; "
+                                   f"the requested label {member!r} is hidden")
         if action == "clear" and key in after.numforms:
             raise IDAError("Pseudocode format was not cleared")
         diff = _changes(listing, str(after))

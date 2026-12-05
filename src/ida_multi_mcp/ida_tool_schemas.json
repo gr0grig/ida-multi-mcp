@@ -3888,7 +3888,7 @@
   },
   {
     "name": "set_pseudocode_constant",
-    "description": "Name one pseudocode constant without changing its disassembly operand. Inspect returns values and labels at the instruction. When different values share an operand, inspect also returns the enclosing comparison and statement_addr when available. Pass statement_addr to set_comments to annotate a comparison. Apply checks the enum value and the label in fresh pseudocode. Clear removes the saved pseudocode format. Preview shows the diff and restores the previous format.",
+    "description": "Name one pseudocode constant without changing its disassembly operand. Inspect returns values and labels at the instruction and rendered_expression when a surrounding cast prints differently. A hidden enum label fails verification. When different values share an operand, inspect also returns the enclosing comparison and statement_addr when available. Pass statement_addr to set_comments to annotate a comparison. Apply checks the enum value and the label in fresh pseudocode. Clear removes the saved pseudocode format. Preview shows the diff and restores the previous format.",
     "inputSchema": {
       "type": "object",
       "properties": {

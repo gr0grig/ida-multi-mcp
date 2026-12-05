@@ -192,6 +192,23 @@ def test_intrinsic_preview_tracks_undefined_reads(build):
         assert c.code("round_remainder") == before
 
 
+def test_constant_label_hidden_by_handle_cast(build):
+    with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
+        addr = c.exports["special_handle"]
+        c.types(special_handle="int __cdecl f(int (__stdcall *callback)(HWND))")
+        site, op = c.python(
+            f"import ida_hexrays as h\nf=h.decompile({addr}); f.get_pseudocode()\n"
+            "x=next(i.cexpr for i in f.treeitems if i.op==h.cot_num and i.cexpr.numval()&0xffffffff==0xffffffff)\n"
+            "print(hex(x.ea),ord(x.n.nf.opnum))"
+        ).split()
+        before = c.code("special_handle")
+        for action in ("preview", "apply"):
+            with pytest.raises(AssertionError, match="the requested label.*is hidden"):
+                c.call("set_pseudocode_constant", addr=site, operand=int(op), action=action,
+                       enum_name="MACRO_HWND_TOP", member="HWND_TOPMOST")
+            assert c.code("special_handle") == before
+
+
 def test_constant_annotation_preserves_other_operands(build, tmp_path):
     saved = tmp_path / "numbers.i64"
     with live_session(build("decomp_switch_labels", optimization="/Od")) as c:
