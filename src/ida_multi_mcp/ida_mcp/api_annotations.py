@@ -75,7 +75,7 @@ def set_instruction_intrinsic(
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
     function_addr: Annotated[str, "Optional function entry whose pseudocode contains the instruction"] = "",
 ) -> dict:
-    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
+    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. For x86 FXAM use unsigned short __usercall __spoils<> x87_examine_status@<fpstat>(long double value@<st0>); the pseudocode register comment spells fpstat as fps. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
     ea, entry, mnemonic = _instruction(addr)
     if function_addr:
         entry = parse_address(function_addr)
