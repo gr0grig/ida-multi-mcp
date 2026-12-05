@@ -309,14 +309,27 @@ def patch_asm(items: list[AsmPatchOp] | AsmPatchOp) -> list[dict]:
     return results
 
 
-def _rename_local(ea: int, old: str, new: str) -> None:
+def _rename_local(ea: int, old: str, new: str, batch_names: dict | None = None) -> None:
     if has_subscript_in_name(new):
         raise ValueError("A local name cannot contain square brackets. Use set_type for an array declaration.")
     cf = decompile_checked(ea, fresh=True)
     cf.get_pseudocode()
-    matches = [v for v in cf.get_lvars() if v.name == old]
-    if not matches and ":" in old:
-        matches = [v for v in cf.get_lvars() if local_id(ea, v) == old]
+    variables = cf.get_lvars()
+    if batch_names is None:
+        batch_names = {}
+    if ea not in batch_names:
+        # Renaming loop index i can make Hex-Rays immediately rename j to i.
+        names = {}
+        for var in variables:
+            if var.name:
+                names[var.name] = local_id(ea, var) if var.name not in names else None
+        batch_names[ea] = names
+    names = batch_names[ea]
+    target = names.get(old, old)
+    if old in names or ":" in old:
+        matches = [v for v in variables if local_id(ea, v) == target]
+    else:
+        matches = [v for v in variables if v.name == old]
     if not old or len(matches) != 1:
         raise ValueError("Expected one current local with the supplied name or local_id")
     if new and new != matches[0].name and any(v.name == new for v in cf.get_lvars()):
@@ -361,6 +374,11 @@ def _rename_local(ea: int, old: str, new: str) -> None:
                 verified = not any(s.name and s.ll.compare(locator) == 0 for s in stored.lvvec)
         if not verified:
             raise ValueError("Fresh pseudocode did not confirm the requested local name")
+        # Later edits may intentionally use a name assigned earlier in this batch.
+        if new:
+            names[new] = local_id(ea, var)
+        if old != new:
+            names.pop(old, None)
     finally:
         if not verified:
             ida_hexrays.save_user_lvar_settings(ea, previous)
@@ -370,7 +388,7 @@ def _rename_local(ea: int, old: str, new: str) -> None:
 @tool
 @idasync
 def rename(batch: RenameBatch) -> dict:
-    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. For locals, old accepts the current name or a local_id from list_locals. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings."""
+    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. For locals, old accepts a name or a local_id from list_locals. A batch binds starting names to their original locals even when Hex-Rays regenerates loop index names. Later edits can also use an explicitly assigned new name. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""
@@ -445,6 +463,7 @@ def rename(batch: RenameBatch) -> dict:
 
     def _rename_locals(items: list[LocalRename]) -> list[dict]:
         results = []
+        batch_names = {}
         for item in items:
             try:
                 func = idaapi.get_func(parse_address(item["func_addr"]))
@@ -459,7 +478,7 @@ def rename(batch: RenameBatch) -> dict:
                         }
                     )
                     continue
-                _rename_local(func.start_ea, item["old"], item["new"])
+                _rename_local(func.start_ea, item["old"], item["new"], batch_names)
                 results.append(
                     {
                         "func_addr": item["func_addr"],

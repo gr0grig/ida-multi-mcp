@@ -72,6 +72,7 @@ RECOVERY_CASES = {
     "x87_environment": {"update_status": "missing_x87_env_store", "folded_control": "folded_x87_word"},
     "nan_call": {"classify_nan": "missing_nan_call"},
     "xadd": {"release_at_zero": "xadd_zero_test"},
+    "x87_rounding": {"scale": "x87_rounding_cast"},
 }
 
 

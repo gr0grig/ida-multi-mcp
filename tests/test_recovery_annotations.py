@@ -52,9 +52,32 @@ ida_auto.auto_wait()
 """)
         for ea in routines:
             assert c.call("decompile", addr=hex(ea))["code"]
-        rows = c.scan(addrs=list(map(hex, routines)), kinds="x87_rounding_cast")["findings"]
+        rule = RECOVERY_CASES["x87_rounding"]["scale"]
+        rows = c.scan(addrs=list(map(hex, routines)), kinds=rule)["findings"]
         assert [(r["ea"], r["status"]) for r in rows] == [("0x500b", "review")]
         assert "FISTP" in rows[0]["evidence"]
+
+
+def test_batch_rename_keeps_original_loop_indices(build):
+    with live_session(build("decomp_nested_loops", optimization="/Od")) as c:
+        ea = c.exports["weighted_sum"]
+        def locals_by_name():
+            return {v["name"]: v["local_id"] for v in c.call("list_locals", addr=ea)["locals"]}
+
+        before = locals_by_name()
+        def edit(old, new):
+            return {"func_addr": ea, "old": old, "new": new}
+
+        assert c.call("rename", batch={"local": edit("i", "outer_index")})["local"][0]["ok"]
+        assert locals_by_name()["i"] == before["j"]
+        assert c.call("rename", batch={"local": edit("outer_index", "")})["local"][0]["ok"]
+        assert locals_by_name() == before
+        ops = [edit("i", "outer_index"), edit("j", "inner_index"), edit("inner_index", "next_index")]
+        rows = c.call("rename", batch={"local": ops})["local"]
+        assert all(row["ok"] for row in rows), (before, rows)
+        after = locals_by_name()
+        assert after["outer_index"] == before["i"]
+        assert after["next_index"] == before["j"]
 
 
 def test_raw_fields_compared_prefix_passed_to_call(build):
