@@ -69,6 +69,7 @@ RECOVERY_CASES = {
     "callbacks": {"via_argument": "function_prototype callback_prototype"},
     "failure": {"long_body": "decompile_failed"},
     "eh4_data": {"get_scope_table": "seh_target_data"},
+    "x87_environment": {"update_status": "missing_x87_env_store"},
     "nan_call": {"classify_nan": "missing_nan_call"},
 }
 
@@ -1779,7 +1780,7 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
         selectors = schema["inputSchema"]["properties"]["kinds"]["description"]
         advertised = {
             r
-            for group in re.findall(r"\w+: ([a-z_, ]+)", selectors)
+            for group in re.findall(r"\w+: ([a-z0-9_, ]+)", selectors)
             for r in group.split(", ")
         }
         exercised = {

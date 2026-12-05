@@ -78,6 +78,35 @@ def test_eh4_data_target_preview_stops_before_handler(build):
         assert c.python(f"import ida_bytes as b\nprint(b.is_data(b.get_flags({target})))") == "True"
 
 
+def test_missing_x87_environment_store_tracks_rendered_update(build):
+    with live_session(build("decomp_x87_environment")) as c:
+        control = c.scan(addrs=c.exports["update_control"], kinds="missing_x87_env_store")
+        assert not control["errors"]
+        control_row, = control["findings"]
+        assert "x87 control slot write" in control_row["evidence"]
+        assert "byte assignment" in control_row["evidence"]
+        addr = c.exports["update_status"]
+        def findings():
+            page = c.scan(addrs=addr, kinds=RECOVERY_CASES["x87_environment"]["update_status"])
+            assert not page["errors"]
+            return page["findings"]
+
+        row, = findings()
+        assert "x87 status slot write" in row["evidence"]
+        c.declare("struct TestEnvironment { unsigned control, status, remaining[5]; };")
+        site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) "
+                        "if idc.print_insn_mnem(e)=='fnstenv')))")
+        c.call("set_instruction_intrinsic", addr=site, action="apply",
+               declaration="void __usercall __spoils<> save_env(TestEnvironment *env@<esp>);")
+        assert findings()
+        reload_site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) "
+                               "if idc.print_insn_mnem(e)=='fldenv')))")
+        c.call("set_instruction_intrinsic", addr=reload_site, action="apply",
+               declaration="void __usercall __spoils<> load_env(TestEnvironment env@<^0.28>);")
+        assert ".status =" in c.code("update_status")
+        assert not findings()
+
+
 def test_missing_nan_call_tracks_parity_annotation(build):
     with live_session(build("decomp_nan_call")) as c:
         addr = c.exports["classify_nan"]

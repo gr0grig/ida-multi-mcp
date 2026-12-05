@@ -56,6 +56,7 @@ GROUPS = {
     "width": ("partial_value", "bit_coercion", "packed_bits"),
     "control_flow": (
         "missing_nan_call",
+        "missing_x87_env_store",
         "seh_target_data",
         "jumpout",
         "ida_problem",
@@ -1126,6 +1127,9 @@ class Inspection:
                     )
         if "missing_nan_call" in self.selected and ida_ida.inf_get_procname() == "metapc":
             self.check_nan_calls(exprs)
+        if ("missing_x87_env_store" in self.selected and ida_ida.inf_is_32bit_exactly()
+                and ida_ida.inf_get_procname() == "metapc"):
+            self.check_x87_env_stores(exprs)
         for e in exprs:
             self.expression(e)
         if self.conditions:
@@ -1177,6 +1181,55 @@ class Inspection:
                     self.add("seh_target_data", target, f"EH4 {role} pointer at {slot:#x} in table "
                              f"{table:#x} refers to data in an executable segment. Preview: {detail}.",
                              subject=f"{slot:#x}")
+
+    def check_x87_env_stores(self, exprs):
+        restores = {ea for ea in self.asm_eas if ida_ua.print_insn_mnem(ea) == "fldenv"}
+        if not restores:
+            return
+
+        def uses_32bit_env(ea):
+            # The operand-size override selects the 14-byte environment with different slot offsets.
+            opcode = ea + (ida_bytes.get_byte(ea) == 0x9B)
+            return ida_bytes.get_byte(opcode) == 0xD9
+
+        represented = self.asm_eas | {expr.ea for expr in exprs}
+        byte_assignments = {expr.ea for expr in exprs if expr.op == hx.cot_asg and expr.x.type.get_size() == 1}
+        for block in ida_gdl.FlowChart(self.func):
+            sites = sorted(ea for ea in restores if block.start_ea <= ea < block.end_ea)
+            for restore in sites:
+                insn = ida_ua.insn_t()
+                ida_ua.decode_insn(insn, restore)
+                if not uses_32bit_env(restore) or not self._ebp_displacement(insn.ops[0]):
+                    continue
+                base = insn.ops[0].addr
+                writes = {}
+                for ea in reversed(list(idautils.Heads(block.start_ea, restore))):
+                    if not ida_ua.decode_insn(insn, ea):
+                        break
+                    op = insn.ops[0]
+                    mnemonic = insn.get_canon_mnem()
+                    if mnemonic in {"fnstenv", "fstenv", "fldenv"}:
+                        if (mnemonic != "fldenv" and uses_32bit_env(ea)
+                                and self._ebp_displacement(op) and op.addr == base):
+                            for offset, site in writes.items():
+                                if site in represented and site not in byte_assignments:
+                                    continue
+                                field = "status" if offset else "control"
+                                detail = ("is rendered as a byte assignment" if site in byte_assignments
+                                          else "has no expression at the write address")
+                                self.add("missing_x87_env_store", site,
+                                         f"x87 {field} slot write between environment save at {ea:#x} "
+                                         f"and reload at {restore:#x} {detail}. Verify the dword update.")
+                        break
+                    if mnemonic == "mov" and self._ebp_displacement(op) and op.dtype == ida_ua.dt_dword:
+                        offset = op.addr - base
+                        if offset in (0, 4):
+                            writes.setdefault(offset, ea)
+
+    @staticmethod
+    def _ebp_displacement(op):
+        return (op.type == ida_ua.o_displ and not op.specflag1
+                and ida_idp.get_reg_name(op.reg, 4) == "ebp")
 
     def check_nan_calls(self, exprs):
         represented = {expr.ea for expr in exprs if expr.op == hx.cot_call} | self.asm_eas
