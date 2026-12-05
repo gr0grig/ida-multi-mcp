@@ -7,7 +7,7 @@ from ida_multi_mcp.tools.partial_review import ReviewIndex, align_ranges, landma
 def record(ea, chunks):
     raw = [data for _, data in chunks]
     digest, sketch = fingerprint(raw)
-    return dict(addr=hex(ea), digest=digest, sketch=sketch, landmarks=landmarks(chunks))
+    return dict(addr=hex(ea), digest=digest, sketch=sketch, size=sum(map(len, raw)), landmarks=landmarks(chunks))
 
 
 def test_inlined_fragment_with_shifted_secondary_chunk():
@@ -17,6 +17,7 @@ def test_inlined_fragment_with_shifted_secondary_chunk():
     target = record(0x5000, [(0x5000, rng.randbytes(513) + fragment + rng.randbytes(220))])
     distractor = record(0x7000, [(0x7000, rng.randbytes(1800))])
     rows = match_functions([left], [target, distractor])
+    assert rows[0]["target"] is None
     index = ReviewIndex([left], [target, distractor], rows)
     hit, = index.candidates(left["addr"], 5)
     assert hit["target_addr"] == target["addr"]
@@ -45,3 +46,24 @@ def test_clone_alternatives_stay_distinct():
     assert matches[0]["target"] is None
     review = ReviewIndex([src], targets, matches)
     assert {c["target_addr"] for c in review.candidates(src["addr"], 5)} == {"0x100","0x200"}
+
+
+def test_containment_and_common_prologue_are_review_only():
+    rng = random.Random(1999)
+    body = rng.randbytes(320)
+    small = record(2048, [(2048, body)])
+    large = record(4096, [(4096, body + rng.randbytes(480))])
+    matches = match_functions([small], [large])
+    assert matches[0]["kind"] == "partial" and matches[0]["target"] is None
+    hit, = ReviewIndex([small], [large], matches).candidates(small["addr"], 5)
+    assert hit["shared_windows"] >= 2
+    # A frequent identical fragment cannot by itself justify a shortlist.
+    others = [record(10000+i*4096, [(10000+i*4096, body + rng.randbytes(512))]) for i in range(90)]
+    common = ReviewIndex([small], others, [])
+    assert common.candidates(small["addr"], 5) == []
+
+
+def test_normalized_ranges_report_no_overlap():
+    def page(keys):
+        return {"chunks": [[(i, i+1, k) for i,k in enumerate(keys)]], "truncated": False}
+    assert align_ranges(page("ABCDEF"), page("CZAB"))["spans"] == []

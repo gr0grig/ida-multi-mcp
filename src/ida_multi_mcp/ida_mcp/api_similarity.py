@@ -542,7 +542,7 @@ def _transfer_record(ea, include_landmarks=False):
     if not chunks or not all(chunks):
         return {"addr": hex(ea), "error": "Unreadable function chunk"}
     digest, sketch = fingerprint(chunks)
-    record = {"addr": hex(ea), "digest": digest, "sketch": sketch}
+    record = {"addr": hex(ea), "digest": digest, "sketch": sketch, "size": sum(map(len, chunks))}
     if include_landmarks:
         from ..tools.partial_review import landmarks
         record["landmarks"] = landmarks((a, data) for (a, _), data in zip(ranges, chunks))

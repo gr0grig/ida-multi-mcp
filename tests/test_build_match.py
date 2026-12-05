@@ -5,7 +5,7 @@ from ida_multi_mcp.tools.build_match import fingerprint, match_functions
 
 def row(addr, *chunks):
     digest, sketch = fingerprint(chunks)
-    return dict(addr=addr, digest=digest, sketch=sketch)
+    return dict(addr=addr, digest=digest, sketch=sketch, size=sum(map(len, chunks)), landmarks=[])
 
 
 def test_shifted_and_edited():

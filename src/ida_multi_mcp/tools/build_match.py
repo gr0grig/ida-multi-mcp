@@ -70,8 +70,15 @@ def match_functions(source, target):
     matches = _rank_candidates(ordinary_source, ordinary_target)
     if any(row["kind"] == "similar" for row in matches):
         reverse = {row["source"]: row for row in _rank_candidates(ordinary_target, ordinary_source)}
+        source_sizes = {r["addr"]: r.get("size", 0) for r in ordinary_source}
+        target_sizes = {r["addr"]: r.get("size", 0) for r in ordinary_target}
         for row in matches:
-            if row["kind"] == "similar" and reverse[row["target"]]["target"] != row["source"]:
+            if row["kind"] != "similar":
+                continue
+            a, b = source_sizes[row["source"]], target_sizes[row["target"]]
+            if min(a, b) and max(a, b) > 2 * min(a, b):
+                row.update(kind="partial", target=None, source_size=a, candidate_size=b)
+            elif reverse[row["target"]]["target"] != row["source"]:
                 row.update(kind="ambiguous", target=None)
     by_addr = {row["source"]: row for row in matches}
     for row in source:
@@ -109,6 +116,8 @@ def _snapshot(call, iid):
             if row.get("error"):
                 skipped += 1
             else:
+                if "landmarks" not in row or not isinstance(row.get("size"), int):
+                    raise ValueError(f"Update the IDA plugin in {iid} to provide positioned fingerprints")
                 rows.append(row)
     if any("thunk_target" in row for row in rows):
         imports = {}
@@ -283,7 +292,7 @@ SCHEMA = {
         "action": {"enum": ["match", "page", "review", "preview", "apply"], "type": "string"},
         **{key: {"type": "string"} for key in ("source_instance", "target_instance", "plan_id", "source_addr", "target_addr")},
         "metadata": _METADATA,
-        "kind": {"type": "string", "enum": ["identical_bytes", "import_thunk", "similar", "ambiguous", "unmatched"],
+        "kind": {"type": "string", "enum": ["identical_bytes", "import_thunk", "similar", "partial", "ambiguous", "unmatched"],
                  "description": "Optional result filter applied before pagination. Use the same filter on each page."},
         "pairs": {"type": "array", "minItems": 1, "maxItems": 50,
                   "description": "Explicit reviewed pairs for preview or apply. Each reports its own outcome.",

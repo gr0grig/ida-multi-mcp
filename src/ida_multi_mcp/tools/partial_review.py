@@ -61,16 +61,17 @@ class ReviewIndex:
         pairs = defaultdict(list)
         shared = Counter()
         total = len(self.target)
+        rare_limit = max(2, total // 20)
         for literal, src in row.get("landmarks", ()):
             hits = self.windows.get(literal, ())
-            if 0 < len(hits) <= 32:
+            if 0 < len(hits) <= min(32, rare_limit):
                 weight = log2(1 + total / len(hits))
                 for dst_func, dst in hits:
                     scores[dst_func] += weight
                     pairs[dst_func].append((src, dst, literal))
         for gram in row["sketch"]:
             hits = self.sketch.get(gram, ())
-            if 0 < len(hits) <= 64:
+            if 0 < len(hits) <= min(64, rare_limit):
                 weight = log2(1 + total / len(hits))
                 for dst_func in hits:
                     scores[dst_func] += weight / 4
