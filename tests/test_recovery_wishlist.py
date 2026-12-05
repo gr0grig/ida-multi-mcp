@@ -26,6 +26,20 @@ assert b.set_cmt({base}+4,'slot comment',False)
         assert c.python(f"import ida_bytes as b\nprint(b.get_item_size({base}), b.get_item_head({base}+4))") == f"4 {base+4}"
 
 
+def test_pointer_declaration_over_larger_struct_reports_physical_item(build):
+    with live_session(build("decomp_evidence")) as c:
+        c.declare("struct CursorOwner { int first; int second; int third; };")
+        c.python("import ida_segment as s, idc\n"
+                 "assert s.add_segm(0,0x31000000,0x31001000,'owner_test','DATA')\n"
+                 "assert idc.SetType(0x31000000,'struct CursorOwner')")
+        edit = dict(kind="global", addr="0x31000000", ty="CursorOwner *")
+        row, = c.call("set_type", edits=edit)
+        assert row["ok"] and row["declared_size"] == 4
+        assert row["physical_size"] == 12 and "preview=true" in row["warning"]
+        row, = c.call("set_type", edits=dict(edit, preview=True))
+        assert (row["declared_size"], row["physical_size"]) == (4, 12)
+
+
 def test_atomic_direct_callsite_types_preview_rollback_and_reopen(build, tmp_path):
     saved = tmp_path / "direct.i64"
     with live_session(build("decomp_callsite")) as c:

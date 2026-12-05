@@ -1053,18 +1053,27 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                 if edit.get("preview"):
                     results.append(_global_resize_preview(ea, tif, edit.get("offset", 0)))
                     continue
-                success = ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE)
-                results.append(
-                    {
-                        "edit": edit,
-                        "addr": hex(ea),
-                        "name": idc.get_name(ea),
-                        "declared_size": tif.get_size() if success else None,
-                        "physical_size": ida_bytes.get_item_size(ea),
-                        "ok": success,
-                        "error": None if success else "Failed to apply type",
-                    }
-                )
+                applied = ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE)
+                saved_type = ida_typeinf.tinfo_t()
+                has_type = ida_nalt.get_tinfo(saved_type, ea)
+                verified = applied and has_type and saved_type == tif
+                size = saved_type.get_size() if has_type else None
+                physical = ida_bytes.get_item_size(ea)
+                result = {
+                    "edit": edit,
+                    "addr": hex(ea),
+                    "name": idc.get_name(ea),
+                    "declared_size": size,
+                    "physical_size": physical,
+                    "ok": verified,
+                    "error": None if verified else "Could not verify the requested global type",
+                }
+                if verified and size != physical:
+                    result["warning"] = (
+                        "The declaration was saved, but its size differs from the IDA data item. "
+                        "Inspect the item and its references with preview=true."
+                    )
+                results.append(result)
 
             elif kind == "local":
                 func = idaapi.get_func(parse_address(edit["addr"]))
