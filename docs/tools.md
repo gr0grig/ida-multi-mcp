@@ -420,6 +420,8 @@ Call `list_locals(addr)` for names, types, storage and per-function local IDs. P
 
 For `rename`, pass the same ID in `batch.local[].old` to target the definition and storage even when an earlier edit changed an automatic name. [Implementation](../src/ida_multi_mcp/ida_mcp/api_modify.py)
 
+If IDA rejects a function or global name, `rename` returns a per-item error and continues the batch without opening a warning dialog. The error includes IDA's suggested spelling when available. Choose the replacement explicitly. The same behavior applies to `diff_before_after(action="rename_func")`.
+
 Put array dimensions in the local type, for example `double[9]`. Square brackets in a saved local name make Hex-Rays print subscripts as part of the identifier. `decomp_scan` reports these names under `local_name` or `argument_name`. To clear the saved name, pass the local ID and an empty `new` string to `rename`. The local keeps its type. If Hex-Rays inherits a bracketed name, the tool restores the previous settings and asks for an explicit identifier. Cross-build transfers skip bracketed source names and can still transfer their types.
 
 ## Comparing analysis snapshots

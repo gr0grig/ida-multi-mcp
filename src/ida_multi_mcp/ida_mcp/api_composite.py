@@ -21,6 +21,7 @@ import idautils
 import idc
 
 from .rpc import tool, unsafe
+from .api_modify import _set_symbol_name
 from .sync import idasync, tool_timeout, IDAError
 from .utils import (
     decompile_function_safe,
@@ -502,9 +503,9 @@ def diff_before_after(
             name = action_args.get("name")
             if not name:
                 return {"error": "action_args must contain 'name'"}
-            ok = idaapi.set_name(ea, name, idaapi.SN_CHECK)
-            if not ok:
-                return {"error": f"set_name failed for {name!r}"}
+            error = _set_symbol_name(ea, name)
+            if error is not None:
+                return {"error": error}
             applied = f"Renamed to {name!r}"
 
         elif action == "set_type":

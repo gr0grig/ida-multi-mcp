@@ -231,6 +231,22 @@ class TestApiCoreLazyCaches:
 
 
 class TestApiModifyCacheInvalidation:
+    def test_invalid_rename_returns_error_and_continues_silently(self, ida_mcp_modules):
+        _, api_modify = ida_mcp_modules
+        api = api_modify.idaapi
+        api.SN_CHECK = 0
+        api.SN_NOWARN = 256
+        api.set_name.side_effect = [False, True]
+        api.validate_name.return_value = "call_lambda_"
+        result = api_modify.rename({"func": [
+            {"addr": "0x1000", "name": "call<lambda>"},
+            {"addr": "0x1010", "name": "valid_name"},
+        ]})["func"]
+        assert [row["ok"] for row in result] == [False, True]
+        assert "call_lambda_" in result[0]["error"]
+        assert [call.args for call in api.set_name.call_args_list] == [
+            (0x1000, "call<lambda>", 256), (0x1010, "valid_name", 256)]
+
     def test_rename_invalidates_relevant_caches(self, ida_mcp_modules):
         _, api_modify = ida_mcp_modules
         api_modify.invalidate_funcs_cache = MagicMock()

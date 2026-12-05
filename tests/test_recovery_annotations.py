@@ -4,6 +4,26 @@ import pytest
 from test_decomp_scan_gui import RECOVERY_CASES, build, live_session, pytestmark
 
 
+def test_invalid_symbol_rename_preserves_names_and_continues_batch(build):
+    with live_session(build("decomp_round")) as c:
+        addr = next(iter(c.exports.values()))
+        c.python("import ida_segment, ida_bytes, idc\n"
+                 "assert ida_segment.add_segm(0,0x5000,0x6000,'rename_data','DATA')\n"
+                 "assert ida_bytes.create_dword(0x5000,4) and idc.set_name(0x5000,'original_global')")
+        original = c.python(f"import idc\nprint(idc.get_func_name({addr}))")
+        bad = "??$call@V<lambda_1234>@@"
+        result = c.call("rename", batch={
+            "func": {"addr": addr, "name": bad},
+            "data": [{"old": "original_global", "new": bad},
+                     {"old": "original_global", "new": "renamed_global"}],
+        })
+        assert not result["func"][0]["ok"] and "Suggested spelling" in result["func"][0]["error"]
+        assert not result["data"][0]["ok"] and result["data"][1]["ok"]
+        diff = c.call_result("diff_before_after", addr=addr, action="rename_func", action_args={"name": bad})
+        assert "Suggested spelling" in diff["error"]
+        assert c.python(f"import idc\nprint(idc.get_name({addr}),idc.get_name(0x5000))") == original + " renamed_global"
+
+
 def test_raw_fields_compared_prefix_passed_to_call(build):
     with live_session(build("decomp_buffer_prefix")) as c:
         c.types(check_prefix="int __cdecl f(void *data)", check_previous="int __cdecl f(void *data)")

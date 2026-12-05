@@ -74,6 +74,15 @@ class DefineResult(TypedDict, total=False):
 _MAX_BATCH_SIZE = 500
 
 
+def _set_symbol_name(ea: int, name: str) -> str | None:
+    if idaapi.set_name(ea, name, idaapi.SN_CHECK | idaapi.SN_NOWARN):
+        return None
+    suggestion = idaapi.validate_name(name, idaapi.VNT_IDENT) if name else None
+    if suggestion and suggestion != name:
+        return f"Invalid IDA name {name!r}. Suggested spelling: {suggestion!r}"
+    return f"IDA rejected name {name!r} at {ea:#x}"
+
+
 def _comment_placement(lines, comment):
     needle = next((part.strip() for part in comment.splitlines() if part.strip()), "")
     matches = []
@@ -361,7 +370,7 @@ def _rename_local(ea: int, old: str, new: str) -> None:
 @tool
 @idasync
 def rename(batch: RenameBatch) -> dict:
-    """Rename functions, globals, locals, and stack variables. For locals, old accepts the current name or a local_id from list_locals. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings."""
+    """Rename functions, globals, locals, and stack variables. IDA-rejected function and global names return per-item errors without a dialog. For locals, old accepts the current name or a local_id from list_locals. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""
@@ -382,8 +391,8 @@ def rename(batch: RenameBatch) -> dict:
         for item in items:
             try:
                 ea = parse_address(item["addr"])
-                success = idaapi.set_name(ea, item["name"], idaapi.SN_CHECK)
-                if success:
+                error = _set_symbol_name(ea, item["name"])
+                if error is None:
                     func = idaapi.get_func(ea)
                     if func:
                         refresh_decompiler_ctext(func.start_ea)
@@ -391,8 +400,8 @@ def rename(batch: RenameBatch) -> dict:
                     {
                         "addr": item["addr"],
                         "name": item["name"],
-                        "ok": success,
-                        "error": None if success else "Rename failed",
+                        "ok": error is None,
+                        "error": error,
                     }
                 )
             except Exception as e:
@@ -421,13 +430,13 @@ def rename(batch: RenameBatch) -> dict:
                         }
                     )
                     continue
-                success = idaapi.set_name(ea, item["new"], idaapi.SN_CHECK)
+                error = _set_symbol_name(ea, item["new"])
                 results.append(
                     {
                         "old": item["old"],
                         "new": item["new"],
-                        "ok": success,
-                        "error": None if success else "Rename failed",
+                        "ok": error is None,
+                        "error": error,
                     }
                 )
             except Exception as e:
