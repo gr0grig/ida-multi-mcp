@@ -27,3 +27,8 @@ __declspec(noinline) int __cdecl direct_two(int x) { return x - 5; }
 __declspec(dllexport) int biased_field(int *interior) { return interior[1]; }
 __declspec(dllexport) int grouped_calls(int x) { return direct_two(direct_one(x)) + 7; }
 __declspec(dllexport) int separate_caller(int x) { return direct_one(x) + 1; }
+
+__declspec(dllexport) int discard_value(int value) {
+    active_kernel.unary(value);
+    return 17;
+}

@@ -569,6 +569,26 @@ def _callsite_edit(edit):
     return ea, func.start_ea, pointer, previous
 
 
+def _discarded_scalar_return(cf, call, requested):
+    # Hex-Rays can type a standalone call as void after discarding its result.
+    # Compare the complete function signature again with only that field erased.
+    effective = call.a.functype
+    if not effective.get_rettype().is_void() or requested.is_user_cc():
+        return False
+    ret = requested.get_rettype()
+    if not (ret.is_integral() or ret.is_enum() or ret.is_ptr()):
+        return False
+    parent = cf.body.find_parent_of(call)
+    if parent is None or parent.op != ida_hexrays.cit_expr:
+        return False
+    details = ida_typeinf.func_type_data_t()
+    if not requested.get_func_details(details):
+        return False
+    details.rettype = ida_typeinf.tinfo_t(ida_typeinf.BTF_VOID)
+    discarded = ida_typeinf.tinfo_t()
+    return discarded.create_func(details) and discarded.equals_to(effective)
+
+
 def _set_callsite_group(edits):
     if not edits or any(e.get("kind") != "callsite" for e in edits):
         raise ValueError("An atomic call-site group requires only kind=callsite edits")
@@ -601,8 +621,9 @@ def _set_callsite_group(edits):
             stored = ida_typeinf.tinfo_t()
             saved = ida_nalt.get_op_tinfo(stored, ea, 0)
             requested = pointer.get_pointed_object()
-            if (len(calls) != 1 or not saved or not stored.equals_to(pointer)
-                    or not calls[0].a.functype.equals_to(requested)):
+            exact = len(calls) == 1 and calls[0].a.functype.equals_to(requested)
+            discarded = len(calls) == 1 and not exact and _discarded_scalar_return(cf, calls[0], requested)
+            if not saved or not stored.equals_to(pointer) or not (exact or discarded):
                 details = [f"Requested {requested}"]
                 if not saved or not stored.equals_to(pointer):
                     details.append(f"Stored {stored}" if saved else "No stored operand type")
@@ -617,6 +638,8 @@ def _set_callsite_group(edits):
             results.append({"edit": edit, "ok": True, "addr": hex(ea), "type": str(pointer),
                             "applied": not edit.get("preview"), "argument_count": calls[0].a.size(),
                             "expression": calls[0].dstr()})
+            if discarded:
+                results[-1]["discarded_return_type"] = str(requested.get_rettype())
         verified = not previews.pop()
         return results
     finally:
@@ -882,7 +905,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     or external segment when the implementation lives in a different module.
     Function edits accept named C declarations and prototypes from export_funcs.
     For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
-    type in ty. The result includes the verified expression and argument count."""
+    type in ty. The result includes the verified expression and argument count. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call."""
 
     def parse_addr_type(s: str) -> dict:
         # Support "addr:typename" format (auto-detects kind)

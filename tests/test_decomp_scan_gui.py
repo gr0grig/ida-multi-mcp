@@ -974,6 +974,26 @@ def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architectur
 
 
 @pytest.mark.parametrize("architecture", ["x86", "x64"])
+def test_callsite_discarded_scalar_return(build, architecture):
+    with live_session(build("decomp_callsite", architecture)) as c:
+        addr = c.exports["discard_value"]
+        site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) "
+                        "if idc.print_insn_mnem(e)=='call')))")
+        c.declare("typedef int (__fastcall *DiscardedUnary)(int value);")
+        edit = dict(kind="callsite", addr=site, ty="DiscardedUnary")
+        def stored():
+            return c.python(f"import ida_nalt,ida_typeinf as t\nv=t.tinfo_t()\n"
+                            f"print(str(v) if ida_nalt.get_op_tinfo(v,{site},0) else '-')")
+        before = stored()
+        for preview in (True, False):
+            row, = c.call("set_type", edits=dict(edit, preview=preview))
+            assert row["ok"] and row["argument_count"] == 1
+            assert row["applied"] != preview
+            assert stored() == (before if preview else "DiscardedUnary")
+            assert row.get("discarded_return_type") == "int"
+
+
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
 def test_callsite_type_on_tail_jump(build, tmp_path, architecture):
     path = build("decomp_tailcall", architecture, "/O2")
     saved = tmp_path / "tailcall.i64"
