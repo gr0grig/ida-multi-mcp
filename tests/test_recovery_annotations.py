@@ -53,6 +53,20 @@ def test_static_reads_distinguish_missing_code_bytes_from_bss(build):
         assert function["value"] is None and "Function at" in function["error"]
 
 
+def test_global_value_uses_enclosing_field_width(build):
+    with live_session(build("decomp_round")) as c:
+        c.declare("struct ValuePair { unsigned prefix, value; };",
+                  "struct ValueTable { int count; ValuePair rows[2]; unsigned short words[3]; };")
+        c.python("import ida_segment as s,ida_bytes as b,idc\n"
+                 "assert s.add_segm(0,0x5000,0x5100,'values','DATA')\n"
+                 "assert idc.SetType(0x5000,'ValueTable')\n"
+                 "b.put_bytes(0x5000,bytes(range(28)))")
+        rows = c.call("get_global_value", queries=["0x5008", "0x5010", "0x5016"])
+        assert [(r["value"], r["error"]) for r in rows] == [
+            ("0xb0a0908", None), ("0x13121110", None), ("0x1716", None)
+        ]
+
+
 def test_binary_fingerprint_compares_the_loaded_input_on_request(build):
     with live_session(build("decomp_round")) as c:
         original = c.call("binary_fingerprint")

@@ -9,6 +9,8 @@ import codecs
 
 from typing import Annotated
 import ida_bytes
+import ida_nalt
+import ida_typeinf
 import idaapi
 
 from .rpc import tool
@@ -191,19 +193,52 @@ def get_string(
     return results
 
 
-def get_global_variable_value_internal(ea: int) -> str:
-    import ida_typeinf
-    import ida_nalt
-    import ida_bytes
-    from .sync import IDAError
+def _interior_object_type(ea):
+    head = ida_bytes.get_item_head(ea)
+    offset = ea - head
+    tif = ida_typeinf.tinfo_t()
+    if offset <= 0 or not ida_nalt.get_tinfo(tif, head):
+        return None
+    while offset:
+        if offset >= tif.get_size():
+            return None
+        if tif.is_array():
+            element = tif.get_array_element()
+            size = element.get_size()
+            if not 0 < size < ida_typeinf.BADSIZE:
+                return None
+            offset %= size
+            tif = element
+        elif tif.is_struct():
+            fields = ida_typeinf.udt_type_data_t()
+            if not tif.get_udt_details(fields):
+                return None
+            matches = [m for m in fields if m.offset <= offset * 8 < m.offset + m.size]
+            if len(matches) != 1:
+                return None
+            field = matches[0]
+            if field.offset % 8 or field.type.is_bitfield() or field.size != field.type.get_size() * 8:
+                return None
+            offset -= field.offset // 8
+            tif = ida_typeinf.tinfo_t(field.type)
+        else:
+            return None
+    return tif
 
+
+def get_global_variable_value_internal(ea: int) -> str:
     import ida_funcs
+    from .sync import IDAError
 
     func = ida_funcs.get_func(ea)
     if func and func.start_ea == ea:
         raise IDAError(f"Function at {ea:#x} has no global variable value")
-    tif = ida_typeinf.tinfo_t()
-    if not ida_nalt.get_tinfo(tif, ea):
+    tif = _interior_object_type(ea)
+    has_type = tif is not None
+    if not has_type:
+        tif = ida_typeinf.tinfo_t()
+        has_type = ida_nalt.get_tinfo(tif, ea)
+    if not has_type:
         if not ida_bytes.has_any_name(ea):
             raise IDAError(f"Failed to get type information for variable at {ea:#x}")
 
@@ -236,7 +271,7 @@ def get_global_value(
         list[str] | str, "Global variable addresses or names to read values from"
     ],
 ) -> list[dict]:
-    """Read static global variable values by address or name. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error."""
+    """Read static global variable values by address or name. At an interior address, the start of an unambiguous struct field or array element uses its declared width. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error."""
     from .utils import looks_like_address
 
     queries = normalize_list_input(queries)

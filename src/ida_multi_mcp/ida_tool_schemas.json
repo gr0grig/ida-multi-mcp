@@ -2128,7 +2128,7 @@
   },
   {
     "name": "get_global_value",
-    "description": "Read static global variable values by address or name. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error.",
+    "description": "Read static global variable values by address or name. At an interior address, the start of an unambiguous struct field or array element uses its declared width. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error.",
     "inputSchema": {
       "type": "object",
       "properties": {
