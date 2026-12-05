@@ -111,6 +111,8 @@ Pass the target `instance_id` with each call. Implementation and schemas are in 
 
 Use `set_instruction_intrinsic` when an inline instruction produces values that Hex-Rays does not connect to later expressions. Start with `action="inspect"` at the instruction address. Supply a named Hex-Rays declaration to `preview`, inspect the unified diff, then use `apply`. The diff includes up to 100 lines. A failed verification restores the previous mapping. `clear` removes the annotation at that address. Other instruction annotations in the same function are preserved.
 
+If several functions share a machine instruction, pass the desired entry in `function_addr`. Hex-Rays saves these mappings separately for each function. The instruction must belong to that function or appear in its decompiled address map. Omitting the entry uses IDA's default owner.
+
 For x86 `XGETBV`, the selector is in ECX and the result is in EDX:EAX. This declaration restored the AVX operating-system check in the headless HD_MCR database:
 
 ```c

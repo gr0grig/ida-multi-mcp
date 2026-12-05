@@ -3852,6 +3852,10 @@
         "action": {
           "type": "string",
           "description": "inspect, preview, apply or clear"
+        },
+        "function_addr": {
+          "type": "string",
+          "description": "Optional function entry whose pseudocode contains the instruction"
         }
       },
       "required": [

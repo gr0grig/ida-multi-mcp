@@ -20,6 +20,9 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
         assert edit("apply", decl)["changed"]
         assert not edit("apply", decl)["changed"]
         assert "readCpu(" in c.code("cpu_features")
+        assert c.call("set_instruction_intrinsic", addr=site, function_addr=addr)["current"]["name"] == "readCpu"
+        with pytest.raises(AssertionError, match="outside this function"):
+            c.call("set_instruction_intrinsic", addr=site, function_addr=c.exports["plus_reg"])
         assert c.call("idb_save", path=str(saved))["ok"]
     with live_session(saved) as c:
         assert c.call("set_instruction_intrinsic", addr=site)["current"]["name"] == "readCpu"
