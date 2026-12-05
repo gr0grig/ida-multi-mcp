@@ -6,6 +6,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 
 | Command | What changed |
 | --- | --- |
+| `ida_settings` (new) | Inspect or change database display settings and Hex-Rays limits for the selected instance. `decompile` identifies function-size failures and reports the function size in KiB. [Settings and scope](docs/tools.md#instance-settings) |
 | `transfer_functions` (new) | Match identical and edited functions between builds at different addresses. Inspect partial candidates, paired byte windows and normalized instruction ranges for manual edits. Preview and transfer function names, comments and prototypes, named structures and enums with dependencies, global names and types, and saved Hex-Rays local names and types. Existing conflicting names and definitions are preserved. [Usage and Heroes III validation](docs/tools.md#cross-build-function-transfer) |
 | Routed tool calls | Distinguish connection failures from lost responses after an edit or save, and return the downstream request ID if delivery is uncertain. |
 | `set_instruction_intrinsic` (new) | Preview, apply, inspect and clear a register-aware instruction model in Hex-Rays, including multi-register CPUID and XGETBV results. |

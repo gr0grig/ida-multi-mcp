@@ -131,7 +131,8 @@ def test_decompile_windows_use_one_based_lines_and_exact_addresses():
     items = [SimpleNamespace(ea=50), SimpleNamespace(ea=50)]
     cf = SimpleNamespace(treeitems=items, get_pseudocode=lambda: None,
                          find_item_coords=lambda item: (0, 3))
-    def render(ea, *, fresh, line_addresses):
+    def render(ea, *, fresh, line_addresses, raise_errors):
+        assert raise_errors
         if line_addresses is not None:
             line_addresses.update({1: 50, 3: 50})
         return source if fresh else "stale"

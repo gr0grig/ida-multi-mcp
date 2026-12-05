@@ -2,6 +2,8 @@
 
 ## Select the database
 
+If Hex-Rays reports that a function exceeds the size limit, read the reported size in KiB, raise `MAX_FUNCSIZE` with `ida_settings(action="set", name="MAX_FUNCSIZE", value=..., instance_id=...)`, and retry the same address. For a call-analysis or stack failure, inspect the reported instruction and the callee ABI.
+
 1. Call `list_instances()`. Verify the IDB path, input identity, architecture and image base before interpreting addresses. Pass the selected `instance_id` on routed calls, especially when comparing modules.
 2. On a newly opened binary, call `analysis_wait` before surveying it. While analysis is running, functions, references and strings can be INCOMPLETE. Repeat a timed-out wait and recheck after edits that queue analysis. Use `analysis_status` for a nonblocking check.
 3. Call `survey_binary` for an overview. If comparing another build or emulating instructions, verify the input hash and use the bytes of the build under review.

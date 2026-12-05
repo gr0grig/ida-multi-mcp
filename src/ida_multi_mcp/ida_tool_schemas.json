@@ -2285,6 +2285,38 @@
     }
   },
   {
+    "name": "ida_settings",
+    "description": "Inspect or change settings in the selected IDA instance. Database values have native readback and persist on IDB save. Hex-Rays directives last for the current decompiler session; get reports the last value applied by MCP when available. On a MERR_FUNCSIZE failure, raise MAX_FUNCSIZE and retry decompilation. Successful decompiler changes clear its pseudocode cache.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "List supported settings, inspect one, or apply an integer value"
+        },
+        "name": {
+          "type": "string",
+          "description": "Setting name returned by list, e.g. MAX_FUNCSIZE"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Value for set; MAX_FUNCSIZE is measured in KiB"
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
     "name": "idb_save",
     "description": "Save active IDB to disk, with no dialogs. Call after renaming, retyping,\n    or commenting to persist changes. In-place saves keep IDA's working files\n    open for subsequent edits and saves, including sparse data. Specify a\n    different path to write an independent snapshot.",
     "inputSchema": {

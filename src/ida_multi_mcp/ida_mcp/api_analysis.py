@@ -190,7 +190,7 @@ def decompile(
     try:
         start = parse_address(addr, function_names=True)
         line_addresses = {} if at_ea else None
-        code = decompile_function_safe(start, fresh=True, line_addresses=line_addresses)
+        code = decompile_function_safe(start, fresh=True, line_addresses=line_addresses, raise_errors=True)
         if code is None:
             return {"addr": addr, "code": None, "error": "Decompilation failed"}
         if not (match or at_ea):

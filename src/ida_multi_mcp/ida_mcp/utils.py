@@ -1091,31 +1091,35 @@ def decompile_checked(addr: int, *, fresh: bool = False):
             )
 
         message = f"Decompilation failed at {hex(addr)}"
-        if hf.str:
-            message += f": {hf.str}"
+        reason = hf.desc()
+        if reason:
+            message += f": {reason}"
         if hf.errea != idaapi.BADADDR:
             message += f" (address: {hex(hf.errea)})"
+        if hf.code == ida_hexrays.MERR_FUNCSIZE:
+            func = ida_funcs.get_func(addr)
+            kib = (ida_funcs.calc_func_size(func) + 1023) // 1024 if func else None
+            message += ". Raise MAX_FUNCSIZE in this instance with ida_settings(action='set') and retry."
+            if kib:
+                message += f" The function occupies {kib} KiB rounded up."
         raise IDAError(message)
     return cfunc
 
 
 def decompile_function_safe(
-    ea: int, *, fresh: bool = False, line_addresses: Optional[dict[int, int]] = None
+    ea: int, *, fresh: bool = False, line_addresses: Optional[dict[int, int]] = None,
+    raise_errors: bool = False,
 ) -> Optional[str]:
     """Render a function, optionally refreshing its cached ctree before review."""
     import ida_lines
     import ida_kernwin
 
     try:
-        if not ida_hexrays.init_hexrays_plugin():
-            return None
-        if fresh:
+        if fresh and ida_hexrays.init_hexrays_plugin():
             func = ida_funcs.get_func(ea)
             if func:
                 ida_hexrays.mark_cfunc_dirty(func.start_ea, False)
-        cfunc = ida_hexrays.decompile(ea)
-        if not cfunc:
-            return None
+        cfunc = decompile_checked(ea)
         sv = cfunc.get_pseudocode()
         lines = []
         for sl in sv:
@@ -1135,6 +1139,8 @@ def decompile_function_safe(
                 lines.append(text)
         return "\n".join(lines)
     except Exception:
+        if raise_errors:
+            raise
         return None
 
 

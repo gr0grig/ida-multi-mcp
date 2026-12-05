@@ -18,6 +18,7 @@ from . import utils
 
 # Import all API modules to register @tool functions and @resource functions
 from . import api_core
+from . import api_settings
 from . import api_analysis
 from . import api_annotations
 from . import api_operand_offset
@@ -48,6 +49,7 @@ __all__ = [
     "utils",
     # API modules
     "api_core",
+    "api_settings",
     "api_analysis",
     "api_annotations",
     "api_operand_offset",

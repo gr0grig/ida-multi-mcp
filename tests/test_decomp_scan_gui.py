@@ -80,7 +80,7 @@ class Client:
         self.server = IdaMultiMcpServer()
         self.exports = {}
 
-    def call(self, name, **args):
+    def call(self, name, /, **args):
         reply = self.server.server.registry.dispatch(
             {
                 "jsonrpc": "2.0",

@@ -6,6 +6,12 @@ Last updated: 2026-12-05
 
 For `declare_type`, pass a complete declaration as a string, including any commas in the C syntax. For example, `{"decls":"typedef int (*Compare)(const void *left, const void *right);"}` produces one parser result. To receive a separate result for each declaration, pass an array of strings. [Implementation](../src/ida_multi_mcp/ida_mcp/api_types.py)
 
+## Instance settings
+
+Call `ida_settings(instance_id="ID")` to list the supported names, units, ranges and scopes. Use `action="get", name="IDA_XREFNUM"` to read one setting. `IDA_XREFNUM`, `IDA_INDENT` and `IDA_CMT_INDENT` use live IDB values and persist when the database is saved.
+
+Hex-Rays accepts `MAX_FUNCSIZE` in KiB, `MAX_STRLIT_LENGTH` in characters and `RIGHT_MARGIN` in columns. If `decompile` reports a size failure for a 90 KiB function, call `ida_settings(instance_id="ID", action="set", name="MAX_FUNCSIZE", value=128)` and repeat the original call. A successful write clears cached pseudocode in that worker. The Hex-Rays SDK exposes a setter for these directives. The result labels the last value accepted through MCP as `last_applied_by_mcp`. An unobserved value is `null` with source `unavailable`. Reapply the setting after restarting the instance if needed. [Implementation](../src/ida_multi_mcp/ida_mcp/api_settings.py)
+
 ## Management Tools
 
 The server provides built-in management tools:
