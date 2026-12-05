@@ -252,3 +252,6 @@ def test_instructions_are_advertised_on_initialize(srv):
     for heading in ("Full recovery checklist", "Structures and unions", "Global names and types", "Cross-module evidence"):
         assert heading in result["instructions"]
     assert "Rename them only when the user explicitly requests it" in result["instructions"]
+    assert "Fix every decompilation failure" in result["instructions"]
+    assert 'kinds="decompile_failed", include_reviewed=True' in result["instructions"]
+    assert "zero decompilation failures and zero scan errors" in result["instructions"]
