@@ -60,6 +60,43 @@ assert b.set_cmt({base}+4,'slot comment',False)
         assert c.python(f"import ida_bytes as b\nprint(b.get_item_size({base}), b.get_item_head({base}+4))") == f"4 {base+4}"
 
 
+@pytest.mark.parametrize("as_array", [False, True])
+def test_global_aggregate_retains_callback_slot_references(build, tmp_path, as_array):
+    base = 0x30000000
+    saved = tmp_path / "callbacks.i64"
+    with live_session(build("decomp_evidence")) as c:
+        targets = list(c.exports.values())[:2]
+        c.declare("typedef int (__cdecl *CallbackSlot)(void);",
+                  "struct CallbackPair { CallbackSlot first, second; };")
+        c.python(f"""import ida_auto, ida_bytes as b, ida_segment as s, ida_offset as o, idc
+assert s.add_segm(0,{base},{base}+0x1000,'callback_slots','DATA')
+assert s.set_segm_addressing(s.getseg({base}),1)
+for slot,target in zip(({base},{base}+4),{targets!r}):
+    b.put_bytes(slot,int(target,16).to_bytes(4,'little'))
+    assert b.create_dword(slot,4)
+    assert o.op_plain_offset(slot,0,0)
+assert idc.set_cmt({base}+4,'second callback',0)
+ida_auto.plan_and_wait({base},{base}+8)
+""")
+        inspect = f"""import idautils, idc, ida_bytes as b
+for slot in ({base},{base}+4):
+    refs = [hex(t) for t in idautils.DataRefsFrom(slot)]
+    print(hex(b.get_item_head(slot)), refs, idc.get_cmt(slot,0))
+"""
+        before = c.python(inspect)
+        assert all(addr in before for addr in targets), (before, targets)
+        edit = dict(kind="global", addr=hex(base), ty="CallbackSlot[2]" if as_array else "CallbackPair")
+        for _ in range(2):
+            row, = c.call("set_type", edits=edit)
+            assert row["ok"] and row["preserved_reference_at"] == hex(base)
+            assert (row["physical_size"], row["declared_size"]) == (4,8)
+            assert c.python(inspect) == before
+        assert c.call("idb_save",path=str(saved))["ok"]
+    with live_session(saved) as c:
+        assert c.python(inspect) == before
+        assert "Callback" in c.python(f"import idc\nprint(idc.get_type({base}))")
+
+
 def test_pointer_declaration_over_larger_struct_reports_physical_item(build):
     with live_session(build("decomp_evidence")) as c:
         c.declare("struct CursorOwner { int first; int second; int third; };")

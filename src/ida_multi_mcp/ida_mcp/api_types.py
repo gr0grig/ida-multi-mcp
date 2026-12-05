@@ -16,6 +16,7 @@ import ida_auto
 import ida_funcs
 import ida_ida
 import idaapi
+import idautils
 import idc
 
 from . import compat
@@ -894,9 +895,23 @@ def _set_field_type(edit):
                 error=None if verified else "Saved layout differs from preview; inspect the current type")
 
 
+def _apply_global_tinfo(ea, tif):
+    """Keep the original data items when their outbound references carry program evidence."""
+    if tif.is_udt() or tif.is_array():
+        size = tif.get_size()
+        seg = idaapi.getseg(ea)
+        if not seg or not 0 < size <= seg.end_ea - ea:
+            raise ValueError("The proposed aggregate has no fixed size within this segment")
+        for slot in idautils.Heads(ea, ea + size):
+            if any(idaapi.getseg(target) for target in idautils.DataRefsFrom(slot)):
+                # apply_tinfo may replace all original items with a single struct.
+                # IDA then drops offset references, including those from slot zero.
+                return ida_nalt.set_tinfo(ea, tif), slot
+    return ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE), None
+
+
 def _global_resize_preview(ea, tif, offset):
     """Describe the metadata in the old and proposed extents without applying a type."""
-    import idautils
 
     size = tif.get_size()
     physical = ida_bytes.get_item_size(ea)
@@ -963,7 +978,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     """Apply function, global, local, stack or named field types. Field edits require expected_type.
 
     Global edits require a data item start or an undefined data address. They
-    reject external function entries. Multidimensional arrays retain their declared dimensions. Results include the address and name.
+    reject external function entries. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
     When both addr and name are supplied, both must resolve to the same global.
     A function signature can also annotate a named, unbacked address in a code
     or external segment when the implementation lives in a different module.
@@ -1087,7 +1102,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                 if edit.get("preview"):
                     results.append(_global_resize_preview(ea, tif, edit.get("offset", 0)))
                     continue
-                applied = ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE)
+                applied, reference_slot = _apply_global_tinfo(ea, tif)
                 saved_type = ida_typeinf.tinfo_t()
                 has_type = ida_nalt.get_tinfo(saved_type, ea)
                 physical = ida_bytes.get_item_size(ea)
@@ -1110,7 +1125,11 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
                     "ok": verified,
                     "error": None if verified else "Could not verify the requested global type",
                 }
-                if verified and size != physical:
+                if verified and reference_slot is not None:
+                    result["preserved_reference_at"] = hex(reference_slot)
+                    if size != physical:
+                        result["warning"] = "The aggregate declaration spans existing data items. Their outgoing references retain their original source addresses."
+                elif verified and size != physical:
                     result["warning"] = (
                         "The declaration was saved, but its size differs from the IDA data item. "
                         "Inspect the item and its references with preview=true."

@@ -15,7 +15,7 @@ import idautils
 import idc
 
 from .api_modify import _rename_local
-from .api_types import _set_local_type
+from .api_types import _apply_global_tinfo, _set_local_type
 from .utils import decompile_checked, has_subscript_in_name, local_id, parse_address
 
 
@@ -269,7 +269,9 @@ def _set(ea, category, target, field, value, lib, apply):
         if not ida_name.set_name(addr, value, ida_name.SN_CHECK | ida_name.SN_NOWARN):
             raise ValueError("Name rejected")
     else:
-        if not ti.apply_tinfo(addr, tif, ti.TINFO_DEFINITE):
+        applied = (_apply_global_tinfo(addr, tif)[0] if category == "globals"
+                   else ti.apply_tinfo(addr, tif, ti.TINFO_DEFINITE))
+        if not applied:
             raise ValueError("Type rejected")
         observed = _type_at(addr)
         if not observed or not observed.equals_to(tif):

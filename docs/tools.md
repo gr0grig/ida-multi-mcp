@@ -436,6 +436,8 @@ Each context holds one baseline. A successful capture replaces it. Failed captur
 
 ## Structure fields
 
+When applying a global struct, union or array, `set_type` checks the existing items in its extent for outgoing data references to mapped addresses. If it finds one, it saves the declaration on the first item and keeps the original item boundaries. `preserved_reference_at` identifies the first slot with such a reference. A two-slot x86 vtable can therefore have a declared size of eight bytes and a physical first item of four bytes. Looking up references to either implementation still returns its own slot. Cross-build global type transfers use the same preservation behavior for compatible extents.
+
 Read `ida://struct/{name}` for exact `bit_offset` and `bit_size` alongside byte offset and size. For `set_type`, send an edit such as `{"kind":"field","struct":"Channel","field":"state","expected_type":"void *","ty":"State *","preview":true}`. Changes list the old and new bit offset, bit width and type. Omit preview to apply. Layout changes require `allow_resize=true`; IDA can reject overlaps. The plugin checks the current member type before applying and rereads the complete layout afterward.
 
 `read_struct` accepts a member's printed record type, including its `struct`, `class` or `union` prefix, in a subsequent read at that member's address.
