@@ -30,6 +30,29 @@ def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
         assert "readCpu(" not in c.code("cpu_features")
 
 
+def test_static_reads_distinguish_missing_code_bytes_from_bss(build):
+    with live_session(build("decomp_round")) as c:
+        c.python("import ida_segment as s, ida_bytes as b, idc\n"
+                 "assert s.add_segm(0,0x5000,0x5100,'host','CODE')\n"
+                 "assert s.add_segm(0,0x6000,0x6100,'zeros','BSS')\n"
+                 "for ea,name in [(0x5000,'external_handle'),(0x6000,'zero_handle')]:\n"
+                 " assert b.create_dword(ea,4) and idc.set_name(ea,name) and idc.SetType(ea,'int')\n"
+                 "b.put_bytes(0x5010,b'abc\\0')\n"
+                 "assert not b.is_loaded(0x5000) and not b.is_loaded(0x6000)")
+        absent, zero = c.call("get_global_value", queries=["external_handle", "zero_handle"])
+        assert absent["value"] is None and "No loaded byte at 0x5000" in absent["error"]
+        assert zero["value"] == "0x0" and zero["error"] is None
+        raw, = c.call("get_bytes", regions={"addr": "0x5010", "size": 5})
+        assert raw["data"] is None and "0x5014" in raw["error"]
+        value, = c.call("get_int", queries={"addr": "0x5000", "ty": "u32"})
+        assert value["value"] is None and "0x5000" in value["error"]
+        string, = c.call("get_string", addrs="0x5010", encoding="utf-8")
+        assert string["value"] == "abc"
+        c.types(round_remainder="double __usercall f@<st0>(double value@<st0>)")
+        function, = c.call("get_global_value", queries=c.exports["round_remainder"])
+        assert function["value"] is None and "Function at" in function["error"]
+
+
 def test_binary_fingerprint_compares_the_loaded_input_on_request(build):
     with live_session(build("decomp_round")) as c:
         original = c.call("binary_fingerprint")

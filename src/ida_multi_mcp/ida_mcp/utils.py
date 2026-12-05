@@ -24,6 +24,7 @@ import ida_ida
 import ida_idp
 import ida_kernwin
 import ida_nalt
+import ida_segment
 import ida_typeinf
 import ida_ua
 import idaapi
@@ -507,7 +508,16 @@ def parse_address(addr: str | int, *, function_names: bool = False) -> int:
     return result
 
 
-def read_bytes_bss_safe(ea: int, size: int) -> bytes:
+def _zero_fill_end(ea: int, stop_at_unavailable: bool) -> int:
+    seg = ida_segment.getseg(ea)
+    if seg is None or seg.type not in (ida_segment.SEG_DATA, ida_segment.SEG_BSS, ida_segment.SEG_COMM):
+        if stop_at_unavailable:
+            return ea
+        raise ValueError(f"No loaded byte at {ea:#x} in the static IDB")
+    return seg.end_ea
+
+
+def read_bytes_bss_safe(ea: int, size: int, *, stop_at_unavailable: bool = False) -> bytes:
     """Read bytes from the IDB, substituting zeros for unloaded BSS bytes."""
     if size <= 0:
         return b""
@@ -518,18 +528,33 @@ def read_bytes_bss_safe(ea: int, size: int) -> bytes:
         data, mask = block
         if len(data) == size and len(mask) >= (size + 7) // 8:
             valid = int.from_bytes(mask, "little")
+            missing = ~valid & ((1 << size) - 1)
+            if not missing:
+                return data
+            # Validate each segment containing missing bytes once, including gaps
+            # after an otherwise valid zero-filled range.
+            while missing:
+                offset = (missing & -missing).bit_length() - 1
+                end = min(_zero_fill_end(ea + offset, stop_at_unavailable) - ea, size)
+                if end == offset:
+                    size = offset
+                    data = data[:size]
+                    break
+                missing &= (-1 << end)
             if not valid:
                 return bytes(size)
-            required = (1 << size) - 1
-            if valid & required == required:
-                return data
             return bytes(byte if mask[i // 8] & (1 << (i % 8)) else 0
                          for i, byte in enumerate(data))
     out = bytearray(size)
+    zero_fill_end = ea
     for offset in range(size):
         current_ea = ea + offset
         if ida_bytes.is_loaded(current_ea):
             out[offset] = ida_bytes.get_byte(current_ea)
+        elif current_ea >= zero_fill_end:
+            zero_fill_end = _zero_fill_end(current_ea, stop_at_unavailable)
+            if zero_fill_end == current_ea:
+                return bytes(out[:offset])
     return bytes(out)
 
 

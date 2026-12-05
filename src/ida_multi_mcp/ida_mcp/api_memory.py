@@ -39,8 +39,7 @@ _MAX_BATCH_SIZE = 500     # Max items in a single batch request
 def get_bytes(regions: list[MemoryRead] | MemoryRead) -> list[dict]:
     """Read raw bytes at one or more addresses.
 
-    Reads the static IDB image, not a live process. Uninitialised BSS reads
-    back as zeroes rather than 0xFF."""
+    Reads the static IDB image. Unloaded bytes in data, BSS and common segments read as zero. Missing bytes elsewhere return an error with the first unavailable address."""
     if isinstance(regions, dict):
         regions = [regions]
 
@@ -111,7 +110,7 @@ def get_int(
         "Integer read requests (ty, addr). ty: i8/u64/i16le/i16be/etc",
     ],
 ) -> list[dict]:
-    """Read integer values from memory addresses"""
+    """Read integer values from the static IDB. Unavailable bytes outside data, BSS and common segments produce an error."""
     if isinstance(queries, dict):
         queries = [queries]
 
@@ -170,7 +169,7 @@ def get_string(
                 segment = idaapi.getseg(ea)
                 if segment is None:
                     raise ValueError("Address is not mapped in the IDB")
-                raw = read_bytes_bss_safe(ea, min(max_length, segment.end_ea-ea))
+                raw = read_bytes_bss_safe(ea, min(max_length, segment.end_ea-ea), stop_at_unavailable=True)
                 width = 4 if codec.startswith('utf-32') else 2 if codec.startswith('utf-16') else 1
                 terminator = next((i for i in range(0,len(raw)-width+1,width)
                                    if raw[i:i+width] == b'\0'*width), None)
@@ -198,6 +197,11 @@ def get_global_variable_value_internal(ea: int) -> str:
     import ida_bytes
     from .sync import IDAError
 
+    import ida_funcs
+
+    func = ida_funcs.get_func(ea)
+    if func and func.start_ea == ea:
+        raise IDAError(f"Function at {ea:#x} has no global variable value")
     tif = ida_typeinf.tinfo_t()
     if not ida_nalt.get_tinfo(tif, ea):
         if not ida_bytes.has_any_name(ea):
@@ -207,7 +211,11 @@ def get_global_variable_value_internal(ea: int) -> str:
         if size == 0:
             raise IDAError(f"Failed to get type information for variable at {ea:#x}")
     else:
+        if tif.is_func():
+            raise IDAError(f"Function at {ea:#x} has no global variable value")
         size = tif.get_size()
+        if size == ida_typeinf.BADSIZE or size < 0:
+            raise IDAError(f"Global at {ea:#x} has no known byte size")
 
     if size == 0 and tif.is_array() and tif.get_array_element().is_decl_char():
         raw = idaapi.get_strlit_contents(ea, -1, 0)
@@ -228,8 +236,7 @@ def get_global_value(
         list[str] | str, "Global variable addresses or names to read values from"
     ],
 ) -> list[dict]:
-    """Read global variable values by address or name
-    (auto-detects hex addresses vs names)"""
+    """Read static global variable values by address or name. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error."""
     from .utils import looks_like_address
 
     queries = normalize_list_input(queries)

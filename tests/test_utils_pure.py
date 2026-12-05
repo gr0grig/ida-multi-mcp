@@ -20,7 +20,7 @@ import pytest
 
 _IDA_MODULES = [
     "ida_bytes", "ida_funcs", "ida_hexrays", "ida_kernwin", "ida_nalt", "ida_typeinf",
-    "ida_ida", "ida_idp", "ida_lines", "ida_ua", "idaapi", "idautils", "idc",
+    "ida_segment", "ida_ida", "ida_idp", "ida_lines", "ida_ua", "idaapi", "idautils", "idc",
 ]
 
 for _name in _IDA_MODULES:
@@ -136,6 +136,20 @@ def test_pseudocode_name_fallback_requires_typed_entry_and_round_trip(monkeypatc
 
 
 class TestBssSafeReads:
+    @pytest.fixture(autouse=True)
+    def data_segment(self, monkeypatch):
+        segment = types.SimpleNamespace(type=utils.ida_segment.SEG_DATA, end_ea=0x4000)
+        monkeypatch.setattr(utils.ida_segment, "getseg", lambda ea: segment)
+
+    @pytest.mark.parametrize("masked", [False, True])
+    def test_unavailable_byte_after_bss(self, monkeypatch, masked):
+        segment = types.SimpleNamespace(type=utils.ida_segment.SEG_BSS, end_ea=0x1002)
+        monkeypatch.setattr(utils.ida_segment, "getseg", lambda ea: segment if ea < segment.end_ea else None)
+        utils.ida_bytes.get_bytes_and_mask.return_value = (bytes(4), bytes(1)) if masked else None
+        utils.ida_bytes.is_loaded.side_effect = lambda ea: False
+        with pytest.raises(ValueError, match="No loaded byte at 0x1002"):
+            read_bytes_bss_safe(0x1000, 4)
+
     def test_read_bytes_bss_safe_zero_fills_unloaded(self):
         load_map = {0x1000: True, 0x1001: False, 0x1002: True, 0x1003: False}
         value_map = {0x1000: 0x41, 0x1002: 0x43}

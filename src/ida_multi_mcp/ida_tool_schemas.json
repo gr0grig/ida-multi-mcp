@@ -2059,7 +2059,7 @@
   },
   {
     "name": "get_bytes",
-    "description": "Read raw bytes at one or more addresses.\n\n    Reads the static IDB image, not a live process. Uninitialised BSS reads\n    back as zeroes rather than 0xFF.",
+    "description": "Read raw bytes at one or more addresses.\n\n    Reads the static IDB image. Unloaded bytes in data, BSS and common segments read as zero. Missing bytes elsewhere return an error with the first unavailable address.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2128,7 +2128,7 @@
   },
   {
     "name": "get_global_value",
-    "description": "Read global variable values by address or name\n    (auto-detects hex addresses vs names)",
+    "description": "Read static global variable values by address or name. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2168,7 +2168,7 @@
   },
   {
     "name": "get_int",
-    "description": "Read integer values from memory addresses",
+    "description": "Read integer values from the static IDB. Unavailable bytes outside data, BSS and common segments produce an error.",
     "inputSchema": {
       "type": "object",
       "properties": {
