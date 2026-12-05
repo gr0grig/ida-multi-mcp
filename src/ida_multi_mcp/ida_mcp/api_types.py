@@ -394,7 +394,7 @@ def _stack_use_page(cf, location, offset, limit):
             total += 1
             if not offset < total <= offset + limit:
                 return 0
-            parents = list(reversed(self.parents))
+            parents = [p for p in reversed(self.parents) if p is not None]
             owner = next((p for p in parents if p.is_expr()), None)
             addr = next((p.ea for p in [e, *parents] if p.ea != idaapi.BADADDR), None)
             local, name = variables[e.v.idx]
@@ -453,6 +453,7 @@ def split_stack_local(
 
     Returns the original and new local IDs and the assignment before and after the
     split. Use the IDs with set_type or rename. A repeated split is idempotent.
+    Preview counts a direct return of the local as a read.
     An unconfirmed split and a preview restore all prior local settings.
     """
     if use_offset < 0 or not 1 <= use_limit <= 200:

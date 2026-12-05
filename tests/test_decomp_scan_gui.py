@@ -556,7 +556,7 @@ def test_split_stack_local_preview_rollback_retry_and_reopen(build, tmp_path):
     saved = tmp_path / "lifetimes.i64"
     with live_session(build("decomp_stack_lifetimes")) as c:
         ea = c.exports["reused"]
-        c.types(inspect="int __cdecl f(void *const *slot)", reused="int __cdecl f(void *first, void *second)")
+        c.types(inspect="int __cdecl f(void *const *slot)", reused="void *__cdecl f(void *first, void *second)")
         name, site, other = ast.literal_eval(c.python(f"""
 import ida_hexrays as h, idautils, idc
 cf = h.decompile({ea}, None, h.DECOMP_NO_CACHE)
@@ -578,6 +578,8 @@ print((cf.get_lvars()[pair[0][1]].name, hex(pair[1][0]), hex(next(a for a, i in 
         assert preview["preview"] and preview["original"]["local_id"] == old["local_id"]
         assert preview["new"]["split_at"] == site and preview["new"]["local_id"] != old["local_id"]
         usage = preview["uses_after"]
+        assert any(u["access"] == "read" and u["expression"] == preview["new"]["name"]
+                   and u["local_id"] == preview["new"]["local_id"] for u in usage["uses"])
         assert {u["local_id"] for u in usage["uses"]} == {old["local_id"], preview["new"]["local_id"]}
         joins = {b["start"] for b in usage["blocks"] if len(b["predecessors"]) > 1 and b["in_cycle"]}
         assert any(u["block"] in joins and u["local_id"] == preview["new"]["local_id"] for u in usage["uses"])

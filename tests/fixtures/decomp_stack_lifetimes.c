@@ -1,7 +1,7 @@
 #define API __declspec(dllexport) __declspec(noinline)
 API int inspect(void *const *slot) { return *slot != 0; }
 
-API __declspec(naked) int reused(void *first, void *second) {
+API __declspec(naked) void *reused(void *first, void *second) {
     __asm {
         push ebp
         mov ebp, esp
@@ -26,7 +26,7 @@ API __declspec(naked) int reused(void *first, void *second) {
         add esp, 4
         cmp eax, 7
         je again
-        add eax, [ebp-8]
+        mov eax, [ebp-4]
         mov esp, ebp
         pop ebp
         ret

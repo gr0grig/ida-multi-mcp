@@ -4137,7 +4137,7 @@
   },
   {
     "name": "split_stack_local",
-    "description": "Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.\n\n    Returns the original and new local IDs and the assignment before and after the\n    split. Use the IDs with set_type or rename. A repeated split is idempotent.\n    An unconfirmed split and a preview restore all prior local settings.",
+    "description": "Split a reused stack local at an assignment in fresh Hex-Rays pseudocode.\n\n    Returns the original and new local IDs and the assignment before and after the\n    split. Use the IDs with set_type or rename. A repeated split is idempotent.\n    Preview counts a direct return of the local as a read.\n    An unconfirmed split and a preview restore all prior local settings.",
     "inputSchema": {
       "type": "object",
       "properties": {
