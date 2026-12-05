@@ -206,6 +206,8 @@ With the headless test environment configured, run `python -m pytest -q tests/te
 
 The live recovery suite was tested on **IDA Pro 9.2** on Windows. It exercises every rule advertised in the `decomp_scan` schema. The tests reopen saved IDBs in a new IDA process and check the recovered types or pseudocode alongside the scan results. The code-generation cases also verify that expected `remnant` findings remain visible when requested.
 
+If a call-site type fails verification after decompilation, the error includes the requested signature and the effective signature or the number of matching calls. Explicit register locations and spoil lists help explain differences. A failed edit restores the previous operand types for the group.
+
 When Hex-Rays loads a callback through a table base plus an integer byte offset, the scanner checks the declared element type of the base. A cast at the load alone leaves untyped slots open for review.
 
 For x86-32 callback assignments, a finding can include `callback_stub.field`, `implementation_ea` and `stack_cleanup_bytes`. These identify a field assigned a two-instruction function that clears EAX and returns. Cleanup counts bytes popped by the return instruction. Different field declarations can share the same implementation. Use `include_reviewed=true` to see the evidence for previously reviewed assignments.

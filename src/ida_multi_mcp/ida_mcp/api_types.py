@@ -591,10 +591,21 @@ def _set_callsite_group(edits):
             # A direct callee expression can retain the shared entry prototype.
             # The argument list carries the signature used at this call site.
             stored = ida_typeinf.tinfo_t()
-            if (len(calls) != 1 or not ida_nalt.get_op_tinfo(stored, ea, 0)
-                    or not stored.equals_to(pointer)
-                    or not calls[0].a.functype.equals_to(pointer.get_pointed_object())):
-                raise ValueError(f"Fresh pseudocode did not confirm the requested call operand type at {ea:#x}")
+            saved = ida_nalt.get_op_tinfo(stored, ea, 0)
+            requested = pointer.get_pointed_object()
+            if (len(calls) != 1 or not saved or not stored.equals_to(pointer)
+                    or not calls[0].a.functype.equals_to(requested)):
+                details = [f"Requested {requested}"]
+                if not saved or not stored.equals_to(pointer):
+                    details.append(f"Stored {stored}" if saved else "No stored operand type")
+                if len(calls) == 1:
+                    details.append(f"Effective {calls[0].a.functype}")
+                else:
+                    details.append(f"Found {len(calls)} matching ctree calls")
+                raise ValueError(
+                    f"Fresh pseudocode did not confirm the requested call operand type at {ea:#x}. "
+                    + ". ".join(details)
+                )
             results.append({"edit": edit, "ok": True, "addr": hex(ea), "type": str(pointer),
                             "applied": not edit.get("preview"), "argument_count": calls[0].a.size(),
                             "expression": calls[0].dstr()})
