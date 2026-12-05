@@ -67,6 +67,30 @@ def _intrinsic_at(calls, ea):
     return {"name": call.name, "type": str(call.tif)}
 
 
+def _helper_calls(cf, name):
+    return [item for item in cf.treeitems if item.op == hx.cot_call
+            and item.cexpr.x.op == hx.cot_helper and item.cexpr.x.helper == name]
+
+
+def _rendered_intrinsic_ea(cf, ea, name, previously_visible):
+    calls = _helper_calls(cf, name)
+    if any(item.ea == ea for item in calls):
+        return ea
+    # A branch can absorb the helper into its condition. Require a newly visible,
+    # unique call and an IDA mapping from the annotated site to its statement.
+    if previously_visible or len(calls) != 1:
+        return None
+    address_map = cf.get_eamap()
+    if ea not in address_map.keys():
+        return None
+    item = calls[0]
+    while item and item.is_expr():
+        item = cf.body.find_parent_of(item)
+    if item and any(stmt.index == item.index for stmt in address_map[ea]):
+        return calls[0].ea
+    return None
+
+
 @tool
 @idasync
 def set_instruction_intrinsic(
@@ -75,7 +99,7 @@ def set_instruction_intrinsic(
     action: Annotated[str, "inspect, preview, apply or clear"] = "inspect",
     function_addr: Annotated[str, "Optional function entry whose pseudocode contains the instruction"] = "",
 ) -> dict:
-    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. For x86 FXAM use unsigned short __usercall __spoils<> x87_examine_status@<fpstat>(long double value@<st0>); the pseudocode register comment spells fpstat as fps. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
+    """Model one machine instruction as a user-defined call in pseudocode. For example, use unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned index@<ecx>);. A scattered return can describe CPUID's four output registers. For x86 FXAM use unsigned short __usercall __spoils<> x87_examine_status@<fpstat>(long double value@<st0>); the pseudocode register comment spells fpstat as fps. Preview returns a pseudocode diff, reports introduced_reads and resolved_reads when uninitialized_local findings change, and restores the prior annotation. When Hex-Rays folds a newly visible unique helper into a mapped statement, pseudocode_ea gives its rendered address. Apply and clear verify the saved mapping and fresh decompilation. Use idb_save to persist edits to disk."""
     ea, entry, mnemonic = _instruction(addr)
     if function_addr:
         entry = parse_address(function_addr)
@@ -103,6 +127,7 @@ def set_instruction_intrinsic(
             return dict(result, current=previous, changed=False, diff="", diff_truncated=False)
         prior = _fresh(entry)
         before = str(prior)
+        previously_visible = bool(expected and _helper_calls(prior, expected["name"]))
         if action == "preview":
             previous_reads = _undefined_reads(prior)
         keep = False
@@ -118,12 +143,12 @@ def set_instruction_intrinsic(
                 with _user_calls(entry) as verified:
                     if _intrinsic_at(verified, ea) != expected:
                         raise IDAError("Hex-Rays did not save the requested mapping")
-                if expected and not any(
-                    item.op == hx.cot_call and item.ea == ea
-                    and item.cexpr.x.op == hx.cot_helper and item.cexpr.x.helper == expected["name"]
-                    for item in after.treeitems
-                ):
-                    raise IDAError("The intrinsic call is absent from fresh pseudocode at this instruction")
+                if expected:
+                    rendered_ea = _rendered_intrinsic_ea(after, ea, expected["name"], previously_visible)
+                    if rendered_ea is None:
+                        raise IDAError("The intrinsic call is absent from fresh pseudocode at this instruction")
+                    if rendered_ea != ea:
+                        result["pseudocode_ea"] = hex(rendered_ea)
                 result.update(_changes(before, str(after)))
                 if action == "preview":
                     reads = _undefined_reads(after)

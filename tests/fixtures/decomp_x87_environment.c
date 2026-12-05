@@ -44,3 +44,19 @@ __declspec(dllexport, naked) void update_control(unsigned control)
         ret
     }
 }
+
+__declspec(dllexport, naked) unsigned classify_control(void)
+{
+    __asm {
+        push edx
+        fnstcw [esp]
+        jz special
+        movzx eax, word ptr [esp]
+        add esp, 4
+        ret
+    special:
+        mov eax, 0xDEAD
+        add esp, 4
+        ret
+    }
+}

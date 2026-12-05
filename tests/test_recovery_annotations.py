@@ -107,6 +107,30 @@ def test_missing_x87_environment_store_tracks_rendered_update(build):
         assert not findings()
 
 
+def test_intrinsic_folded_into_following_branch(build):
+    with live_session(build("decomp_x87_environment")) as c:
+        addr = c.exports["classify_control"]
+        c.types(classify_control="unsigned __usercall f@<eax>(bool special@<zf>)")
+        store, branch = c.python(f"import idautils,idc\nprint(' '.join(hex(e) for e in idautils.FuncItems({addr}) "
+                                 "if idc.print_insn_mnem(e) in ('fnstcw','jz')))").split()
+        decl = ("bool __usercall __spoils<> save_control_preserve_zf@<zf>"
+                "(unsigned short *destination@<esp>, bool special@<zf>);")
+        for action in ("preview", "apply"):
+            result = c.call("set_instruction_intrinsic", addr=store, action=action, declaration=decl)
+            assert result["pseudocode_ea"] == branch
+            assert ("save_control_preserve_zf" in c.code("classify_control")) == (action == "apply")
+        assert c.call("set_instruction_intrinsic", addr=store)["current"]["name"] == "save_control_preserve_zf"
+        c.call("set_instruction_intrinsic", addr=store, action="clear")
+        other = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) "
+                         "if idc.print_insn_mnem(e)=='mov' and idc.get_operand_value(e,1)==0xDEAD)))")
+        c.call("set_instruction_intrinsic", addr=other, action="apply",
+               declaration="unsigned __usercall __spoils<> save_control_preserve_zf@<eax>();")
+        with pytest.raises(AssertionError, match="absent from fresh pseudocode"):
+            c.call("set_instruction_intrinsic", addr=store, action="apply", declaration=decl)
+        assert c.call("set_instruction_intrinsic", addr=store)["current"] is None
+        assert c.call("set_instruction_intrinsic", addr=other)["current"]["name"] == "save_control_preserve_zf"
+
+
 def test_missing_nan_call_tracks_parity_annotation(build):
     with live_session(build("decomp_nan_call")) as c:
         addr = c.exports["classify_nan"]
