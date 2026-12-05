@@ -47,6 +47,7 @@ def main():
     parser.add_argument("source")
     parser.add_argument("target")
     parser.add_argument("--maps", nargs=2)
+    parser.add_argument("--review", action="store_true", help="Evaluate read-only top-five lists for unresolved functions")
     args = parser.parse_args()
     call = IdaMultiMcpServer().server.registry.methods["tools/call"]
     def invoke(**params):
@@ -67,6 +68,42 @@ def main():
         r["kind"] for r in matches if r["target"] and r["target"] != r["source"]))
     if args.maps:
         summary["validation"] = evaluate(*(symbols(path) for path in args.maps), matches)
+    if args.review:
+        truth = collections.defaultdict(set)
+        if args.maps:
+            left, right = (symbols(path) for path in args.maps)
+            for name in left.keys() & right.keys():
+                truth[left[name]].add(right[name])
+        counts = collections.Counter()
+        for row in matches:
+            if row["target"] is not None:
+                continue
+            candidates = invoke(action="review", source_addr=row["source"], plan_id=page["plan_id"])["candidates"]
+            counts["queries"] += 1
+            counts["with_candidates"] += bool(candidates)
+            counts["with_byte_windows"] += any(c["windows"] for c in candidates)
+            targets = [c["target_addr"] for c in candidates]
+            expected = truth[row["source"]]
+            if len(expected) == 1:
+                correct, = expected
+                counts["labelled"] += 1
+                counts["labelled_with_candidates"] += bool(candidates)
+                counts["correct_first"] += correct in targets[:1]
+                counts["correct_top_five"] += correct in targets
+                if correct in targets and counts["inspected_pairs"] < 100:
+                    pair = dict(source_addr=row["source"], target_addr=correct, plan_id=page["plan_id"])
+                    evidence = invoke(action="review", **pair)["alignment"]
+                    counts["inspected_pairs"] += 1
+                    counts["pairs_with_alignment"] += bool(evidence["spans"])
+                    blocked = call("transfer_functions", dict(action="apply", **pair))
+                    assert blocked["isError"] and "not a resolved candidate" in blocked["structuredContent"]["error"]
+                    for window in candidates[targets.index(correct)]["windows"][:1]:
+                        from ida_multi_mcp.tools.similarity import _call_ida
+                        for iid, field in ((args.source, "source_ea"), (args.target, "target_ea")):
+                            data, = _call_ida(iid, "get_bytes", {"regions": {"addr": window[field], "size": 8}})
+                            assert bytes(int(x, 16) for x in data["data"].split()).hex() == window["bytes"]
+                        counts["windows_verified_in_both_idbs"] += 1
+        summary["manual_review"] = counts
     print(json.dumps(summary, indent=2))
 
 
