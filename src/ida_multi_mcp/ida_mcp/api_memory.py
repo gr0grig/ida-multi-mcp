@@ -296,7 +296,7 @@ def get_global_value(
         list[str] | str, "Global variable addresses or names to read values from"
     ],
 ) -> list[dict]:
-    """Read static global variable values by address or name. A named data item without an explicit type uses its IDA item size. At an interior address, the start of an unambiguous struct field or array element uses its declared width, including named aggregate declarations spanning separate IDA data items. For padding or the middle of a scalar, request an explicit width with get_int or get_bytes. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error."""
+    """Read static global variable values by address or name. A named data item without an explicit type uses its IDA item size. At an interior address, the start of an unambiguous struct field or array element uses its declared width, including named aggregate declarations spanning separate data items or undefined addresses inside the declared extent. For padding or the middle of a scalar, request an explicit width with get_int or get_bytes. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error."""
     from .utils import looks_like_address
 
     queries = normalize_list_input(queries)

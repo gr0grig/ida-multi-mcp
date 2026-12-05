@@ -541,7 +541,8 @@ def static_object_type(ea):
     tif = ida_typeinf.tinfo_t()
     if ida_nalt.get_tinfo(tif, head):
         return _type_at_offset(tif, ea - head)
-    if not ida_bytes.is_data(ida_bytes.get_flags(head)):
+    flags = ida_bytes.get_flags(head)
+    if not (ida_bytes.is_data(flags) or ida_bytes.is_unknown(flags)):
         return None
     aggregate = enclosing_named_aggregate(head)
     if aggregate is None:
@@ -551,6 +552,12 @@ def static_object_type(ea):
     if field is None:
         raise ValueError(f"Address {ea:#x} is inside the aggregate at {base:#x} without a distinct "
                          "typed field or array element here. Use get_int or get_bytes for a raw read.")
+    next_index = ida_name.get_nlist_idx(ea)
+    if next_index < ida_name.get_nlist_size():
+        boundary = ida_name.get_nlist_ea(next_index)
+        if ea < boundary < ea + field.get_size():
+            raise ValueError(f"Inferred field at {ea:#x} crosses the named object at {boundary:#x}. "
+                             "Use get_int or get_bytes for a raw read.")
     return field
 
 

@@ -196,6 +196,34 @@ def test_auto_string_uses_ida_width_and_recognizes_empty_char_arrays(build):
         assert unterminated["value"] is None and "terminator" in unterminated["error"]
 
 
+def test_read_array_elements_without_separate_ida_items(build):
+    with live_session(build("decomp_round")) as c:
+        c.declare("struct Probe { unsigned value; };")
+        c.python("""import ida_segment as s, ida_bytes as b, ida_name, ida_nalt, ida_typeinf as t
+e=0x5000
+assert s.add_segm(0,e,e+128,'partial_array','DATA')
+b.put_bytes(e,bytes(range(32)))
+assert b.create_dword(e,4) and ida_name.set_name(e,'sampleArray')
+ty=t.tinfo_t()
+assert t.parse_decl(ty,None,'Probe sampleArray[4];',t.PT_SIL)
+assert ida_nalt.set_tinfo(e,ty)
+ida_nalt.set_userti(e)
+assert b.get_item_size(e)==4 and b.is_unknown(b.get_flags(e+4))
+""")
+        element, interior, outside = c.call("get_global_value", queries=["0x5004", "0x5005", "0x5010"])
+        assert element["value"] == "0x7060504"
+        assert interior["value"] is None and "without a distinct" in interior["error"]
+        assert outside["value"] is None
+        record, = c.call("read_struct", queries={"addr": "0x5008"})
+        assert record["struct"] == "Probe" and record["members"][0]["value"].startswith("0x0B0A0908")
+        c.python("import ida_name\nassert ida_name.set_name(0x500a,'separateObject')")
+        valid, split = c.call("get_global_value", queries=["0x5004", "0x5008"])
+        assert valid == element
+        assert split["value"] is None and "crosses the named object at 0x500a" in split["error"]
+        record, = c.call("read_struct", queries={"addr": "0x5008"})
+        assert record["members"] is None and "0x500a" in record["error"]
+
+
 def test_global_value_uses_enclosing_field_width(build):
     with live_session(build("decomp_round")) as c:
         c.declare("struct ValuePair { unsigned prefix, value; };",
