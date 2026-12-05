@@ -19,7 +19,7 @@ import pytest
 # ---------------------------------------------------------------------------
 
 _IDA_MODULES = [
-    "ida_bytes", "ida_funcs", "ida_hexrays", "ida_kernwin", "ida_nalt", "ida_typeinf",
+    "ida_bytes", "ida_funcs", "ida_hexrays", "ida_kernwin", "ida_nalt", "ida_name", "ida_typeinf",
     "ida_segment", "ida_ida", "ida_idp", "ida_lines", "ida_ua", "idaapi", "idautils", "idc",
 ]
 

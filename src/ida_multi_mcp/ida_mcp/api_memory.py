@@ -21,6 +21,7 @@ from .utils import (
     IntWrite,
     MemoryPatch,
     MemoryRead,
+    enclosing_named_aggregate,
     normalize_list_input,
     parse_address,
     read_bytes_bss_safe,
@@ -227,10 +228,23 @@ def get_string(
 
 def _interior_object_type(ea):
     head = ida_bytes.get_item_head(ea)
-    offset = ea - head
     tif = ida_typeinf.tinfo_t()
-    if offset <= 0 or not ida_nalt.get_tinfo(tif, head):
+    if ida_nalt.get_tinfo(tif, head):
+        return _type_at_offset(tif, ea - head) if ea != head else None
+    if not ida_bytes.is_data(ida_bytes.get_flags(head)):
         return None
+    aggregate = enclosing_named_aggregate(head)
+    if aggregate is None:
+        return None
+    base, owner = aggregate
+    field = _type_at_offset(owner, ea - base)
+    if field is None:
+        raise ValueError(f"Address {ea:#x} is inside the aggregate at {base:#x} without a distinct "
+                         "typed field or array element here. Use get_int or get_bytes for a raw read.")
+    return field
+
+
+def _type_at_offset(tif, offset):
     while offset:
         if offset >= tif.get_size():
             return None
@@ -308,7 +322,7 @@ def get_global_value(
         list[str] | str, "Global variable addresses or names to read values from"
     ],
 ) -> list[dict]:
-    """Read static global variable values by address or name. A named data item without an explicit type uses its IDA item size. At an interior address, the start of an unambiguous struct field or array element uses its declared width. For padding or the middle of a scalar, request an explicit width with get_int or get_bytes. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error."""
+    """Read static global variable values by address or name. A named data item without an explicit type uses its IDA item size. At an interior address, the start of an unambiguous struct field or array element uses its declared width, including named aggregate declarations spanning separate IDA data items. For padding or the middle of a scalar, request an explicit width with get_int or get_bytes. Functions, unsized types and unavailable bytes outside data, BSS and common segments return a per-query error."""
     from .utils import looks_like_address
 
     queries = normalize_list_input(queries)

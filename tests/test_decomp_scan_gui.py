@@ -2091,6 +2091,14 @@ ida_nalt.set_tinfo(base, a)
 ida_nalt.set_userti(base)
 assert ida_nalt.is_userti(base) and ida_bytes.get_item_size(base) == 4
 """)
+        def value_at(offset):
+            return c.call("get_global_value", queries=hex(base + offset))[0]["value"]
+
+        c.python(f"import ida_bytes\nida_bytes.put_dword({base + 4}, 0x12345678);ida_bytes.put_dword({base + 8}, 0x76543210)")
+        assert value_at(4) == "0x12345678"
+        assert value_at(5) is None
+        assert value_at(12) is None
+
         def found(start):
             return {row["global_ea"] for row in
                     c.scan(kinds="globals", global_start=hex(start))["findings"]}
@@ -2100,6 +2108,7 @@ assert ida_nalt.is_userti(base) and ida_bytes.get_item_size(base) == 4
         assert not c.scan(kinds="global_name", addrs=c.exports["fetch_limit"])["findings"]
         # A separate named object bounds the evidence from the original declaration.
         c.python(f"import ida_name\nassert ida_name.set_name({base + 4}, 'separate_counter')")
+        assert value_at(8) == "0x76543210"  # Independently referenced dword.
         assert hex(base + 8) in found(base + 8)
         c.python(f"import ida_name, ida_nalt\nassert ida_name.set_name({base + 4}, '')\nida_nalt.clr_userti({base})")
         assert hex(base + 8) in found(base + 8)
@@ -2113,9 +2122,11 @@ ida_nalt.set_userti({base})
 """)
 
         set_array(10)
+        assert value_at(4) == "0x78" and value_at(8) == "0x76543210"
         assert hex(base + 4) not in found(base + 4)
         assert hex(base + 8) in found(base + 8)  # The dword straddles the end.
         set_array(40)
+        assert value_at(4) is None
         assert hex(base + 4) in found(base + 4)  # The declaration crosses the segment.
 
         c.declare("struct ScanRecord { unsigned prefix; union { double amount; unsigned halves[2]; } value; };")
@@ -2127,6 +2138,17 @@ ida_nalt.set_userti({base})
 """)
         assert hex(base + 8) not in found(base + 8)
         assert hex(base + 16) in found(base + 16)
+        assert value_at(4) is None  # Padding before the 8-byte union.
+        assert value_at(9) is None  # Interior of a union without a selected member.
+
+        c.declare("struct FieldPair { unsigned char kind; unsigned char pad; unsigned short value; };")
+        c.python(f"""import ida_typeinf as t, ida_nalt
+a = t.tinfo_t()
+assert t.parse_decl(a, None, "FieldPair pairs[3];", t.PT_SIL)
+ida_nalt.set_tinfo({base}, a)
+ida_nalt.set_userti({base})
+""")
+        assert value_at(6) == "0x1234"
 
 
 def test_x87_register_argument_tracks_stack_slots(build):

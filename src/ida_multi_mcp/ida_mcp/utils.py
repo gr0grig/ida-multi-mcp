@@ -24,6 +24,7 @@ import ida_ida
 import ida_idp
 import ida_kernwin
 import ida_nalt
+import ida_name
 import ida_segment
 import ida_typeinf
 import ida_ua
@@ -515,6 +516,23 @@ def _zero_fill_end(ea: int, stop_at_unavailable: bool) -> int:
             return ea
         raise ValueError(f"No loaded byte at {ea:#x} in the static IDB")
     return seg.end_ea
+
+
+def enclosing_named_aggregate(head):
+    """Return the preceding, explicitly typed object if it covers this entire IDA item."""
+    index = ida_name.get_nlist_idx(head)
+    if not index or (index < ida_name.get_nlist_size() and ida_name.get_nlist_ea(index) == head):
+        return None
+    base = ida_name.get_nlist_ea(index - 1)
+    owner = ida_typeinf.tinfo_t()
+    if (not ida_nalt.is_userti(base) or not ida_nalt.get_tinfo(owner, base)
+            or not (owner.is_array() or owner.is_udt())):
+        return None
+    seg = ida_segment.getseg(base)
+    size = owner.get_size()
+    if seg and 0 < size <= seg.end_ea - base and head + ida_bytes.get_item_size(head) <= base + size:
+        return base, owner
+    return None
 
 
 def read_bytes_bss_safe(ea: int, size: int, *, stop_at_unavailable: bool = False) -> bytes:

@@ -26,7 +26,7 @@ import idautils
 
 from .rpc import tool
 from .sync import CancelledError, IDASyncError, idasync
-from .utils import parse_address
+from .utils import enclosing_named_aggregate, parse_address
 
 BAD = ida_idaapi.BADADDR
 GROUPS = {
@@ -199,25 +199,6 @@ def _data_segment(seg):
     )
 
 
-def _inside_named_aggregate(head):
-    """An applied array or record can span several physical data items in IDA."""
-    index = ida_name.get_nlist_idx(head)
-    if index == 0:
-        return False
-    if index < ida_name.get_nlist_size() and ida_name.get_nlist_ea(index) == head:
-        return False
-    base = ida_name.get_nlist_ea(index - 1)
-    if not ida_nalt.is_userti(base) or AUTO_DATA.fullmatch(ida_name.get_nlist_name(index - 1)):
-        return False
-    owner = ida_typeinf.tinfo_t()
-    if not ida_nalt.get_tinfo(owner, base) or not (owner.is_array() or owner.is_udt()):
-        return False
-    seg = ida_segment.getseg(base)
-    size = owner.get_size()
-    return (seg is not None and 0 < size <= seg.end_ea - base
-            and head + ida_bytes.get_item_size(head) <= base + size)
-
-
 def _unnamed_global(ea):
     """Resolve interior references to the owning IDB item before checking its name."""
     head = ida_bytes.get_item_head(ea)
@@ -229,8 +210,10 @@ def _unnamed_global(ea):
     name = ida_name.get_ea_name(head) or ""
     if name and not (AUTO_DATA.fullmatch(name) or ida_bytes.has_dummy_name(flags)):
         return None
-    if ida_bytes.is_data(flags) and _inside_named_aggregate(head):
-        return None
+    if ida_bytes.is_data(flags):
+        aggregate = enclosing_named_aggregate(head)
+        if aggregate and not AUTO_DATA.fullmatch(ida_name.get_ea_name(aggregate[0])):
+            return None
     return head, name
 
 
