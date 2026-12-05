@@ -36,27 +36,29 @@ def member_type(size, **flags):
 def test_seh_return_requires_filter_only_predecessors(incoming, filters, landing_pads, expected):
     flags = SimpleNamespace(TBEA_SEHFILT=1, TBEA_SEHLPAD=2,
                             is_ea_tryblks=lambda ea, flag: ea in (filters if flag == 1 else landing_pads))
-    check = load_operation("api_decomp_scan.py", "_seh_filter_exit", ida_tryblks=flags)
+    check = load_operation("api_decomp_scan.py", "_exception_funclet_exit", ida_tryblks=flags)
     graph = {ea: SimpleNamespace(start_ea=ea, end_ea=ea + 1) for ea in incoming}
     for ea, predecessors in incoming.items():
         graph[ea].preds = lambda predecessors=predecessors: (graph[p] for p in predecessors)
-    assert check(graph[3], 0, set()) is expected
+    assert check(graph[3], 0, set(), set()) is expected
+    flags.is_ea_tryblks = lambda ea, flag: flag == flags.TBEA_SEHLPAD and ea in landing_pads
+    assert check(graph[3], 0, set(), filters) is expected
 
 
 def test_seh_shared_cleanup_requires_a_matching_call_and_a_recorded_filter():
     flags = SimpleNamespace(TBEA_SEHFILT=1, TBEA_SEHLPAD=2,
                             is_ea_tryblks=lambda ea, flag: ea == 12 and flag == 1)
-    check = load_operation("api_decomp_scan.py", "_seh_filter_exit", ida_tryblks=flags)
+    check = load_operation("api_decomp_scan.py", "_exception_funclet_exit", ida_tryblks=flags)
     caller = SimpleNamespace(start_ea=0, end_ea=10, preds=lambda: [])
     filter_entry = SimpleNamespace(start_ea=12, end_ea=16, preds=lambda: [])
     cleanup = SimpleNamespace(start_ea=16, end_ea=24, preds=lambda: [caller, filter_entry])
-    assert check(cleanup, 0, {(10, 16)})
-    assert not check(cleanup, 0, {(10, 17)})
-    assert not check(cleanup, 0, {(11, 16)})
+    assert check(cleanup, 0, {(10, 16)}, set())
+    assert not check(cleanup, 0, {(10, 17)}, set())
+    assert not check(cleanup, 0, {(11, 16)}, set())
     cleanup.preds = lambda: [caller]
-    assert not check(cleanup, 0, {(10, 16)})
+    assert not check(cleanup, 0, {(10, 16)}, set())
     filter_entry.preds = lambda: [caller]
-    assert check(filter_entry, 0, {(10, 12)})
+    assert check(filter_entry, 0, {(10, 12)}, set())
 
 
 def test_local_call_returns_matches_only_the_direct_call_ending_at_the_continuation():

@@ -9,7 +9,7 @@ import ida_ua
 import idautils
 
 from .cpp_rtti import InvalidLayout, read_bytes, read_pointer, read_record
-from .cpp_win_eh import frame_maps, validate_frame_maps
+from .cpp_win_eh import frame_actions, frame_maps, validate_frame_maps
 
 
 _VERSIONS = {0x19930520: 1, 0x19930521: 2, 0x19930522: 3}
@@ -148,6 +148,18 @@ def _locate(addr):
     raise InvalidLayout(
         "No Microsoft x86 FuncInfo or registration thunk at this address"
     )
+
+
+def unwind_action_targets(entry):
+    """Return cleanup entry points from the function's verified x86 registration."""
+    try:
+        meta, binding = _locate(entry)
+        if binding.get("function") != hex(entry):
+            return set()
+        _, (states, uw, *_) = _header(meta)
+        return {int(row["target"], 16) for row in frame_actions(0, states, uw) if row["target"]}
+    except InvalidLayout:
+        return set()
 
 
 def _page(start, count, limit):

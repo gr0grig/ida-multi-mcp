@@ -228,8 +228,8 @@ def _fh3(parser, base, ea):
     return result, *frame_maps(parser, base, states, uw, tries, tb, ips, ip)
 
 
-def frame_maps(parser, base, states, uw, tries, tb, ips, ip):
-    actions, handlers, ip_states = [], [], []
+def frame_actions(base, states, uw):
+    actions = []
     for i in range(states):
         parent, target = read_record(base + uw + 8 * i, "iI", 8)
         if not -1 <= parent < i:
@@ -242,6 +242,12 @@ def frame_maps(parser, base, states, uw, tries, tb, ips, ip):
                 target=hex(_mapped(base + target, True)) if target else None,
             )
         )
+    return actions
+
+
+def frame_maps(parser, base, states, uw, tries, tb, ips, ip):
+    actions = frame_actions(base, states, uw)
+    handlers, ip_states = [], []
     for i in range(tries):
         low, high, last, n, array = read_record(base + tb + 20 * i, "iiiII", 20)
         if (
