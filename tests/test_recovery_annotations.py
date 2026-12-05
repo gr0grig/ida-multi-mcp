@@ -46,6 +46,18 @@ def test_static_reads_distinguish_missing_code_bytes_from_bss(build):
         assert raw["data"] is None and "0x5014" in raw["error"]
         value, = c.call("get_int", queries={"addr": "0x5000", "ty": "u32"})
         assert value["value"] is None and "0x5000" in value["error"]
+        c.declare("struct PartialRecord { unsigned prefix; unsigned short gap; unsigned short tail; };")
+        c.python("import ida_bytes as b\nb.put_bytes(0x5014,b'X');b.put_bytes(0x5016,b'YZ')")
+        partial, empty, zeroed = c.call("read_struct", queries=[
+            {"addr": a, "struct": "PartialRecord"} for a in ("0x5010", "0x5000", "0x6000")
+        ])
+        first, gap, last = partial["members"]
+        assert partial["unreadable_members"] == 1
+        assert first["value"].startswith("0x00636261") and last["value"].startswith("0x5A59")
+        assert "error" not in first and "error" not in last
+        assert gap["value"] == "<failed to read>" and "0x5015" in gap["error"]
+        assert empty["unreadable_members"] == 3
+        assert "unreadable_members" not in zeroed and all("error" not in m for m in zeroed["members"])
         string, = c.call("get_string", addrs="0x5010", encoding="utf-8")
         assert string["value"] == "abc"
         c.types(round_remainder="double __usercall f@<st0>(double value@<st0>)")

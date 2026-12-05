@@ -108,7 +108,7 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
     Bitfields include bit_offset and bit_size. Their values use the declared
     width and signedness. A zero-width alignment field has a null value.
     Pointer values use the field's declared storage width and target byte order,
-    including mixed-width and segmented pointers. The hex value is the stored representation.
+    including mixed-width and segmented pointers. The hex value is the stored representation. Failed member reads include an error and retain their value placeholder. Records with read failures report unreadable_members.
     """
 
     queries = normalize_dict_list(queries)
@@ -173,6 +173,7 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
                 continue
 
             members = []
+            unreadable = 0
             for member in udt_data:
                 bit_offset = member.begin()
                 offset = bit_offset // 8
@@ -183,6 +184,7 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
                 # Read memory value at member address
                 member_addr = addr + offset
                 is_bitfield = member.type.is_bitfield()
+                read_error = None
                 try:
                     if is_bitfield:
                         details = ida_typeinf.bitfield_type_data_t()
@@ -212,8 +214,10 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
                             for byte in read_bytes_bss_safe(member_addr, min(member_size, 16))
                         ]
                         value_str = f"[{' '.join(bytes_data)}{'...' if member_size > 16 else ''}]"
-                except Exception:
+                except Exception as exc:
                     value_str = "<failed to read>"
+                    read_error = str(exc) or type(exc).__name__
+                    unreadable += 1
 
                 member_info = {
                     "offset": f"0x{offset:08X}",
@@ -223,13 +227,16 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
                     "value": value_str,
                 }
 
+                if read_error is not None:
+                    member_info["error"] = read_error
                 if is_bitfield:
                     member_info.update(bit_offset=bit_offset, bit_size=member.size)
                 members.append(member_info)
 
-            results.append(
-                {"addr": addr_str, "struct": struct_name, "members": members}
-            )
+            record = {"addr": addr_str, "struct": struct_name, "members": members}
+            if unreadable:
+                record["unreadable_members"] = unreadable
+            results.append(record)
         except Exception as e:
             results.append(
                 {
