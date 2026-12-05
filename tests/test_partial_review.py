@@ -67,3 +67,31 @@ def test_normalized_ranges_report_no_overlap():
     def page(keys):
         return {"chunks": [[(i, i+1, k) for i,k in enumerate(keys)]], "truncated": False}
     assert align_ranges(page("ABCDEF"), page("CZAB"))["spans"] == []
+
+
+def test_changed_short_function_between_anchors_survives_an_insertion():
+    def function(ea, raw):
+        return record(ea, [(ea, raw)])
+    left = [function(100, b"left anchor bytes 1"), function(120, b"old"),
+            function(140, b"right anchor bytes 2")]
+    right = [function(500, b"left anchor bytes 1"), function(504, b"added"),
+             function(520, b"new"), function(540, b"right anchor bytes 2")]
+    matches = match_functions(left, right)
+    assert matches[1]["target"] is None
+    review = ReviewIndex(left, right, matches)
+    best = review.candidates(hex(120), 5)[0]
+    assert best["target_addr"] == hex(520)
+    assert len(best["layout_anchors"]) == 2 and not best["shared_windows"]
+
+
+def test_relocated_thunk_uses_matched_callee_without_any_byte_overlap():
+    def thunk(addr, payload, callee):
+        return dict(record(addr, [(addr, payload)]), thunk_target=hex(callee))
+    left = [record(100, [(100, b"callee")]), thunk(200, b"old", 100)]
+    right = [thunk(300, b"new", 800), record(800, [(800, b"callee")])]
+    matches = match_functions(left, right)
+    index = ReviewIndex(left, right, matches)
+    hit, = index.candidates(hex(200), 5)
+    assert hit["target_addr"] == hex(300)
+    assert hit["thunk_targets"] == [hex(100), hex(800)]
+    assert matches[1]["target"] is None
