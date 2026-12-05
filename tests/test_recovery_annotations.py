@@ -131,6 +131,14 @@ def test_auto_string_uses_ida_width_and_recognizes_empty_char_arrays(build):
         assert wide["value"] == value
         assert empty["value"] == ""
         assert scalar["value"] is None and scalar["error"]
+        text = "\x17Привет%s}"
+        raw = text.encode("utf-8") + b"\0"
+        c.python(f"import ida_bytes as b,idc\nb.put_bytes(0x5050,{raw!r})\n"
+                 f"assert idc.SetType(0x5050,'const char[{len(raw)}]')\n"
+                 "assert idc.SetType(0x5070,'char[3]')\nb.put_bytes(0x5070,bytes([23,66,67,0]))\nassert not b.is_strlit(b.get_flags(0x5070))")
+        control, unterminated = c.call("get_string", addrs=["0x5050", "0x5070"])
+        assert control["value"] == text
+        assert unterminated["value"] is None and "terminator" in unterminated["error"]
 
 
 def test_global_value_uses_enclosing_field_width(build):

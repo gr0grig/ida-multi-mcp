@@ -179,7 +179,7 @@ def get_string(
 
     Use when you have a pointer from decompiler output; to search for a string
     by content use find(type="string") instead. Explicit encoding also works
-    for character arrays that IDA has not defined as string literals. Automatic reads use the defined IDA string type and recognize empty C strings and empty char arrays. Wide character arrays use the IDB byte order and require a terminator within the array."""
+    for character arrays that IDA has not defined as string literals. Automatic reads use the defined IDA string type and recognize empty C strings and empty char arrays. Typed char arrays use the default narrow IDB encoding. Wide character arrays use the IDB byte order. Both require a terminator within the array."""
     addrs = normalize_list_input(addrs)
     results = []
 
@@ -199,6 +199,12 @@ def get_string(
             if array:
                 element = tif.get_array_element()
                 width = element.get_size()
+                if width == 1 and element.is_decl_char():
+                    codec = ida_nalt.get_encoding_name(ida_nalt.get_default_encoding_idx(1))
+                    if not codec:
+                        raise ValueError("No default narrow string encoding in the IDB")
+                    results.append({"addr": addr, "value": _read_terminated_text(ea, tif.get_size(), codec, 1)})
+                    continue
                 if (element.is_integral() and width in (2, 4)
                         and {element.get_type_name(), element.get_final_type_name()}
                         & {"wchar_t", "WCHAR", "char16_t", "char32_t"}):
@@ -208,10 +214,9 @@ def get_string(
             strtype = ida_nalt.get_str_type(ea) if defined else ida_nalt.STRTYPE_C
             raw = idaapi.get_strlit_contents(ea, -1, strtype)
             if not raw:
-                char_array = array and tif.get_array_element().is_decl_char()
                 c_string = ida_nalt.get_str_type_code(strtype) in (
                     ida_nalt.STRTYPE_C, ida_nalt.STRTYPE_C_16, ida_nalt.STRTYPE_C_32)
-                if (defined and c_string) or char_array:
+                if defined and c_string:
                     width = ida_nalt.get_strtype_bpu(strtype)
                     if width > 0 and read_bytes_bss_safe(ea, width) == bytes(width):
                         results.append({"addr": addr, "value": ""})
