@@ -24,6 +24,39 @@ def test_invalid_symbol_rename_preserves_names_and_continues_batch(build):
         assert c.python(f"import idc\nprint(idc.get_name({addr}),idc.get_name(0x5000))") == original + " renamed_global"
 
 
+def test_x87_rounding_cast_reports_only_rounding_mode_dependent_conversions(build):
+    with live_session(build("decomp_round")) as c:
+        # push ecx/edx; fild [esp+4]; fmul [esp]; convert into [esp+4]; pop twice; ret.
+        prefix = "51 52 36 db 44 24 04 36 d8 0c 24"
+        suffix = "58 58 c3"
+        routines = {
+            0x5000: f"{prefix} 36 db 5c 24 04 {suffix}",  # FISTP
+            0x5040: f"{prefix} 36 db 4c 24 04 {suffix}",  # FISTTP
+            0x5080: f"d9 6c 24 04 {prefix} 36 db 5c 24 04 {suffix}",  # FLDCW first
+            0x50c0: "66 0f 6e c2 f3 0f 2c c0 c3",  # MOVD xmm0,edx; CVTTSS2SI eax,xmm0
+        }
+        c.python(f"""import ida_segment, ida_bytes, ida_ua, ida_funcs, ida_auto, idc
+assert ida_segment.add_segm(0,0x5000,0x5100,'rounding','CODE')
+ida_segment.set_segm_addressing(ida_segment.getseg(0x5000), 1)
+for entry, encoded in {routines!r}.items():
+    raw = bytes.fromhex(encoded)
+    ida_bytes.put_bytes(entry, raw)
+    ea = entry
+    while ea < entry + len(raw):
+        size = ida_ua.create_insn(ea)
+        assert size
+        ea += size
+    assert ida_funcs.add_func(entry, ea)
+    assert idc.SetType(entry,'int __usercall f@<eax>(int value@<ecx>, float scale@<edx>);')
+ida_auto.auto_wait()
+""")
+        for ea in routines:
+            assert c.call("decompile", addr=hex(ea))["code"]
+        rows = c.scan(addrs=list(map(hex, routines)), kinds="x87_rounding_cast")["findings"]
+        assert [(r["ea"], r["status"]) for r in rows] == [("0x500b", "review")]
+        assert "FISTP" in rows[0]["evidence"]
+
+
 def test_raw_fields_compared_prefix_passed_to_call(build):
     with live_session(build("decomp_buffer_prefix")) as c:
         c.types(check_prefix="int __cdecl f(void *data)", check_previous="int __cdecl f(void *data)")

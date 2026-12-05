@@ -53,7 +53,7 @@ GROUPS = {
         "additional_result",
     ),
     "virtual_calls": ("method_table", "virtual_slot"),
-    "width": ("partial_value", "bit_coercion", "packed_bits"),
+    "width": ("partial_value", "bit_coercion", "packed_bits", "x87_rounding_cast"),
     "control_flow": (
         "xadd_zero_test",
         "missing_nan_call",
@@ -1192,6 +1192,9 @@ class Inspection:
         if ("folded_x87_word" in self.selected and ida_ida.inf_is_32bit_exactly()
                 and ida_ida.inf_get_procname() == "metapc"):
             self.check_folded_x87_words(exprs)
+        if ("x87_rounding_cast" in self.selected and ida_ida.inf_is_32bit_exactly()
+                and ida_ida.inf_get_procname() == "metapc"):
+            self.check_x87_rounding_casts(exprs)
         if "callback_prototype" in self.selected:
             self.local_occurrences = Counter(e.v.idx for e in exprs if e.op == hx.cot_var)
         for e in exprs:
@@ -1200,6 +1203,49 @@ class Inspection:
             self.inspect_discriminants()
         self.finish()
         return None
+
+    def check_x87_rounding_casts(self, exprs):
+        candidates = {}
+        insn = ida_ua.insn_t()
+        for expr in exprs:
+            if (expr.op != hx.cot_cast or not expr.type.is_integral() or not expr.type.is_signed()
+                    or not expr.x.type.is_floating()):
+                continue
+            site = expr.ea
+            if site == BAD:
+                # Hex-Rays can anchor only the floating operand of a locationless cast.
+                src = expr.x.ea
+                if src == BAD or not ida_funcs.func_contains(self.func, src) or not ida_ua.decode_insn(insn, src):
+                    continue
+                op = insn.get_canon_mnem()
+                if op not in X87_PUSH and not op.startswith(("fadd", "fsub", "fmul", "fdiv")):
+                    continue
+                site = src + insn.size
+                if list(idautils.CodeRefsTo(site, True)) != [src]:
+                    continue
+            if not ida_funcs.func_contains(self.func, site) or not ida_ua.decode_insn(insn, site):
+                continue
+            op = insn.get_canon_mnem()
+            if op not in ("fist", "fistp"):
+                continue
+            # IDA 9.2 can report dt_double for an m32int FISTP. Use its encoding.
+            raw = (ida_bytes.get_bytes(site, insn.size) or b"").lstrip(bytes.fromhex("26 2e 36 3e 64 65 66 67"))
+            if len(raw) < 2:
+                continue
+            width = {(0xDF, 2): 2, (0xDF, 3): 2, (0xDB, 2): 4, (0xDB, 3): 4,
+                     (0xDF, 7): 8}.get((raw[0], (raw[1] >> 3) & 7))
+            if width == expr.type.get_size():
+                candidates[site] = op
+        if not candidates:
+            return
+        for ea in idautils.FuncItems(self.ea):
+            if ida_ua.decode_insn(insn, ea):
+                op = insn.get_canon_mnem()
+                if op in ("fldcw", "fldenv", "frstor") or op.startswith(("fxrstor", "xrstor")):
+                    return
+        for site, op in candidates.items():
+            self.add("x87_rounding_cast", site, f"{op.upper()} rounds according to the x87 control word. "
+                     "Hex-Rays shows a floating-to-integer cast, which truncates in C. Verify the rounding mode.")
 
     def check_seh_target_data(self):
         if ida_ida.inf_get_procname() != "metapc" or not ida_ida.inf_is_32bit_exactly():
