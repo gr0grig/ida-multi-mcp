@@ -253,6 +253,10 @@ In PE and COFF files, `return_cast` recognizes the UCRT `_malloc_base`, `_calloc
 
 On MSVC x64, a virtual method call and an ordinary callback with no arguments can compile to identical instructions. If Hex-Rays recovers no receiver argument, `virtual_slot` has insufficient evidence to distinguish them. Recover the receiver and table types from other uses, then verify the call with `decompile`.
 
+### Code outside functions
+
+For code coverage, run `decomp_scan(kinds="unowned_code", count=100)` separately. It walks executable segments and reports contiguous decoded instructions outside every function chunk, including shared tails in the ownership check. Each review finding gives the first instruction and exclusive `end_ea`. One span covers an owned chunk, a skipped item or gap, or up to 256 consecutive unowned instructions. A range can contain internal labels or padding. Check its references and bytes before creating a function. Undefined bytes need separate inspection. Exhaust `next_finding_offset`, then pass `next_code_start` as `code_start` with `finding_offset=0`, including after pages with no findings.
+
 ### Function and callback prototypes
 
 `untyped_constant` checks the displayed enum member in relational expressions and lowered comparison chains. A mixed chain reports the values that still appear as numeric discriminants. A chain whose values all display as named members produces no finding.

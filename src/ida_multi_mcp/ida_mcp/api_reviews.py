@@ -86,6 +86,8 @@ def _fingerprint(row, related, cache):
     addresses = {int(row[k], 16) for k in ("function", "ea", "global_ea") if row.get(k)}
     addresses.update(related)
     evidence = [row["evidence"], row["status"]]
+    if row["rule"] == "unowned_code":
+        evidence.append(_range_digest(int(row["ea"], 16), int(row["end_ea"], 16)))
     for ea in sorted(addresses):
         refs = sorted((x.frm, x.type, _entity(x.frm, False, cache)) for x in idautils.XrefsTo(ea, 0))
         evidence.append((ea, _entity(ea, True, cache), refs))
@@ -122,7 +124,7 @@ def review_finding(
     action: Annotated[str, "record, list or forget"],
     rule: Annotated[str, "Exact rule from decomp_scan"] = "",
     addr: Annotated[str, "Evidence address (ea) of the finding"] = "",
-    function: Annotated[str, "Containing function from decomp_scan; omit for standalone global findings"] = "",
+    function: Annotated[str, "Containing function from decomp_scan; omit for standalone database findings"] = "",
     note: Annotated[str, "Reason for the review decision"] = "",
     related_addrs: Annotated[list[str] | None, "Additional evidence addresses in this IDB"] = None,
     subject: Annotated[str, "Optional exact subject to distinguish findings at the same address"] = "",
@@ -132,7 +134,7 @@ def review_finding(
     count: Annotated[int, "Maximum saved reviews to list (1..100)"] = 25,
 ) -> dict:
     """Record a reason for accepting one current finding. Ordinary scans omit it while the evidence matches. An edit to the examined function, its incoming references or related code can reopen the finding. List returns stored notes; use decomp_scan(include_reviewed=true) to verify their current state. Forget removes one decision. Save the IDB to persist records across sessions."""
-    from .api_decomp_scan import Inspection, RULES, _global_row, _unnamed_global
+    from .api_decomp_scan import Inspection, RULES, _code_spans, _global_row, _unnamed_global
 
     records = _records()
     if action == "list":
@@ -148,10 +150,13 @@ def review_finding(
         del records[review_id]
         _save(records)
         return {"forgotten": review_id}
-    if action != "record" or rule not in RULES or not addr or not note.strip():
+    if action != "record" or (rule not in RULES and rule != "unowned_code") or not addr or not note.strip():
         raise IDAError("Record requires an exact rule, evidence address and review note")
     ea = parse_address(addr)
-    if rule == "global_name" and not function:
+    if rule == "unowned_code" and not function:
+        span = next(_code_spans(ea), None)
+        rows = [span[1]] if span and span[0] == ea and span[1] else []
+    elif rule == "global_name" and not function:
         obj = _unnamed_global(ea)
         rows = [_global_row(*obj)] if obj else []
     else:

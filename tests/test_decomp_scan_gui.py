@@ -1952,6 +1952,64 @@ def test_restore_record_dispatch_and_names(build, tmp_path):
         verify_record(c)
 
 
+def test_unowned_code_pages_and_review(build):
+    base = 0x30000000
+    with live_session(build("decomp_evidence")) as c:
+        c.python(f"""import ida_segment, ida_ua, ida_bytes, ida_funcs, ida_auto
+b = {base}
+assert ida_segment.add_segm(0, b, b + 0x40, "coverage", "CODE")
+s = ida_segment.getseg(b)
+s.perm = ida_segment.SEGPERM_READ | ida_segment.SEGPERM_EXEC
+assert ida_segment.update_segm(s)
+for offset in (0, 8, 16, 24):
+    ea = b + offset
+    ida_bytes.put_bytes(ea, bytes([0x90, 0xc3]))
+    assert ida_ua.create_insn(ea) and ida_ua.create_insn(ea+1)
+assert ida_funcs.add_func(b+8, b+10)
+assert ida_funcs.append_func_tail(ida_funcs.get_func(b+8), b+24, b+26)
+assert ida_bytes.create_byte(b+4, 1)
+assert ida_segment.add_segm(0, b+0x100, b+0x110, "nonexec", "DATA")
+ida_bytes.put_bytes(b+0x100, bytes([0xc3]))
+assert ida_ua.create_insn(b+0x100)
+""")
+        args = dict(kinds="unowned_code", code_start=hex(base), count=100)
+        first = c.call("decomp_scan", **args, limit=1)
+        assert first["counts"] == {"unowned_code": 2}
+        assert first["next_finding_offset"] == 1
+        assert first["findings"][0]["end_ea"] == hex(base+2)
+        second = c.call("decomp_scan", **args, finding_offset=1)
+        assert second["findings"][0]["ea"] == hex(base+16)
+        assert second["next_finding_offset"] is None
+        cursor = hex(base)
+        found = []
+        while cursor:
+            page = c.call("decomp_scan", kinds="unowned_code", code_start=cursor, count=1)
+            assert page["code_spans_scanned"] == 1 and not page["errors"]
+            found.extend(row["ea"] for row in page["findings"])
+            cursor = page["next_code_start"]
+        assert found == [hex(base), hex(base+16)]
+        c.call("review_finding", action="record", rule="unowned_code", addr=hex(base),
+               note="Verified synthetic bytes")
+        assert c.call("decomp_scan", **args)["reviewed_omitted"] == 1
+        c.python(f"import ida_bytes\nida_bytes.patch_byte({base+1}, 0xcb)")
+        assert c.call("decomp_scan", **args)["findings"][0]["review_state"] == "reopened"
+        c.python(f"import ida_funcs\nassert ida_funcs.add_func({base}, {base+2})")
+        assert [r["ea"] for r in c.call("decomp_scan", **args)["findings"]] == [hex(base+16)]
+        long_start = base + 0x1000
+        c.python(f"""import ida_segment, ida_ua, ida_bytes
+b = {long_start}
+assert ida_segment.add_segm(0, b, b + 257, "long_range", "CODE")
+ida_bytes.put_bytes(b, bytes([0x90]) * 257)
+for ea in range(b, b + 257):
+    assert ida_ua.create_insn(ea)
+""")
+        page = c.call("decomp_scan", kinds="unowned_code", code_start=hex(long_start), count=1)
+        assert page["findings"][0]["end_ea"] == page["next_code_start"] == hex(long_start+256)
+        last = c.call("decomp_scan", kinds="unowned_code", code_start=page["next_code_start"], count=1)
+        assert last["findings"][0]["end_ea"] == hex(long_start+257)
+        assert last["next_code_start"] is None
+
+
 def test_unnamed_database_globals(build, tmp_path):
     src = build("decomp_evidence")
     saved = tmp_path / "named-globals.i64"
@@ -2087,6 +2145,10 @@ def test_scan_argument_errors_explain_how_to_correct_request(build):
             ({"kinds": "unknown"}, "Unknown kind"),
             ({"kinds": "globals", "offset": 1}, "Use global_start"),
             ({"kinds": "names", "global_start": "0x1000"}, "global_start requires"),
+            ({"kinds": "names", "code_start": "0x1000"}, "code_start requires"),
+            ({"kinds": "unowned_code", "offset": 1}, "resume with code_start"),
+            ({"kinds": ["unowned_code", "globals"]}, "Use unowned_code alone"),
+            ({"kinds": "unowned_code", "addrs": "0x1000"}, "Use unowned_code alone"),
         ]:
             with pytest.raises(AssertionError, match=message):
                 c.call("decomp_scan", **arguments)

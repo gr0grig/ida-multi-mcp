@@ -93,7 +93,7 @@ X87_UNTRACKED = {
 RULES = {rule for rules in GROUPS.values() for rule in rules}
 KIND_HELP = "Select all, a group, or individual rules. " + ". ".join(
     f"{group}: {', '.join(rules)}" for group, rules in GROUPS.items()
-)
+) + ". Use unowned_code alone to inspect executable segments outside the function list."
 
 
 class CallbackStub(TypedDict):
@@ -106,8 +106,9 @@ class Finding(TypedDict):
     rule: str
     status: Annotated[str, "defect, review or remnant"]
     function: Annotated[
-        str | None, "Containing function entry address, or null for a database global"
+        str | None, "Containing function entry address, or null for standalone database findings"
     ]
+    end_ea: NotRequired[Annotated[str, "Exclusive end of an unowned instruction range"]]
     global_ea: NotRequired[
         Annotated[str, "Start address of the unnamed global data object"]
     ]
@@ -131,6 +132,8 @@ class ScanError(TypedDict):
 
 class ScanPage(TypedDict):
     reviewed_omitted: NotRequired[int]
+    code_spans_scanned: NotRequired[Annotated[int, "Executable segment spans inspected"]]
+    next_code_start: NotRequired[Annotated[str | None, "Inclusive address for the next executable segment page"]]
     data_items_scanned: NotRequired[
         Annotated[int, "Defined item heads inspected on this global data page"]
     ]
@@ -284,6 +287,57 @@ def _scan_globals(start, count, finding_offset, limit, reviews):
         reviewed_omitted=reviews.omitted,
         data_items_scanned=checked,
         next_global_start=hex(following) if following is not None else None,
+    )
+
+
+def _unowned_code_row(ea, seg_end):
+    end = ea
+    instructions = 0
+    while (end < seg_end and instructions < 256 and ida_bytes.is_code(ida_bytes.get_flags(end))
+           and not ida_funcs.get_fchunk(end)):
+        end = ida_bytes.get_item_end(end)
+        instructions += 1
+    if not instructions:
+        return None
+    return Finding(
+        rule="unowned_code", status="review", function=None, ea=hex(ea), end_ea=hex(end),
+        subject=ida_name.get_ea_name(ea) or hex(ea),
+        evidence=f"{instructions} decoded instruction(s) at [{ea:#x}, {end:#x}) outside all function chunks",
+    )
+
+
+def _code_spans(start):
+    seg = ida_segment.getseg(start) or ida_segment.get_next_seg(start)
+    while seg:
+        if seg.perm & ida_segment.SEGPERM_EXEC or (not seg.perm and seg.type == ida_segment.SEG_CODE):
+            ea = max(start, seg.start_ea)
+            while ea < seg.end_ea:
+                chunk = ida_funcs.get_fchunk(ea)
+                row = None
+                if chunk:
+                    end = chunk.end_ea
+                elif ida_bytes.is_code(ida_bytes.get_flags(ea)):
+                    row = _unowned_code_row(ea, seg.end_ea)
+                    end = int(row["end_ea"], 16)
+                else:
+                    end = ida_bytes.next_head(ea, seg.end_ea)
+                yield ea, row
+                ea = end
+        seg = ida_segment.get_next_seg(seg.start_ea)
+
+
+def _scan_unowned_code(start, count, finding_offset, limit, reviews):
+    spans = _code_spans(start)
+    page = list(islice(spans, count))
+    rows = [row for _, row in page if row and reviews.visible(row)]
+    following = next(spans, None)
+    end = finding_offset + limit
+    return ScanPage(
+        functions_total=0, functions_scanned=0, errors=[], code_spans_scanned=len(page),
+        counts={"unowned_code": len(rows)} if rows else {}, findings_total=len(rows),
+        findings=rows[finding_offset:end], reviewed_omitted=reviews.omitted,
+        next_finding_offset=end if end < len(rows) else None, next_offset=None,
+        next_code_start=hex(following[0]) if following else None,
     )
 
 
@@ -2135,7 +2189,7 @@ def decomp_scan(
         "Functions to inspect; omit to page through the IDB function list",
     ] = "",
     offset: Annotated[int, "Zero-based function index in the selected input"] = 0,
-    count: Annotated[int, "Functions or database item heads per page (1..100)"] = 10,
+    count: Annotated[int, "Functions, data item heads or executable segment spans per page (1..100)"] = 10,
     finding_offset: Annotated[int, "Finding offset within the current page"] = 0,
     limit: Annotated[int, "Maximum returned findings (1..500)"] = 50,
     include_remnants: Annotated[
@@ -2147,9 +2201,9 @@ def decomp_scan(
         "Inclusive IDB address to resume a standalone globals scan (next_global_start)",
     ] = "",
     include_reviewed: Annotated[bool, "Return previously accepted findings with their review notes"] = False,
+    code_start: Annotated[str, "Inclusive address to resume unowned_code (next_code_start)"] = "",
 ) -> ScanPage:
-    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. argument_type keeps SIMD byte-buffer views in library-identified memset, memcpy and memmove as remnants when the entry matches a base type library. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, additional_result checks for an undeclared result register written on return paths and read by a direct caller before overwrite. register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. An x86-32 stack-local warning remains available as a remnant when an unconditional x87 control-word store, pop and low-register read prove initialization. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters or the enclosing function's verified MSVC x86 unwind actions, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. For a field assigned an x86-32 XOR EAX,EAX and near-return stub, callback_stub includes the field, implementation address and stack cleanup in bytes. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects and unnamed undefined destinations of data-item references, without decompilation. untyped_constant omits comparison values already displayed as named enum members and reports remaining numeric values in a mixed chain. It displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. An in-bounds access through the address of an integral register local is a partial_value remnant when it covers only part of the register value. Using the integer itself as a memory address still supplies raw_fields evidence. packed_bits decodes an immediate store through the address of a member into raw hexadecimal values when contiguous integer or enum members cover the entire store. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
-    selected, visible_remnants = _select(kinds, include_remnants)
+    """Find machine traces using fresh Hex-Rays ctrees, database types and instructions. The default 'all' returns defects and review candidates. Use unowned_code alone to check decoded executable instructions outside every function chunk. After each page exhaust next_finding_offset, then pass next_code_start as code_start. argument_type keeps SIMD byte-buffer views in library-identified memset, memcpy and memmove as remnants when the entry matches a base type library. function_prototype checks the applied entry signature and ida_problem reads the IDA Problems list. Selecting either or both skips decompilation. On x86-32, additional_result checks for an undeclared result register written on return paths and read by a direct caller before overwrite. register_argument follows the original x87 register through stack pushes and pops. uninitialized_local combines a Hex-Rays warning and a ctree read for the same unambiguous local at the same address. It recognizes x87 status reads and x86 SIMD sign-mask destinations as machine sources. An x86-32 stack-local warning remains available as a remnant when an unconditional x87 control-word store, pop and low-register read prove initialization. call_signature honors explicit operand prototypes at indirect calls and tail calls and excludes returns confined to recorded SEH filters or the enclosing function's verified MSVC x86 unwind actions, including cleanup called by the normal path when IDA records the return to its caller. On x86-32, noreturn and call_signature omit a disconnected epilogue directly after a known nonreturning call when it has no independent reference, named entry or exception range. callback_prototype identifies missing callable types and conflicting declarations at registration or when passing callbacks, using the call operand prototype when present. Top-level const and volatile on by-value callback parameters do not change the signature. Pointee qualifiers are compared. Assignment conflicts identify both declarations, including callbacks copied from parameters, fields and function returns. For a field assigned an x86-32 XOR EAX,EAX and near-return stub, callback_stub includes the field, implementation address and stack cleanup in bytes. Windows FARPROC returns supply an opaque procedure address. On PowerPC64 ELFv1 and AIX XCOFF32/64, a verified descriptor call traces the callback prototype to its source. type_conflict includes casts between sibling record pointers and checks embedded records across every zero-offset union arm and the first element of embedded arrays. array_end shows explicit one-past-array immediate references in pointer comparisons and calls that also pass the array base. Evidence includes the operand, element count and Hex-Rays expression. A direct return cast of a local pointer known to be null on that branch is skipped. return_cast recognizes UCRT heap implementation calls in PE/COFF by name and parameter types, including aligned and offset allocation. field_type checks selected union members and exact masked accesses to declared bitfields. 'names' includes unnamed referenced globals. Use kinds='globals' alone without addrs to inspect defined data and BSS items, including unreferenced objects and unnamed undefined destinations of data-item references, without decompilation. untyped_constant omits comparison values already displayed as named enum members and reports remaining numeric values in a mixed chain. It displays switch labels in their Hex-Rays format and skips switches whose labels are all readable character literals. The global_name rule skips IDA string literals, including generated asc_ labels. Data items covered by a preceding named, explicitly typed array or record are treated as part of that object. Exhaust next_finding_offset before advancing next_global_start (globals) or next_offset (functions), then reset finding_offset. An in-bounds access through the address of an integral register local is a partial_value remnant when it covers only part of the register value. Using the integer itself as a memory address still supplies raw_fields evidence. packed_bits decodes an immediate store through the address of a member into raw hexadecimal values when contiguous integer or enum members cover the entire store. Exact rule IDs, width and remnants include their code-generation idioms. Inspect errors for incomplete coverage."""
     if (
         offset < 0
         or finding_offset < 0
@@ -2159,8 +2213,16 @@ def decomp_scan(
         raise IDAError("Require nonnegative offsets, count 1..100 and limit 1..500")
     from .api_reviews import ReviewFilter
     reviews = ReviewFilter(include_reviewed)
-    selectors = kinds.split(",") if isinstance(kinds, str) else kinds
-    if {s.strip() for s in selectors} == {"globals"} and addrs == "":
+    selectors = {s.strip() for s in (kinds.split(",") if isinstance(kinds, str) else kinds)}
+    if "unowned_code" in selectors:
+        if selectors != {"unowned_code"} or addrs != "" or offset or global_start:
+            raise IDAError("Use unowned_code alone without addrs, offset or global_start; resume with code_start")
+        start = parse_address(code_start) if code_start else ida_ida.inf_get_min_ea()
+        return _scan_unowned_code(start, count, finding_offset, limit, reviews)
+    if code_start:
+        raise IDAError("code_start requires kinds='unowned_code'")
+    selected, visible_remnants = _select(kinds, include_remnants)
+    if selectors == {"globals"} and addrs == "":
         if offset:
             raise IDAError("Use global_start to page through global data")
         start = (

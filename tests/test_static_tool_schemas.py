@@ -153,13 +153,14 @@ def test_recovery_tools_are_available_offline():
 def test_decomp_scan_advertises_filters_and_evidence_offline():
     schema = next(t for t in server_mod._load_static_ida_tools() if t["name"] == "decomp_scan")
     inputs = schema["inputSchema"]["properties"]
-    assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants", "include_reviewed", "global_start"} == set(inputs)
+    assert {"kinds", "addrs", "count", "offset", "finding_offset", "limit", "include_remnants",
+            "include_reviewed", "global_start", "code_start"} == set(inputs)
     assert inputs["include_reviewed"]["type"] == "boolean"
-    for rule in ("function_prototype", "callback_prototype", "register_argument", "additional_result"):
+    for rule in ("function_prototype", "callback_prototype", "register_argument", "additional_result", "unowned_code"):
         assert rule in inputs["kinds"]["description"]
     assert "callback_prototype" in schema["description"]
     result = schema["outputSchema"]["properties"]
-    assert {"next_global_start", "data_items_scanned", "reviewed_omitted"} <= set(result)
-    assert {"review_id", "review_note", "review_state", "related_addrs"} <= set(result["findings"]["items"]["properties"])
+    assert {"next_global_start", "data_items_scanned", "next_code_start", "code_spans_scanned", "reviewed_omitted"} <= set(result)
+    assert {"review_id", "review_note", "review_state", "related_addrs", "end_ea"} <= set(result["findings"]["items"]["properties"])
     assert {"next_offset", "next_finding_offset", "findings_total", "errors"} <= set(result)
     assert {"rule", "status", "function", "ea", "evidence"} == set(result["findings"]["items"]["required"])
