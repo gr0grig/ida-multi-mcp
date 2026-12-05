@@ -531,7 +531,12 @@ def _set_local_type(ea, edit):
         current = [v for v in fresh.get_lvars() if v.defea == saved.ll.defea
                    and v.location.compare(saved.ll.location) == 0]
         if len(current) != 1 or not current[0].has_user_type or not current[0].type().equals_to(tif):
-            raise ValueError("Fresh pseudocode did not confirm the requested local type")
+            observed = ", ".join(
+                f"{v.name}: {v.type()} ({v.type().get_size()} bytes, user type={bool(v.has_user_type)})"
+                for v in current
+            ) or "no local at the saved location"
+            raise ValueError(f"Fresh pseudocode did not confirm the requested local type for {name_before}. "
+                             f"Requested {tif} ({tif.get_size()} bytes). Observed {observed}.")
         return {"edit": edit, "ok": True, "error": None, "type": str(current[0].type()),
                 "local_id": local_id(ea, current[0]), "name_before": name_before,
                 "name_after": current[0].name}

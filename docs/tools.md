@@ -310,7 +310,7 @@ Pass `warnings_only=true` to `analyze_batch` to freshly decompile each supplied 
 
 ## Local variables
 
-A successful local `set_type` edit returns `name_before` and `name_after` alongside the verified `local_id`. Hex-Rays can change an inferred name when a new type is applied. Use the returned ID for subsequent edits.
+A successful local `set_type` edit returns `name_before` and `name_after` alongside the verified `local_id`. Hex-Rays can change an inferred name when a new type is applied. Use the returned ID for subsequent edits. If verification fails, the error reports the requested type and the locals found at the saved location before rollback, including their types and widths.
 
 Use `split_stack_local(addr, local, at, preview=true)` when the compiler reuses one stack slot for two variables. Pass the original `local_id` as `local` and the machine instruction address of the full-width assignment as `at`. The assignment can write a wrapper member at offset zero if it occupies the entire slot. The result identifies both lifetimes and shows the assignment before and after the split. Preview restores the original settings. Omit `preview` to keep the verified split, then rename or retype either local by its returned ID. Repeating an applied split returns `already_split`. `uses_before` and `uses_after` on a preview tie each occurrence to its local ID, expression, access and native block. A block lists its predecessors and whether it lies in a control-flow cycle. Use `use_offset` and `use_limit` to page through occurrences. An already-applied split also supports this preview.
 
