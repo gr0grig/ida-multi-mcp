@@ -944,6 +944,10 @@ def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architectur
         def raw_findings(rule):
             return c.scan(kinds=rule, addrs=c.exports["raw_value"])["findings"]
         assert any("lacks a function prototype" in r["evidence"] for r in raw_findings("call_signature"))
+        invalid = c.call("set_type", edits={"kind": "callsite", "addr": raw,
+                                             "signature": "int f(int value)"})
+        assert "requires ty with a function pointer" in invalid[0]["error"]
+        assert raw_findings("call_signature")
         c.edit("set_type", edits={"kind": "callsite", "addr": raw, "ty": "Unary"})
         assert not raw_findings("call_signature")
         assert raw_findings("callback_prototype")

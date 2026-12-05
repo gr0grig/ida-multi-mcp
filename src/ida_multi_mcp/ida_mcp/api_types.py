@@ -542,6 +542,9 @@ def _set_local_type(ea, edit):
 
 
 def _callsite_edit(edit):
+    if not edit.get("ty"):
+        raise ValueError("kind=callsite requires ty with a function pointer typedef or declaration. "
+                         "Use signature for function entry edits.")
     ea = parse_address(edit["addr"])
     func = ida_funcs.get_func(ea)
     insn = ida_ua.insn_t()
