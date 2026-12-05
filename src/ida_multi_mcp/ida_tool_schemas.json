@@ -3755,7 +3755,7 @@
   },
   {
     "name": "set_comments",
-    "description": "Set an instruction comment and mirror it in Hex-Rays when possible. Notes from instructions sharing a pseudocode location are kept in address order. Replacing or clearing one note preserves the others. Results report both writes and the mirrored decompiler_addr when available. An empty string clears the annotation. Unrelated orphaned Hex-Rays comments are preserved.",
+    "description": "Set an instruction comment and mirror it in Hex-Rays when possible. Notes from instructions sharing a pseudocode location are kept in address order. Replacing or clearing one note preserves the others. Results report both writes and the mirrored decompiler_addr when available. Set show_placement on an item to count rendered comment lines matching its first nonempty line and return up to three examples after the batch. An empty string clears the annotation. Unrelated orphaned Hex-Rays comments are preserved.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3766,6 +3766,10 @@
               "items": {
                 "type": "object",
                 "properties": {
+                  "show_placement": {
+                    "type": "boolean",
+                    "description": "Return pseudocode lines displaying the note (default false)"
+                  },
                   "addr": {
                     "type": "string",
                     "description": "Address (hex or decimal)"
@@ -3785,6 +3789,10 @@
             {
               "type": "object",
               "properties": {
+                "show_placement": {
+                  "type": "boolean",
+                  "description": "Return pseudocode lines displaying the note (default false)"
+                },
                 "addr": {
                   "type": "string",
                   "description": "Address (hex or decimal)"
@@ -3829,6 +3837,9 @@
               },
               "decompiler_addr": {
                 "type": "string"
+              },
+              "placement": {
+                "type": "object"
               },
               "error": {
                 "type": "string"

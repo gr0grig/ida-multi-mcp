@@ -6,6 +6,7 @@ import idautils
 import idc
 import ida_bytes
 import ida_frame
+import ida_lines
 import ida_funcs
 import ida_hexrays
 import ida_nalt
@@ -42,6 +43,7 @@ class SetCommentResult(TypedDict, total=False):
     disassembly: bool
     decompiler: bool
     decompiler_addr: str
+    placement: dict
     error: str
 
 
@@ -69,6 +71,20 @@ class DefineResult(TypedDict, total=False):
 
 
 _MAX_BATCH_SIZE = 500
+
+
+def _comment_placement(lines, comment):
+    needle = next((part.strip() for part in comment.splitlines() if part.strip()), "")
+    matches = []
+    total = 0
+    if needle:
+        for i, plain in enumerate(lines, start=1):
+            if needle not in plain.partition("//")[2]:
+                continue
+            total += 1
+            if len(matches) < 3:
+                matches.append({"line": i, "text": plain[:240]})
+    return {"matching_lines": total, "examples": matches}
 
 
 def _render_tree_notes(notes):
@@ -144,7 +160,7 @@ def _set_tree_comment(cfunc, ea, source, old_disasm, comment):
 @tool
 @idasync
 def set_comments(items: list[CommentOp] | CommentOp) -> list[SetCommentResult]:
-    """Set an instruction comment and mirror it in Hex-Rays when possible. Notes from instructions sharing a pseudocode location are kept in address order. Replacing or clearing one note preserves the others. Results report both writes and the mirrored decompiler_addr when available. An empty string clears the annotation. Unrelated orphaned Hex-Rays comments are preserved."""
+    """Set an instruction comment and mirror it in Hex-Rays when possible. Notes from instructions sharing a pseudocode location are kept in address order. Replacing or clearing one note preserves the others. Results report both writes and the mirrored decompiler_addr when available. Set show_placement on an item to count rendered comment lines matching its first nonempty line and return up to three examples after the batch. An empty string clears the annotation. Unrelated orphaned Hex-Rays comments are preserved."""
     if isinstance(items, dict):
         items = [items]
 
@@ -153,6 +169,7 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[SetCommentResult]:
         raise IDAError(f"Batch too large: maximum {_MAX_BATCH_SIZE} items per request")
 
     results = []
+    placements = {}
     for item in items:
         addr_str = item.get("addr", "")
         comment = item.get("comment", "")
@@ -188,6 +205,8 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[SetCommentResult]:
                 cfunc.refresh_func_ctext()
                 results.append({"addr": addr_str, "ok": applied, "disassembly": True, "decompiler": applied,
                                 "decompiler_addr": hex(ea)})
+                if applied and item.get("show_placement") and comment:
+                    placements.setdefault(cfunc.entry_ea, []).append((results[-1], comment))
                 continue
 
             eamap = cfunc.get_eamap()
@@ -208,6 +227,8 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[SetCommentResult]:
             if _set_tree_comment(cfunc, nearest_ea, ea, old_disasm, comment):
                 results.append({"addr": addr_str, "ok": True, "disassembly": True, "decompiler": True,
                                 "decompiler_addr": hex(nearest_ea)})
+                if item.get("show_placement") and comment:
+                    placements.setdefault(cfunc.entry_ea, []).append((results[-1], comment))
             else:
                 results.append(
                     {
@@ -220,6 +241,15 @@ def set_comments(items: list[CommentOp] | CommentOp) -> list[SetCommentResult]:
             results.append({"addr": addr_str, "ok": False, "disassembly": disassembly_written,
                             "decompiler": False, "error": str(e)})
 
+    for entry, requests in placements.items():
+        try:
+            final = decompile_checked(entry, fresh=True)
+            lines = [ida_lines.tag_remove(line.line).strip() for line in final.get_pseudocode()]
+            for row, note in requests:
+                row["placement"] = _comment_placement(lines, note)
+        except IDAError as exc:
+            for row, _ in requests:
+                row["placement"] = {"error": str(exc)}
     return results
 
 

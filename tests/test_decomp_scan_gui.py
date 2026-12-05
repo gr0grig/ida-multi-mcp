@@ -1101,12 +1101,19 @@ print([hex(e) for e in aliases[:2] + [anchor]])
         assert len(addresses) == 3
         texts = ["first snapshot", "вторая запись\n測試", "call-site note"]
         result = c.call("set_comments", items=[
-            {"addr": address, "comment": text} for address, text in zip(addresses, texts)
+            {"addr": address, "comment": text, "show_placement": i < 2}
+            for i, (address, text) in enumerate(zip(addresses, texts))
         ])
         assert all(row["decompiler"] for row in result)
         body = c.code("shared_line")
         assert all(line in body for text in texts for line in text.splitlines()), body
         assert all(row["decompiler_addr"] == addresses[-1] for row in result)
+        assert "placement" not in result[2]
+        for row, note in zip(result[:2], texts):
+            placement = row["placement"]
+            assert placement["matching_lines"] == 1
+            snippet = placement["examples"][0]
+            assert snippet["line"] > 0 and note.splitlines()[0] in snippet["text"]
         save_and_verify(c, saved)
     with live_session(saved) as c:
         c.call("set_comments", items={"addr": addresses[0], "comment": "edited snapshot"})
