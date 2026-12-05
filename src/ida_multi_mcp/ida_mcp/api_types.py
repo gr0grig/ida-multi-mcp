@@ -897,6 +897,7 @@ def _set_field_type(edit):
 
 def _apply_global_tinfo(ea, tif):
     """Keep the original data items when their outbound references carry program evidence."""
+    reference_slot = None
     if tif.is_udt() or tif.is_array():
         size = tif.get_size()
         seg = idaapi.getseg(ea)
@@ -906,8 +907,17 @@ def _apply_global_tinfo(ea, tif):
             if any(idaapi.getseg(target) for target in idautils.DataRefsFrom(slot)):
                 # apply_tinfo may replace all original items with a single struct.
                 # IDA then drops offset references, including those from slot zero.
-                return ida_nalt.set_tinfo(ea, tif), slot
-    return ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE), None
+                reference_slot = slot
+                break
+    if reference_slot is None:
+        applied = ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE)
+    else:
+        applied = ida_nalt.set_tinfo(ea, tif)
+    if applied and ida_hexrays.init_hexrays_plugin():
+        # A cached reader may use a former interior item or an alias without
+        # a direct xref to the new global. Rebuild such ctrees on next use.
+        ida_hexrays.clear_cached_cfuncs()
+    return applied, reference_slot
 
 
 def _global_resize_preview(ea, tif, offset):
@@ -978,7 +988,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     """Apply function, global, local, stack or named field types. Field edits require expected_type.
 
     Global edits require a data item start or an undefined data address. They
-    reject external function entries. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
+    reject external function entries. Applying a global type invalidates this database's cached pseudocode so subsequent decompilations use the new declaration. Aggregate declarations preserve physical items with outgoing references to mapped addresses. preserved_reference_at identifies the first such item. Multidimensional arrays retain their declared dimensions. Results include the address and name.
     When both addr and name are supplied, both must resolve to the same global.
     A function signature can also annotate a named, unbacked address in a code
     or external segment when the implementation lives in a different module.

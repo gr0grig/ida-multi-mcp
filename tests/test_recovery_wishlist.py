@@ -97,6 +97,23 @@ for slot in ({base},{base}+4):
         assert "Callback" in c.python(f"import idc\nprint(idc.get_type({base}))")
 
 
+def test_cached_reader_uses_new_global_member(build):
+    with live_session(build("decomp_evidence")) as c:
+        reader = c.exports["fetch_limit"]
+        c.declare("struct ReaderConfig { int flags; int limit; };")
+        c.python("""import ida_segment, ida_bytes, ida_name
+assert ida_segment.add_segm(0,0x2ffff000,0x30001000,'reader_config','DATA')
+assert ida_bytes.create_dword(0x2ffffffc,4)
+assert ida_bytes.create_dword(0x30000000,4)
+assert ida_name.set_name(0x2ffffffc,'reader_config_data',ida_name.SN_NOWARN)
+""")
+        render = f"import ida_hexrays as h\nprint(str(h.decompile({reader})))"
+        assert "reader_config_data.limit" not in c.python(render)
+        assert c.python(f"import ida_hexrays as h\nprint(h.has_cached_cfunc({reader}))") == "True"
+        c.edit("set_type", edits=dict(kind="global", addr="0x2ffffffc", ty="ReaderConfig"))
+        assert "reader_config_data.limit" in c.python(render)
+
+
 def test_pointer_declaration_over_larger_struct_reports_physical_item(build):
     with live_session(build("decomp_evidence")) as c:
         c.declare("struct CursorOwner { int first; int second; int third; };")

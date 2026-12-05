@@ -11,7 +11,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 | Routed tool calls | Distinguish connection failures from lost responses after an edit or save, and return the downstream request ID if delivery is uncertain. |
 | `set_instruction_intrinsic` (new) | Preview, apply, inspect and clear a register-aware instruction model in Hex-Rays, including multi-register CPUID and XGETBV results. |
 | `operand_offset` (new) | Verify a signed operand reference or nested structure member path and preview the rendered instruction. |
-| `set_type` | Preview global layout changes and retain outgoing slot references when applying an aggregate type to a callback table or other global. Apply groups of direct or indirect call-site prototypes with joint verification and rollback. |
+| `set_type` | Preview global layout changes, preserve outgoing slot references, and refresh cached pseudocode after retyping globals. Apply groups of direct or indirect call-site prototypes with joint verification and rollback. |
 | `preview_switch_enum` (new) | Preview case labels, branch targets and residual numeric bits for a proposed enum while preserving the original switch format. |
 | `set_pseudocode_constant` (new) | Apply a named enum member at a specific pseudocode operand and verify the resulting label. |
 | `export_funcs` | Export a compact physical ABI with argument registers, stack offsets and scattered return fields. |
