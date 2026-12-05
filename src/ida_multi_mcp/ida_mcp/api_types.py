@@ -147,7 +147,12 @@ def read_struct(queries: list[StructRead] | StructRead) -> list[dict]:
             if struct_name:
                 tif = ida_typeinf.tinfo_t()
                 if not tif.get_named_type(None, struct_name):
-                    raise ValueError(f"Struct '{struct_name}' not found")
+                    tag, _, name = struct_name.strip().partition(" ")
+                    if (tag not in ("struct", "union", "class")
+                            or not tif.get_named_type(None, name.strip())
+                            or not tif.is_udt()
+                            or tif.is_union() != (tag == "union")):
+                        raise ValueError(f"Struct '{struct_name}' not found")
             else:
                 tif = ida_typeinf.tinfo_t()
                 if not ida_nalt.get_tinfo(tif, addr) or not tif.is_udt():

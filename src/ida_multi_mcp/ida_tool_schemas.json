@@ -3331,7 +3331,7 @@
                   },
                   "struct": {
                     "type": "string",
-                    "description": "Structure name (optional, auto-detect if omitted)"
+                    "description": "Record name, optionally prefixed with struct, class or union (auto-detect if omitted)"
                   }
                 },
                 "required": [],
@@ -3347,7 +3347,7 @@
                 },
                 "struct": {
                   "type": "string",
-                  "description": "Structure name (optional, auto-detect if omitted)"
+                  "description": "Record name, optionally prefixed with struct, class or union (auto-detect if omitted)"
                 }
               },
               "required": [],

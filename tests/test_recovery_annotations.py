@@ -51,6 +51,14 @@ def test_static_reads_distinguish_missing_code_bytes_from_bss(build):
         partial, empty, zeroed = c.call("read_struct", queries=[
             {"addr": a, "struct": "PartialRecord"} for a in ("0x5010", "0x5000", "0x6000")
         ])
+        c.declare("union TaggedChoice { unsigned word; char bytes[4]; };")
+        tagged, choice, mismatch = c.call("read_struct", queries=[
+            {"addr": "0x5010", "struct": t}
+            for t in ("struct PartialRecord", "union TaggedChoice", "union PartialRecord")
+        ])
+        assert tagged["members"] == partial["members"]
+        assert choice["members"][0]["value"].startswith("0x00636261")
+        assert mismatch["error"]
         first, gap, last = partial["members"]
         assert partial["unreadable_members"] == 1
         assert first["value"].startswith("0x00636261") and last["value"].startswith("0x5A59")
