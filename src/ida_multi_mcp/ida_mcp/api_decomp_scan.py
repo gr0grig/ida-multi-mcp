@@ -1610,7 +1610,14 @@ class Inspection:
             declared = member.type
             subject = f"field {owner.get_final_type_name() or owner}.{member.name}"
         elif source.op in (hx.cot_ptr, hx.cot_idx):
-            _, base = self.callback_storage(source.x)
+            address = _bare(source.x)
+            if source.op == hx.cot_ptr and address.op == hx.cot_add:
+                # Hex-Rays can lower a callback array access to a byte offset.
+                for pointer, offset in ((address.x, address.y), (address.y, address.x)):
+                    if pointer.type.is_ptr_or_array() and offset.type.is_integral():
+                        address = pointer
+                        break
+            _, base = self.callback_storage(address)
             declared = (
                 _target_type(base)
                 if base is not None and base.is_ptr_or_array()

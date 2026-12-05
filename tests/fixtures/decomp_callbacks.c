@@ -14,6 +14,9 @@ API int via_array(const Callback *slots, unsigned index, const Job *job, int val
     return slots[index & 1](job, value) + 9;
 }
 API int via_member(const Hooks *hooks, const Job *job, int value) { return hooks->run(job, value) + 3; }
+API int via_byte_offset(const Callback *slots, unsigned offset, const Job *job, int value) {
+    return (*(const Callback *)((const char *)slots + offset))(job, value) + 9;
+}
 API int via_local(unsigned choose, const Job *job, int value) {
     Callback volatile selected = choose ? accumulate : subtract;
     return selected(job, value) + 4;

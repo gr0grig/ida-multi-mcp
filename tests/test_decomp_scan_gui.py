@@ -2689,6 +2689,23 @@ def test_forwarded_callback_uses_explicit_call_operand(build, architecture):
         assert {row["subject"] for row in findings()} == {"argument invoke"}
 
 
+@pytest.mark.parametrize("architecture", ["x86", "x64"])
+def test_callback_slot_at_byte_offset(build, architecture):
+    src = build("decomp_callbacks", architecture, "/O2", native_entry="check_fixture")
+    with live_session(src) as c:
+        ea = c.exports["via_byte_offset"]
+        c.declare("struct Job { int base; };",
+                  "typedef int (__stdcall *Callback)(const Job *job, int value);")
+        signature = "int __cdecl f(void **slots, unsigned offset, const Job *job, int value)"
+        c.types(via_byte_offset=signature)
+        site = c.python(f"import idautils, idc\nprint(hex(next(a for a in idautils.FuncItems({ea}) "
+                        "if idc.print_insn_mnem(a) == 'call')))")
+        c.edit("set_type", edits={"kind": "callsite", "addr": site, "ty": "Callback"})
+        assert c.scan(addrs=ea, kinds="callback_prototype")["findings"]
+        c.types(via_byte_offset=signature.replace("void **slots", "const Callback *slots"))
+        assert not c.scan(addrs=ea, kinds="callback_prototype")["findings"]
+
+
 def verify_callbacks(c, entries, architecture):
     for name, fragment in (
         ("via_argument", "cb(job, value)"),
