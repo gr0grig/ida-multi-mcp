@@ -407,6 +407,8 @@ Call `list_locals(addr)` for names, types, storage and per-function local IDs. P
 
 For `rename`, pass the same ID in `batch.local[].old` to target the definition and storage even when an earlier edit changed an automatic name. [Implementation](../src/ida_multi_mcp/ida_mcp/api_modify.py)
 
+Put array dimensions in the local type, for example `double[9]`. Square brackets in a saved local name make Hex-Rays print subscripts as part of the identifier. `decomp_scan` reports these names under `local_name` or `argument_name`. To clear the saved name, pass the local ID and an empty `new` string to `rename`. The local keeps its type. If Hex-Rays inherits a bracketed name, the tool restores the previous settings and asks for an explicit identifier. Cross-build transfers skip bracketed source names and can still transfer their types.
+
 ## Comparing analysis snapshots
 
 Create a `py_context`, then call `analysis_snapshot(action="capture", context_id=ctx, addrs=[...])`. After editing the IDB, use `action="compare"` with the same context and omit `addrs`. Each changed function lists the affected sections: prototype, locals, layouts of structures or enums seen on local variables or expressions, call-site types, warnings and rendered pseudocode. The context retains compressed section data. To inspect one function, call `analysis_snapshot(action="details", context_id=ctx, addrs=["0x420020"])`. Changed locals include their definition addresses and before/after types; changed pseudocode is a unified diff. The comparison decompiles the selected functions again even when their bytes are unchanged.

@@ -3444,7 +3444,7 @@
   },
   {
     "name": "rename",
-    "description": "Rename functions, globals, locals, and stack variables. For locals, old accepts the current name or a local_id from list_locals. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings.",
+    "description": "Rename functions, globals, locals, and stack variables. For locals, old accepts the current name or a local_id from list_locals. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings.",
     "inputSchema": {
       "type": "object",
       "properties": {

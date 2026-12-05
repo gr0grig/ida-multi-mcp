@@ -82,3 +82,29 @@ def test_transfer_local_and_relocated_global(build, tmp_path):
         rename(src, a, lvar, "v123")
         row, = src.call("transfer_functions", action="preview", **args)["metadata"]["locals"]
         assert set(row["values"]) == {"type"}
+
+        rejected = src.call("rename", batch={"local": {"func_addr": a, "old": lvar, "new": "int[9]"}})
+        assert not rejected["local"][0]["ok"] and "square brackets" in rejected["local"][0]["error"]
+        assert argument(src, a)["name"] == "v123"
+
+        # An older IDB can already contain a declaration in its saved name.
+        src.python(f"""import ida_hexrays as h
+cf = h.decompile({a})
+cf.get_pseudocode()
+var = next(v for v in cf.get_lvars() if v.name == 'v123')
+entry = h.lvar_saved_info_t()
+entry.ll = h.lvar_locator_t(var.location, var.defea)
+entry.name = 'int[9]'
+assert h.modify_user_lvar_info({a}, h.MLI_NAME, entry)
+h.mark_cfunc_dirty({a})
+""")
+        findings = src.scan(addrs=a, kinds="argument_name")["findings"]
+        assert any("int[9]" in f["evidence"] and f["status"] == "defect" for f in findings)
+        row, = src.call("transfer_functions", action="apply", **args)["metadata"]["locals"]
+        assert row["fields"] == {"type": "unchanged"} and argument(dst, b)["name"] == "keepIndex"
+        # This argument inherits the bad spelling even without its saved name.
+        clear = src.call("rename", batch={"local": {"func_addr": a, "old": lvar, "new": ""}})
+        assert not clear["local"][0]["ok"] and "still renders" in clear["local"][0]["error"]
+        rename(src, a, lvar, "sourceIndex")
+        restored = argument(src, a)
+        assert restored["name"] == "sourceIndex" and restored["type"] == "TransferIndex"

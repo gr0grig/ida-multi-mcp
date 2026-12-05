@@ -16,7 +16,7 @@ import idc
 
 from .api_modify import _rename_local
 from .api_types import _set_local_type
-from .utils import decompile_checked, local_id, parse_address
+from .utils import decompile_checked, has_subscript_in_name, local_id, parse_address
 
 
 _PLACEHOLDER = re.compile(r"(?:[av]\d+|(?:arg|var|field|local|reg)_[0-9a-f]+|v\d+_\d+)", re.I)
@@ -187,7 +187,8 @@ def _locals(ea, sites, side):
         ident = local_id(ea, v)
         values = {}
         protected_name = v.has_user_name or (side == "target" and v.has_nice_name)
-        if protected_name and v.name not in ("", "this", "result") and not _PLACEHOLDER.fullmatch(v.name):
+        if (protected_name and v.name not in ("", "this", "result") and not _PLACEHOLDER.fullmatch(v.name)
+                and (side == "target" or not has_subscript_in_name(v.name))):
             values["name"] = v.name
         if v.has_user_type:
             values["type"] = _decl(v.type())

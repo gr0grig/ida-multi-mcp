@@ -1065,6 +1065,10 @@ def compact_whitespace(line: str) -> str:
     return lead + _STRING_OR_SPACES_RE.sub(_repl, stripped)
 
 
+def has_subscript_in_name(name: str) -> bool:
+    return "[" in name or "]" in name
+
+
 def local_id(ea, var):
     if var.is_stk_var():
         loc = f"s{var.get_stkoff():x}"

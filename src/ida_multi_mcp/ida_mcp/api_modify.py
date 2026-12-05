@@ -22,6 +22,7 @@ from .api_core import invalidate_funcs_cache, invalidate_globals_cache
 from .utils import (
     parse_address,
     decompile_checked,
+    has_subscript_in_name,
     local_id,
     refresh_decompiler_ctext,
     CommentOp,
@@ -300,6 +301,8 @@ def patch_asm(items: list[AsmPatchOp] | AsmPatchOp) -> list[dict]:
 
 
 def _rename_local(ea: int, old: str, new: str) -> None:
+    if has_subscript_in_name(new):
+        raise ValueError("A local name cannot contain square brackets. Use set_type for an array declaration.")
     cf = decompile_checked(ea, fresh=True)
     cf.get_pseudocode()
     matches = [v for v in cf.get_lvars() if v.name == old]
@@ -317,11 +320,11 @@ def _rename_local(ea: int, old: str, new: str) -> None:
         edit = ida_hexrays.lvar_saved_info_t()
         edit.ll = locator
         edit.name = new
-        if not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_NAME, edit):
+        if new and not ida_hexrays.modify_user_lvar_info(ea, ida_hexrays.MLI_NAME, edit):
             raise ValueError("Hex-Rays rejected the local name")
         # Older IDBs can contain multiple named entries for one exact locator.
         # The SDK may update only the first, while Hex-Rays prints the last.
-        if sum(s.ll.compare(locator) == 0 for s in previous.lvvec) > 1:
+        if not new or sum(s.ll.compare(locator) == 0 for s in previous.lvvec) > 1:
             updated = ida_hexrays.lvar_uservec_t()
             ida_hexrays.restore_user_lvar_settings(updated, ea)
             for entry in updated.lvvec:
@@ -337,7 +340,16 @@ def _rename_local(ea: int, old: str, new: str) -> None:
         ]
         if len(current) == 1:
             var = current[0]
-            verified = var.name == new if new else not var.has_user_name
+            if new:
+                verified = var.name == new
+            else:
+                # Stack and prototype names may still be marked as user names.
+                if has_subscript_in_name(var.name):
+                    raise ValueError(f"Hex-Rays still renders {var.name!r} after clearing the saved name. "
+                                     "Supply a local identifier explicitly.")
+                stored = ida_hexrays.lvar_uservec_t()
+                ida_hexrays.restore_user_lvar_settings(stored, ea)
+                verified = not any(s.name and s.ll.compare(locator) == 0 for s in stored.lvvec)
         if not verified:
             raise ValueError("Fresh pseudocode did not confirm the requested local name")
     finally:
@@ -349,7 +361,7 @@ def _rename_local(ea: int, old: str, new: str) -> None:
 @tool
 @idasync
 def rename(batch: RenameBatch) -> dict:
-    """Rename functions, globals, locals, and stack variables. For locals, old accepts the current name or a local_id from list_locals. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings."""
+    """Rename functions, globals, locals, and stack variables. For locals, old accepts the current name or a local_id from list_locals. Use an empty new name to restore automatic naming. Specify array dimensions with set_type because brackets in a local name corrupt pseudocode subscripts. Local renames are verified by definition and storage in fresh pseudocode. An unconfirmed rename restores the previous local settings."""
 
     def _normalize_items(items):
         """Convert single item or None to list"""

@@ -891,6 +891,15 @@ assert all(s.type.equals_to(ti.tinfo_t('unsigned int')) for s in settings.lvvec 
 print(sorted(s.cmt for s in settings.lvvec if s.name == "case_distance"))
 """)
         assert ast.literal_eval(records) == ["early_name_comment", "late_name_comment"]
+        cleared = c.call("rename", batch={"local": dict(edit, old=local_id, new="")})
+        assert cleared["local"][0]["ok"]
+        assert c.python(f"""import ida_hexrays as h
+u = h.lvar_uservec_t()
+h.restore_user_lvar_settings(u, {ea})
+entries = [s for s in u.lvvec if s.cmt in ('early_name_comment', 'late_name_comment')]
+assert len(entries) == 2 and all(not s.name and str(s.type) == 'unsigned int' for s in entries)
+print('cleared')
+""") == "cleared"
 
 
 @pytest.mark.parametrize("architecture", ["x86", "x64"])

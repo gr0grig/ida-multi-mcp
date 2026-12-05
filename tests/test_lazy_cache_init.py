@@ -47,6 +47,7 @@ def ida_mcp_modules(monkeypatch):
         "ida_hexrays",
         "ida_loader",
         "ida_kernwin",
+        "ida_lines",
         "idaapi",
         "idautils",
         "ida_nalt",
@@ -113,6 +114,7 @@ def ida_mcp_modules(monkeypatch):
     utils.pattern_filter = lambda data, _pattern, _field: data
     utils.decompile_checked = lambda _ea: None
     utils.local_id = MagicMock()
+    utils.has_subscript_in_name = MagicMock(return_value=False)
     utils.refresh_decompiler_ctext = lambda _ea: None
     monkeypatch.setitem(sys.modules, "ida_multi_mcp.ida_mcp.utils", utils)
 

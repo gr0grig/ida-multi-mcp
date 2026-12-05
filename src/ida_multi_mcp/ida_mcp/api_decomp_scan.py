@@ -26,7 +26,7 @@ import idautils
 
 from .rpc import tool
 from .sync import CancelledError, IDAError, IDASyncError, idasync
-from .utils import enclosing_named_aggregate, parse_address
+from .utils import enclosing_named_aggregate, has_subscript_in_name, parse_address
 
 BAD = ida_idaapi.BADADDR
 GROUPS = {
@@ -2098,12 +2098,13 @@ class Inspection:
         for idx, v in enumerate(self.locals):
             used = self.reads.get(idx, [])
             if v.is_arg_var or used:
-                if not v.name or re.fullmatch(r"[av]\d+", v.name):
+                if not v.name or re.fullmatch(r"[av]\d+", v.name) or has_subscript_in_name(v.name):
                     rule = "argument_name" if v.is_arg_var else "local_name"
                     self.add(
                         rule,
                         v.defea,
-                        f"{v.name or '(unnamed)'}: {v.type()}",
+                        (f"Square brackets in local identifier {v.name!r}; declared type {v.type()}"
+                         if has_subscript_in_name(v.name) else f"{v.name or '(unnamed)'}: {v.type()}"),
                         status="defect",
                         subject=f"lvar {idx}",
                     )
