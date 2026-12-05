@@ -4,6 +4,21 @@ import pytest
 from test_decomp_scan_gui import RECOVERY_CASES, build, live_session, pytestmark
 
 
+def test_raw_fields_compared_prefix_passed_to_call(build):
+    with live_session(build("decomp_buffer_prefix")) as c:
+        c.types(check_prefix="int __cdecl f(void *data)", check_previous="int __cdecl f(void *data)")
+        rows = c.scan(addrs=[c.exports["check_prefix"], c.exports["check_previous"]], kinds="raw_fields")
+        assert [(r["function"], r["status"]) for r in rows["findings"]] == [
+            (c.exports["check_prefix"], "review")
+        ]
+        assert "byte offset -4" in rows["findings"][0]["evidence"]
+        assert "consume" in rows["findings"][0]["evidence"]
+        c.declare("struct PrefixRecord { unsigned marker; unsigned char data[]; };")
+        c.types(check_prefix="int __cdecl f(unsigned char *__shifted(PrefixRecord,4) data)")
+        assert "ADJ(data)->marker" in c.code("check_prefix")
+        assert not c.scan(addrs=c.exports["check_prefix"], kinds="raw_fields")["findings"]
+
+
 def test_xadd_distinguishes_updated_and_previous_zero_tests(build):
     with live_session(build("decomp_xadd", native_entry="check_fixture")) as c:
         rule = RECOVERY_CASES["xadd"]["release_at_zero"]
