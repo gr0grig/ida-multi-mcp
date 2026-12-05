@@ -31,7 +31,7 @@ The fork's recovery tests ran on **IDA Pro 9.2 with Hex-Rays 9.2.0.250908**. The
 | `infer_types` | Returns the stored declaration at an exact address, identifies the source of inferred types, and limits size-based guesses to defined data items. |
 | `set_type`, `ida://struct/{name}` | Preview and verify individual member type edits, inspect exact bit offsets and widths, and clear the stale IDA function flag when a replacement prototype removes an explicit `__noreturn`. |
 | `set_type` for indirect calls | Set a function pointer type at an indirect call or an indirect tail jump that Hex-Rays displays as a call. Inspect the callee and argument count in fresh pseudocode. Different calls through a shared pointer can use different prototypes. When such a call forwards a callback, `decomp_scan` checks its type against the parameter declared at that instruction. |
-| `union_selection` (new) | Inspect overlapping members in pseudocode, including global union stores whose address belongs to the enclosing assignment. Select a specific expression and verify the resulting line. |
+| `union_selection` (new) | Inspect overlapping members in pseudocode, including global union stores whose address belongs to the enclosing assignment. Select a specific expression and verify the resulting line. A field retyped as a union is visible on the next inspection. |
 | `analyze_batch` | Request a warning-only summary with per-function failures. |
 | `lookup_funcs`, `decompile`, `disasm` | Accept undecorated C function names copied from pseudocode and give exact IDB names priority. |
 | `decompile` | Read fresh pseudocode after type edits and select a window around a literal match or mapped instruction address. |

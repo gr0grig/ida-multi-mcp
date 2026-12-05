@@ -768,9 +768,10 @@ def union_selection(
 ) -> dict:
     """Inspect union accesses at an instruction or select a member for one expression.
     For a member without its own address, use its nearest addressed ancestor.
+    Inspection and verification use fresh pseudocode so recent field type changes are visible.
     Returns the verified pseudocode line. Conflicting address-wide choices are rolled back."""
     ea = parse_address(addr)
-    cf = ida_hexrays.decompile(ea)
+    cf = decompile_checked(ea, fresh=True)
     entry = cf.entry_ea
     accesses = _union_accesses(cf, ea)
     if member_index == -1 and not expression_id:
@@ -796,7 +797,7 @@ def union_selection(
         cf.set_user_union_selection(ea, choice)
         cf.save_user_unions()
         ida_hexrays.mark_cfunc_dirty(entry)
-        fresh = ida_hexrays.decompile(entry)
+        fresh = decompile_checked(entry, fresh=True)
         current = _union_accesses(fresh, ea)
         matching = [a for a in current if a[1] == key]
         if occurrence < len(matching):

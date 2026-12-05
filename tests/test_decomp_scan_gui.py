@@ -1482,7 +1482,7 @@ def test_restore_advanced_cpp(build, tmp_path, architecture, optimization):
             "struct NarrowBlock { unsigned sequence; NarrowCell cells[3]; };",
             "struct WideBlock { unsigned sequence; WideCell cells[5]; };",
             "union Payload { unsigned code; int number; unsigned field_2; };",
-            "struct Tagged { unsigned kind; Payload payload; };",
+            "struct Tagged { unsigned kind; unsigned int payload; };",
             "struct Prefix { int prefix; }; struct Tail { int bias; };",
             "struct __cppobj Receiver : Prefix, Tail {};",
             "struct MemberAction { "
@@ -1522,6 +1522,13 @@ def test_restore_advanced_cpp(build, tmp_path, architecture, optimization):
                 assert changed["changed"] and changed["member"] == member
 
         # The nested and pointer accesses select members independently, at the same byte offset.
+        # Cache the scalar field before changing its type in the shared record.
+        cached = c.python(f"import ida_hexrays as h, ida_lines as l\n"
+                          f"cf = h.decompile({c.exports['mask_bits']})\n"
+                          "print(' '.join(l.tag_remove(p.line) for p in cf.get_pseudocode()))")
+        assert "payload" in cached and "payload." not in cached
+        c.edit("set_type", edits={"kind": "field", "struct": "Tagged", "field": "payload",
+                                  "expected_type": "unsigned int", "ty": "Payload"})
         select_member("mask_bits", "field_2")
         select_member("direct_number", "field_2")
         unions = [c.exports[name] for name in ("mask_bits", "direct_number")]
