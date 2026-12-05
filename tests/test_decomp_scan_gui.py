@@ -68,6 +68,8 @@ RECOVERY_CASES = {
     "renamed": {"typed_record": "function_name"},
     "callbacks": {"via_argument": "function_prototype callback_prototype"},
     "failure": {"long_body": "decompile_failed"},
+    "eh4_data": {"get_scope_table": "seh_target_data"},
+    "nan_call": {"classify_nan": "missing_nan_call"},
 }
 
 

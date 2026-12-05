@@ -1,7 +1,7 @@
 """Exercise persistent recovery annotations through the MCP server and IDA."""
 import pytest
 
-from test_decomp_scan_gui import build, live_session, pytestmark
+from test_decomp_scan_gui import RECOVERY_CASES, build, live_session, pytestmark
 
 
 def test_instruction_intrinsic_preview_apply_clear_reopen(build, tmp_path):
@@ -68,7 +68,7 @@ def test_eh4_data_target_preview_stops_before_handler(build):
                  f"assert b.del_items({target}, b.DELIT_SIMPLE, 4)\n"
                  f"assert b.create_data({target}, b.FF_BYTE, 4, -1)")
         addr = c.exports["get_scope_table"]
-        page = c.scan(addrs=addr, kinds="seh_target_data")
+        page = c.scan(addrs=addr, kinds=RECOVERY_CASES["eh4_data"]["get_scope_table"])
         assert not page["errors"]
         rows = page["findings"]
         row = next(r for r in rows if "EH4 filter" in r["evidence"])
@@ -84,7 +84,7 @@ def test_missing_nan_call_tracks_parity_annotation(build):
         site = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) "
                         "if idc.print_insn_mnem(e)=='ucomisd')))")
         def findings():
-            page = c.scan(addrs=addr, kinds="missing_nan_call")
+            page = c.scan(addrs=addr, kinds=RECOVERY_CASES["nan_call"]["classify_nan"])
             assert not page["errors"]
             return page["findings"]
 
