@@ -70,7 +70,7 @@ Function scope includes all of its chunks in ascending address order. A match in
 
 ## Reading strings by address
 
-Use `get_string` with an address from the disassembly or decompiler. For example, `get_string(instance_id="…", addrs="0x401000", encoding="utf-8", max_length=256)` reads up to 256 bytes looking for the terminator. Omit `encoding` to use IDA’s string information. For plain `char[N]` arrays, this uses the database’s default narrow encoding, preserves control characters and requires a NUL within the declared extent. With an explicit encoding, inspect the per-address error if decoding fails or the terminator falls outside the byte limit. See [the implementation](../src/ida_multi_mcp/ida_mcp/api_memory.py).
+Use `get_string` with an address from the disassembly or decompiler. For example, `get_string(instance_id="…", addrs="0x401000", encoding="utf-8", max_length=256)` reads up to 256 bytes looking for the terminator. Omit `encoding` to use IDA’s string information. IDA length-prefixed literals use their one-, two- or four-byte length field, including any embedded NUL characters in the payload. For plain `char[N]` arrays, this uses the database’s default narrow encoding, preserves control characters and requires a NUL within the declared extent. With an explicit encoding, inspect the per-address error if decoding fails or the terminator falls outside the byte limit. See [the implementation](../src/ida_multi_mcp/ida_mcp/api_memory.py).
 
 ## Python Execution
 

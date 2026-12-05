@@ -179,7 +179,7 @@ def get_string(
 
     Use when you have a pointer from decompiler output; to search for a string
     by content use find(type="string") instead. Explicit encoding also works
-    for character arrays that IDA has not defined as string literals. Automatic reads use the defined IDA string type and recognize empty C strings and empty char arrays. Typed char arrays use the default narrow IDB encoding. Wide character arrays use the IDB byte order. Both require a terminator within the array."""
+    for character arrays that IDA has not defined as string literals. Automatic reads use the defined IDA string type and recognize empty C strings and empty char arrays. Typed char arrays use the default narrow IDB encoding. Wide character arrays use the IDB byte order. Both require a terminator within the array. Defined length-prefixed strings preserve embedded NULs and use the declared code-unit count within the IDA item."""
     addrs = normalize_list_input(addrs)
     results = []
 
@@ -212,6 +212,21 @@ def get_string(
                     results.append({"addr": addr, "value": _read_terminated_text(ea, tif.get_size(), codec, width)})
                     continue
             strtype = ida_nalt.get_str_type(ea) if defined else ida_nalt.STRTYPE_C
+            if defined:
+                layout = ida_nalt.get_str_type_code(strtype) >> ida_nalt.STRLYT_SHIFT
+                if layout in (ida_nalt.STRLYT_PASCAL1, ida_nalt.STRLYT_PASCAL2, ida_nalt.STRLYT_PASCAL4):
+                    prefix = 1 << (layout - 1)
+                    extent = ida_bytes.get_item_size(ea)
+                    if prefix > extent:
+                        raise ValueError("String length prefix exceeds the IDA item")
+                    units = read_int_bss_safe(ea, prefix)
+                    size = units * ida_nalt.get_strtype_bpu(strtype)
+                    if size > extent - prefix:
+                        raise ValueError("String payload exceeds the IDA item")
+                    payload = read_bytes_bss_safe(ea + prefix, size) if size else b""
+                    value = payload.decode(ida_nalt.encoding_from_strtype(strtype))
+                    results.append({"addr": addr, "value": value})
+                    continue
             raw = idaapi.get_strlit_contents(ea, -1, strtype)
             if not raw:
                 c_string = ida_nalt.get_str_type_code(strtype) in (

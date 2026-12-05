@@ -126,6 +126,26 @@ def test_wide_character_arrays_use_target_order_and_object_bounds(build, order):
             c.python("import ida_ida\nida_ida.inf_set_be(False)")
 
 
+def test_length_prefixed_strings_preserve_nuls_and_respect_item_size(build):
+    with live_session(build("decomp_round")) as c:
+        c.python("import ida_segment as s\nassert s.add_segm(0,0x5000,0x5400,'pascal','DATA')")
+        addresses = []
+        for layout, prefix in enumerate((1, 2, 4), 1):
+            for width_code, codec in enumerate(("utf-8", "utf-16le", "utf-32le")):
+                payload = "Ж\0🎮".encode(codec)
+                count = len(payload) // (1 << width_code)
+                raw = count.to_bytes(prefix, "little") + payload
+                ea = 0x5000 + 32 * len(addresses)
+                c.python(f"import ida_bytes as b\nb.put_bytes({ea},{raw!r})\n"
+                         f"assert b.create_strlit({ea},{len(raw)},{layout * 4 + width_code})")
+                addresses.append(hex(ea))
+        assert [r["value"] for r in c.call("get_string", addrs=addresses)] == ["Ж\0🎮"] * 9
+        c.python("import ida_bytes as b\nb.put_byte(0x5000,0)\nb.put_byte(0x5020,255)")
+        empty, malformed = c.call("get_string", addrs=addresses[:2])
+        assert empty["value"] == ""
+        assert malformed["value"] is None and "exceeds" in malformed["error"]
+
+
 def test_auto_string_uses_ida_width_and_recognizes_empty_char_arrays(build):
     with live_session(build("decomp_round")) as c:
         value = "Привет 🎮"
