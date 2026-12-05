@@ -2,6 +2,7 @@
 import hashlib
 import re
 from collections import defaultdict
+from contextlib import ExitStack
 
 import ida_bytes
 import ida_funcs
@@ -29,17 +30,18 @@ def _layout(tif):
     return hashlib.sha256(repr(shape).encode("utf-8")).hexdigest()
 
 
-def _library(header):
+def _library(header, stack):
     if any(line.lstrip().startswith("#") and not re.fullmatch(r"\s*#\s*pragma\s+pack\s*\([\w,\s]*\)\s*", line)
            for line in header.splitlines()):
         raise ValueError("Unsupported directive in type definitions")
     lib = ti.new_til("mcp_transfer", "")
+    stack.callback(ti.free_til, lib)
     if not ti.enable_numbered_types(lib, True) or ti.parse_decls(lib, header, None, ti.HTI_DCL):
         raise ValueError("Could not parse type definitions in a private type library")
     return lib
 
 
-def _type_bundle(names, declarations):
+def _type_bundle(names, declarations, stack):
     roots = set(names)
     for declaration in declarations:
         roots.update(n for n in _IDENT.findall(declaration) if ti.get_type_ordinal(None, n) > 0)
@@ -52,7 +54,7 @@ def _type_bundle(names, declarations):
             raise ValueError(f"No local type definition for {name}")
         ordinals.append(str(ordinal))
     header = idc.print_decls(",".join(ordinals), idc.PDF_INCL_DEPS | idc.PDF_DEF_FWD)
-    lib = _library(header)
+    lib = _library(header, stack)
     shapes = {}
     for typ in lib.numbered_types():
         name = typ.get_type_name()
@@ -65,10 +67,10 @@ def _type_bundle(names, declarations):
     return {"header": header, "shapes": shapes}
 
 
-def _merge_types(bundle, apply):
+def _merge_types(bundle, apply, stack):
     if not bundle:
         return {}, None
-    lib = _library(bundle["header"])
+    lib = _library(bundle["header"], stack)
     types = {v.get_type_name(): v for v in lib.numbered_types()}
     if {n: _layout(v) for n, v in types.items()} != bundle["shapes"]:
         raise ValueError("Destination ABI or type definition differs from source")
@@ -275,15 +277,20 @@ def _set(ea, category, target, field, value, lib, apply):
 
 
 def transfer_metadata(ea, opts, source, apply):
+    with ExitStack() as stack:
+        return _transfer_metadata(ea, opts, source, apply, stack)
+
+
+def _transfer_metadata(ea, opts, source, apply, stack):
     if source is None:
         data = _inventory(ea, opts, "source")
         declarations = [data["prototype"]] if data.get("prototype") else []
         for category in ("globals", "locals"):
             declarations.extend(r["values"]["type"] for r in data.get(category, []) if "type" in r["values"])
-        data["types"] = _type_bundle(opts.get("types", []), declarations)
+        data["types"] = _type_bundle(opts.get("types", []), declarations, stack)
         return {"metadata": data}
     current_data = _inventory(ea, opts, "target")
-    statuses, lib = _merge_types(source["types"], apply)
+    statuses, lib = _merge_types(source["types"], apply, stack)
     out = {"types": statuses}
     if statuses and not apply:
         out["declarations"] = source["types"]["header"]

@@ -40,3 +40,45 @@ def test_transfer_named_dependencies_across_type_ordinals(build, tmp_path):
                                "print([(m.name,str(m.type)) for m in s.iter_udt()])") == (
                                    "[('mode', 'TransferMode'), ('payload', 'TransferWord')]")
         assert reloaded.python("import ida_typeinf as t\nprint(t.get_idati().get_named_type('TransferBox').get_size())") == "16"
+
+
+def test_transfer_local_and_relocated_global(build, tmp_path):
+    dll = build("decomp_evidence")
+    copy = tmp_path / "other.dll"
+    shutil.copyfile(dll, copy)
+    with live_session(dll) as src, live_session(copy) as dst:
+        a, b = src.exports["read_word"], dst.exports["read_word"]
+        def argument(client, addr):
+            return next(row for row in client.call("list_locals", addr=addr)["locals"] if row["argument"])
+        lvar = argument(src, a)["local_id"]
+        other = argument(dst, b)["local_id"]
+        src.declare("enum TransferIndex { IndexZero=0, IndexTwo=2 };")
+        src.edit("set_type", edits={"kind": "local", "addr": a, "local_id": lvar, "ty": "TransferIndex"})
+        def rename(client, addr, key, name):
+            result = client.call("rename", batch={"local": {"func_addr": addr, "old": key, "new": name}})
+            assert result["local"][0]["ok"]
+        rename(src, a, lvar, "inventoryIndex")
+        for client, ea in [(src, 0x8000), (dst, 0x9000)]:
+            client.python(f"import ida_segment,ida_bytes\nassert ida_segment.add_segm(0,{ea},{ea+128},'vars','DATA')\n"
+                          f"assert ida_bytes.create_dword({ea},4)")
+        src.python("import idc\nassert idc.set_name(0x8000,'inventorySlot') and idc.SetType(0x8000,'TransferIndex')")
+        for client in (src, dst):
+            assert client.call("analysis_wait", timeout_sec=60)["finished"]
+        key = src.call("transfer_functions", action="match", source_instance=src.instance,
+                       target_instance=dst.instance)["plan_id"]
+        args = dict(plan_id=key, source_addr=a, target_addr=b, metadata={
+            "locals": True, "globals": [{"source": "0x8000", "target": "0x9000"}]})
+        preview = src.call("transfer_functions", action="preview", **args)["metadata"]
+        row = next(r for r in preview["locals"] if r["source"] == lvar)
+        assert row["target"] == other and row["fields"] == {"name": "pending", "type": "pending"}
+        edits = src.call("transfer_functions", action="apply", **args)["metadata"]
+        assert edits["globals"][0]["fields"] == {"name": "applied", "type": "applied"}
+        observed = argument(dst, b)
+        assert (observed["name"], observed["type"]) == ("inventoryIndex", "TransferIndex")
+        rename(dst, b, other, "keepIndex")
+        args["metadata"]["locals"] = [{"source": lvar, "target": other}]
+        row, = src.call("transfer_functions", action="apply", **args)["metadata"]["locals"]
+        assert row["fields"] == {"name": "conflict", "type": "unchanged"}
+        rename(src, a, lvar, "v123")
+        row, = src.call("transfer_functions", action="preview", **args)["metadata"]["locals"]
+        assert set(row["values"]) == {"type"}
