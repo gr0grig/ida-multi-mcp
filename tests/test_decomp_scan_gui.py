@@ -2311,6 +2311,9 @@ def test_x87_register_argument_tracks_stack_slots(build):
             assert f"Incoming {argument} in {register}" in row["evidence"]
             assert f"overwritten by {instruction} before any read" in row["evidence"]
 
+        c.types(x87_scale_input="double __usercall f@<st0>(double value@<st0>, __unused int scratch@<edx>)")
+        assert not c.scan(kinds="register_argument", addrs=c.exports["x87_scale_input"])["findings"]
+
 
 def test_architectural_status_and_simd_mask_results(build):
     with live_session(build("decomp_x87_stack")) as c:
