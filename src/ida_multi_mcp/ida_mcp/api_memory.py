@@ -157,7 +157,7 @@ def get_string(
 
     Use when you have a pointer from decompiler output; to search for a string
     by content use find(type="string") instead. Explicit encoding also works
-    for character arrays that IDA has not defined as string literals."""
+    for character arrays that IDA has not defined as string literals. Automatic reads use the defined IDA string type and recognize empty C strings and empty char arrays."""
     addrs = normalize_list_input(addrs)
     results = []
 
@@ -179,11 +179,21 @@ def get_string(
                     raise ValueError("NUL terminator not found within max_length or segment")
                 results.append({"addr":addr,"value":raw[:terminator].decode(codec)})
                 continue
-            raw = idaapi.get_strlit_contents(ea, -1, 0)
+            defined = ida_bytes.is_strlit(ida_bytes.get_flags(ea))
+            strtype = ida_nalt.get_str_type(ea) if defined else ida_nalt.STRTYPE_C
+            raw = idaapi.get_strlit_contents(ea, -1, strtype)
             if not raw:
-                results.append(
-                    {"addr": addr, "value": None, "error": "No string at address"}
-                )
+                tif = ida_typeinf.tinfo_t()
+                char_array = (ida_nalt.get_tinfo(tif, ea) and tif.is_array()
+                              and tif.get_array_element().is_decl_char())
+                c_string = ida_nalt.get_str_type_code(strtype) in (
+                    ida_nalt.STRTYPE_C, ida_nalt.STRTYPE_C_16, ida_nalt.STRTYPE_C_32)
+                if (defined and c_string) or char_array:
+                    width = ida_nalt.get_strtype_bpu(strtype)
+                    if width > 0 and read_bytes_bss_safe(ea, width) == bytes(width):
+                        results.append({"addr": addr, "value": ""})
+                        continue
+                results.append({"addr": addr, "value": None, "error": "No string at address"})
                 continue
             value = raw.decode("utf-8", errors="replace")
             results.append({"addr": addr, "value": value})

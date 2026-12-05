@@ -53,6 +53,23 @@ def test_static_reads_distinguish_missing_code_bytes_from_bss(build):
         assert function["value"] is None and "Function at" in function["error"]
 
 
+def test_auto_string_uses_ida_width_and_recognizes_empty_char_arrays(build):
+    with live_session(build("decomp_round")) as c:
+        value = "Привет 🎮"
+        data = value.encode("utf-16le") + b"\0\0"
+        c.python("import idc,ida_bytes as b,ida_nalt as n,ida_segment as s\n"
+                 "assert s.add_segm(0,0x5000,0x5100,'text_data','DATA')\n"
+                 f"b.put_bytes(0x5000,{data!r})\n"
+                 f"assert b.create_strlit(0x5000,{len(data)},n.STRTYPE_C_16)\n"
+                 "b.put_bytes(0x5040,bytes(16))\n"
+                 "assert idc.SetType(0x5040,'char[4]')\n"
+                 "assert idc.SetType(0x5048,'int')")
+        wide, empty, scalar = c.call("get_string", addrs=["0x5000","0x5040","0x5048"])
+        assert wide["value"] == value
+        assert empty["value"] == ""
+        assert scalar["value"] is None and scalar["error"]
+
+
 def test_global_value_uses_enclosing_field_width(build):
     with live_session(build("decomp_round")) as c:
         c.declare("struct ValuePair { unsigned prefix, value; };",
