@@ -123,6 +123,8 @@ unsigned __int64 __usercall __spoils<> _xgetbv@<edx:eax>(unsigned int index@<ecx
 
 For `CPUID`, declare a result structure with four 32-bit fields in EAX, EBX, ECX, EDX order. Use the existing structure name in a declaration such as `CrtCpuidResult __usercall __spoils<> ReadCpuidRegisters@<0:eax,4:ebx,8:ecx,12:edx>(unsigned leaf@<eax>, unsigned subleaf@<ecx>);`. The structure offsets in the return location are bytes. These annotations affect pseudocode; the machine instructions in the input stay intact.
 
+A declaration edit on an existing folded helper verifies its mapped pseudocode address again.
+
 Intrinsic previews include `introduced_reads` and `resolved_reads` when the possible uninitialized reads change. These lists compare evidence text and addresses in both ctrees. A renamed local can appear in both lists. For x87 instructions check that the selected Hex-Rays register location matches the stack depth at the instruction.
 
 Use `preview_switch_enum(addr, enum_name)` at the pseudocode address of a `switch` to compare its current case labels with a proposed enum. Each row gives the branch target. Proposed numeric cases include `residual_bits`, the bits left numeric in the displayed label. Explicit default cases are listed when present in the ctree. Preview restores the previous format and preserves the selector type.

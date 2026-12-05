@@ -195,6 +195,14 @@ def test_intrinsic_folded_into_following_branch(build):
             assert result["pseudocode_ea"] == branch
             assert ("save_control_preserve_zf" in c.code("classify_control")) == (action == "apply")
         assert c.call("set_instruction_intrinsic", addr=store)["current"]["name"] == "save_control_preserve_zf"
+        old = c.call("set_instruction_intrinsic", addr=store)["current"]
+        revised = decl.replace("destination@", "outputWord@")
+        for action in ("preview", "apply"):
+            edited = c.call("set_instruction_intrinsic", addr=store, action=action, declaration=revised)
+            assert edited["pseudocode_ea"] == branch
+            saved = c.call("set_instruction_intrinsic", addr=store)["current"]
+            assert (saved == old) == (action == "preview")
+            assert "outputWord" in edited["proposed"]["type"]
         c.call("set_instruction_intrinsic", addr=store, action="clear")
         other = c.python(f"import idautils,idc\nprint(hex(next(e for e in idautils.FuncItems({addr}) "
                          "if idc.print_insn_mnem(e)=='mov' and idc.get_operand_value(e,1)==0xDEAD)))")
