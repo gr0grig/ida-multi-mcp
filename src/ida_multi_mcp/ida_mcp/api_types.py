@@ -704,6 +704,16 @@ def _set_callsite_group(edits):
             results.append({"edit": edit, "ok": True, "addr": hex(ea), "type": str(pointer),
                             "applied": not edit.get("preview"), "argument_count": calls[0].a.size(),
                             "expression": calls[0].dstr()})
+            enum_mismatches = []
+            for index, argument in enumerate(calls[0].a):
+                if index >= requested.get_nargs():
+                    break
+                parameter = requested.get_nth_arg(index)
+                if parameter.is_enum() and not parameter.equals_to(argument.type):
+                    enum_mismatches.append({"index": index, "parameter_type": str(parameter),
+                                            "expression_type": str(argument.type)})
+            if enum_mismatches:
+                results[-1]["enum_argument_mismatches"] = enum_mismatches
             if discarded:
                 results[-1]["discarded_return_type"] = str(requested.get_rettype())
             if edit.get("preview") and stack_delta is not None:
@@ -1006,7 +1016,7 @@ def set_type(edits: list[TypeEdit] | TypeEdit,
     or external segment when the implementation lives in a different module.
     Function edits accept named C declarations and prototypes from export_funcs.
     For kind=callsite, pass the exact direct or indirect call address (including a terminal indirect jump represented as a call by Hex-Rays) and a function pointer
-    type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit."""
+    type in ty. For a pseudocode call rendered on a direct jump, a confirmed shared machine call address is reported in the error. The result includes the verified expression and argument count. For enum parameters, enum_argument_mismatches lists zero-based argument indexes where the pseudocode expression has a different type from the verified parameter. discarded_return_type identifies a stored scalar return that Hex-Rays displays as void at a standalone call. On 32-bit x86, previews and failures during application or verification report ida_sp_delta for each call instruction, in bytes as recorded by IDA before the edit."""
 
     def parse_addr_type(s: str) -> dict:
         # Support "addr:typename" format (auto-detects kind)

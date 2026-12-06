@@ -995,6 +995,26 @@ def test_callsite_prototype_is_local_and_persistent(build, tmp_path, architectur
         assert ".ternary(" in c.code("three_values") and ".unary(" in c.code("one_value")
 
 
+def test_callsite_reports_rendered_enum(build):
+    with live_session(build("decomp_callsite")) as c:
+        caller = c.exports["enum_caller"]
+        site, callee = c.python(f"import idautils,idc\nea=next(e for e in idautils.FuncItems({caller}) "
+                                "if idc.print_insn_mnem(e)=='call')\n"
+                                "print(hex(ea),hex(idc.get_operand_value(ea,0)))").split()
+        c.declare("enum MouseCode { MouseValue = 28 }; enum KeyCode { EnterKey = 28 };")
+        c.edit("set_type", edits=dict(kind="function", addr=callee,
+                                      signature="int __cdecl f(MouseCode value);"))
+        for enum in ("KeyCode", "MouseCode"):
+            row, = c.call("set_type", edits=dict(kind="callsite", addr=site,
+                                                 ty=f"int (__cdecl *)({enum})", preview=True))
+            assert row["ok"] and "MouseValue" in row["expression"]
+            if enum == "KeyCode":
+                assert row["enum_argument_mismatches"] == [
+                    dict(index=0, parameter_type="KeyCode", expression_type="MouseCode")]
+            else:
+                assert "enum_argument_mismatches" not in row
+
+
 def test_callsite_reports_shared_machine_call(build):
     with live_session(build("decomp_callsite", "x86")) as c:
         addr = c.exports["shared_call"]
