@@ -74,6 +74,10 @@ def _thunk(ea):
             if read_bytes(pos, 1) == b"\xb8":
                 break
             size = ida_ua.decode_insn(insn, pos)
+            # A second /GS cookie can use an adjusted copy of the frame base.
+            if size == 3 and read_bytes(pos, 2) == b"\x83\xc0":
+                pos += size
+                continue
             if size <= 0 or insn.get_canon_mnem() not in ("mov", "lea", "xor", "call"):
                 return None
             pos += size
