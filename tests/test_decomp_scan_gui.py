@@ -2504,6 +2504,22 @@ def test_x87_control_word_requires_a_matching_store_on_every_path(build):
                 assert exact[0]["status"] == "review" and exact[0] in default
 
 
+def test_strlen_terminator_requires_a_preserved_zero(build):
+    with live_session(build("decomp_strlen_byte")) as c:
+        c.types(trim="void __cdecl trim(char *name)",
+                overwritten="void __cdecl overwritten(char *name, char replacement)",
+                alternate_path="void __cdecl alternate_path(char *name, int alternate)")
+        for name in ("trim", "overwritten", "alternate_path"):
+            addr = c.exports[name]
+            exact = c.scan(addrs=addr, kinds="uninitialized_local")["findings"]
+            proven = [row for row in exact if "AL is zero on loop exit" in row["evidence"]]
+            if name == "trim":
+                assert len(proven) == 1 and proven[0]["status"] == "remnant", (exact, c.code(name))
+                assert proven[0] not in c.scan(addrs=addr)["findings"]
+            else:
+                assert not proven
+
+
 def test_register_storage_slice_and_integer_address(build):
     with live_session(build("decomp_register_slice")) as c:
         c.types(rounded="__int64 __cdecl f(float input)",
