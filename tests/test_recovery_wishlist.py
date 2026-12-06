@@ -114,6 +114,18 @@ assert ida_name.set_name(0x2ffffffc,'reader_config_data',ida_name.SN_NOWARN)
         assert "reader_config_data.limit" in c.python(render)
 
 
+def test_cached_reader_uses_completed_record(build):
+    with live_session(build("decomp_evidence")) as c:
+        reader = c.exports["single_field"]
+        c.declare("struct PendingReaderLayout;")
+        c.types(single_field="int __cdecl f(struct PendingReaderLayout *value)")
+        render = f"import ida_hexrays as h\nprint(str(h.decompile({reader})))"
+        assert "value->limit" not in c.python(render)
+        assert c.python(f"import ida_hexrays as h\nprint(h.has_cached_cfunc({reader}))") == "True"
+        c.declare("struct PendingReaderLayout { int flags; int limit; };")
+        assert "value->limit" in c.python(render)
+
+
 def test_pointer_declaration_over_larger_struct_reports_physical_item(build):
     with live_session(build("decomp_evidence")) as c:
         c.declare("struct CursorOwner { int first; int second; int third; };")

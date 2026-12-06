@@ -917,7 +917,7 @@
   },
   {
     "name": "declare_type",
-    "description": "Declare C or C++ types (structs, unions, enums, typedefs) into the IDB.\n\n    Pass one C declaration block as a string, or a list of blocks for a batch.\n    Commas in parameter lists, enums and C++ base declarations are preserved.\n    Select language='c++' for C++ syntax such as an ellipsis-only callback.\n    This requires a registered IDA C++ parser. The default uses IDA's C parser.\n    Returns a result per input with the declaration and any parser error count.\n    Apply a declared type to an address with set_type.",
+    "description": "Declare C or C++ types (structs, unions, enums, typedefs) into the IDB.\n\n    Pass one C declaration block as a string, or a list of blocks for a batch.\n    Commas in parameter lists, enums and C++ base declarations are preserved.\n    Select language='c++' for C++ syntax such as an ellipsis-only callback.\n    This requires a registered IDA C++ parser. The default uses IDA's C parser.\n    Returns a result per input with the declaration and any parser error count.\n    Completing a forward declaration refreshes its layout in subsequent decompilations.\n    Apply a declared type to an address with set_type.",
     "inputSchema": {
       "type": "object",
       "properties": {

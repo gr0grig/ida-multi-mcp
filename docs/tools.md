@@ -4,7 +4,7 @@ Last updated: 2026-12-05
 
 [Documentation index](README.md)
 
-For `declare_type`, pass a complete declaration as a string, including any commas in the C syntax. For example, `{"decls":"typedef int (*Compare)(const void *left, const void *right);"}` produces one parser result. To receive a separate result for each declaration, pass an array of strings. [Implementation](../src/ida_multi_mcp/ida_mcp/api_types.py)
+For `declare_type`, pass a complete declaration as a string, including any commas in the C syntax. For example, `{"decls":"typedef int (*Compare)(const void *left, const void *right);"}` produces one parser result. To receive a separate result for each declaration, pass an array of strings. After completing a forward-declared record, the next decompilation uses its fields even if Hex-Rays had cached a reader of the incomplete type. [Implementation](../src/ida_multi_mcp/ida_mcp/api_types.py)
 
 For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"typedef int (__cdecl *ForwardHandler)(...);"}`. This selects IDA's registered C++ parser for the supplied blocks. Omitting `language` uses the existing C declaration parser.
 

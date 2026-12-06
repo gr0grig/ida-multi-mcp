@@ -45,6 +45,11 @@ from .utils import (
 # ============================================================================
 
 
+def _invalidate_type_users():
+    if ida_hexrays.init_hexrays_plugin():
+        ida_hexrays.clear_cached_cfuncs()
+
+
 @tool
 @idasync
 def declare_type(
@@ -58,9 +63,11 @@ def declare_type(
     Select language='c++' for C++ syntax such as an ellipsis-only callback.
     This requires a registered IDA C++ parser. The default uses IDA's C parser.
     Returns a result per input with the declaration and any parser error count.
+    Completing a forward declaration refreshes its layout in subsequent decompilations.
     Apply a declared type to an address with set_type."""
     decls = normalize_list_input([decls] if isinstance(decls, str) else decls)
     results = []
+    parsed = False
 
     for decl in decls:
         try:
@@ -78,6 +85,9 @@ def declare_type(
             else:
                 results.append({"decl": decl, "error": "language must be 'c' or 'c++'"})
                 continue
+            # A parser can install an earlier definition from a block even if
+            # it reports an error later in the same block.
+            parsed = True
             if errors:
                 results.append(
                     {"decl": decl, "error": f"Failed to parse (error count: {errors})"}
@@ -87,6 +97,8 @@ def declare_type(
         except Exception as e:
             results.append({"decl": decl, "error": str(e)})
 
+    if parsed:
+        _invalidate_type_users()
     return results
 
 
@@ -913,10 +925,10 @@ def _apply_global_tinfo(ea, tif):
         applied = ida_typeinf.apply_tinfo(ea, tif, ida_typeinf.TINFO_DEFINITE)
     else:
         applied = ida_nalt.set_tinfo(ea, tif)
-    if applied and ida_hexrays.init_hexrays_plugin():
+    if applied:
         # A cached reader may use a former interior item or an alias without
         # a direct xref to the new global. Rebuild such ctrees on next use.
-        ida_hexrays.clear_cached_cfuncs()
+        _invalidate_type_users()
     return applied, reference_slot
 
 
