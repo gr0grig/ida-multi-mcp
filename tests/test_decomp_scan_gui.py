@@ -1015,6 +1015,27 @@ def test_callsite_reports_rendered_enum(build):
                 assert "enum_argument_mismatches" not in row
 
 
+def test_callsite_reports_rendered_pointer(build):
+    with live_session(build("decomp_callsite")) as c:
+        caller = c.exports["separate_caller"]
+        site, callee = c.python(f"import idautils,idc\nea=next(e for e in idautils.FuncItems({caller}) "
+                                "if idc.print_insn_mnem(e)=='call')\n"
+                                "print(hex(ea),hex(idc.get_operand_value(ea,0)))").split()
+        c.declare("struct GenericSlot { int value; }; struct WidgetSlot { void *value; };")
+        for address, record in [(callee, "GenericSlot"), (caller, "WidgetSlot")]:
+            c.edit("set_type", edits=dict(kind="function", addr=address,
+                                          signature=f"int __cdecl f({record} *slot);"))
+        for record in ("WidgetSlot", "GenericSlot"):
+            row, = c.call("set_type", edits=dict(kind="callsite", addr=site,
+                                                 ty=f"int (__cdecl *)({record} *)", preview=True))
+            assert row["ok"]
+            if record == "WidgetSlot":
+                assert row["pointer_argument_mismatches"] == [
+                    dict(index=0, parameter_type="WidgetSlot *", expression_type="GenericSlot *")]
+            else:
+                assert "pointer_argument_mismatches" not in row
+
+
 def test_callsite_reports_shared_machine_call(build):
     with live_session(build("decomp_callsite", "x86")) as c:
         addr = c.exports["shared_call"]
