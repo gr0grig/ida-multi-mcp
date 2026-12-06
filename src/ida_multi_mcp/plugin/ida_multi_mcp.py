@@ -136,6 +136,9 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
         try:
             # Initialize caches (function cache, etc.)
             init_caches()
+            from ida_multi_mcp import masked_xor
+            if masked_xor.enabled():
+                masked_xor.install()
         except Exception as e:
             print(f"[ida-multi-mcp] Cache init warning: {e}")
 
@@ -239,6 +242,9 @@ class IdaMultiMcpPlugin(idaapi.plugin_t):
     def term(self):
         """Plugin termination — cleanup everything."""
         print("[ida-multi-mcp] Plugin terminating")
+        optimizer = sys.modules.get("ida_multi_mcp.masked_xor")
+        if optimizer is not None:
+            optimizer.uninstall()
 
         if self.hooks_installed:
             self.idb_hooks.unhook()
@@ -258,6 +264,9 @@ class IdbHooks(idaapi.IDB_Hooks):
     def closebase(self):
         """Called when database is being closed — stop server and unregister."""
         print("[ida-multi-mcp] Database closing")
+        optimizer = sys.modules.get("ida_multi_mcp.masked_xor")
+        if optimizer is not None:
+            optimizer.uninstall()
         python_api = sys.modules.get("ida_multi_mcp.ida_mcp.api_python")
         if python_api is not None:
             python_api.clear_python_contexts()

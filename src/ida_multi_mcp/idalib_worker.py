@@ -84,6 +84,9 @@ def main() -> None:
 
     # --- Import tool package (triggers @tool registration) -------------------
     from ida_multi_mcp.ida_mcp import MCP_SERVER, MCP_UNSAFE  # noqa: E402
+    from ida_multi_mcp import masked_xor
+    if masked_xor.enabled():
+        masked_xor.install()
 
     # Gate unsafe tools unless --unsafe.
     if not args.unsafe:

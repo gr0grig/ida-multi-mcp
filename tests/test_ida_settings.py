@@ -51,6 +51,33 @@ assert ida_nalt.set_op_tinfo(indirect, 0, tif)
                 assert "direct_callee" not in failure
 
 
+def test_masked_stack_update_requires_equal_masks(build):
+    with live_session(build("decomp_evidence")) as client:
+        client.python(r"""
+import ida_segment, ida_bytes, ida_funcs, ida_ua, idc
+base = 0x32020000
+assert ida_segment.add_segm(0, base, base + 0x1000, "masked_word", "CODE")
+for start, mask in [(base, "ff03"), (base + 0x80, "ff07")]:
+    # Store the XOR update in the low word, set the high word and return both.
+    code = bytes.fromhex("55 8bec 83ec04 668b4508 663345fc 6625ff03 663345fc 6625"
+                         + mask + " 668945fc 66c745fe3412 8b45fc c9 c3")
+    ida_bytes.put_bytes(start, code)
+    ea = start
+    while ea < start + len(code):
+        size = ida_ua.create_insn(ea)
+        assert size > 0
+        ea += size
+    assert ida_funcs.add_func(start, ea)
+    assert idc.SetType(start, "unsigned __cdecl pack(int x);")
+""")
+        for enabled in (0, 1, 0):
+            client.call("ida_settings", action="set", name="MCP_FOLD_MASKED_XOR", value=enabled)
+            matching = client.call_result("decompile", addr="0x32020000")["code"]
+            different = client.call_result("decompile", addr="0x32020080")["code"]
+            assert ("^" in matching) == (enabled == 0)
+            assert "^" in different
+
+
 def test_settings_size_limit_and_isolation(build, tmp_path):
     dll = build("decomp_evidence")
     other = tmp_path / "settings-peer.dll"
@@ -69,6 +96,10 @@ assert ida_funcs.add_func(ea, ea + 2049)
         for client in (first, peer):
             assert client.call("decompile", addr="0x32000000")["code"]
         rows = first.call("ida_settings")["settings"]
+        fold = "MCP_FOLD_MASKED_XOR"
+        assert first.call("ida_settings", action="get", name=fold)["value"] == 0
+        assert first.call("ida_settings", action="set", name=fold, value=1)["value"] == 1
+        assert peer.call("ida_settings", action="get", name=fold)["value"] == 0
         size = next(setting for setting in rows if setting["name"] == "MAX_FUNCSIZE")
         assert size["unit"] == "KiB" and size["value_source"] == "unavailable"
 
@@ -103,4 +134,6 @@ assert ida_funcs.add_func(ea, ea + 2049)
         first.call("idb_save")
     with live_session(db) as reopened:
         assert reopened.call("ida_settings", action="get", name="IDA_XREFNUM")["value"] == value
+        assert reopened.call("ida_settings", action="get", name=fold)["value"] == 1
+        assert reopened.call("ida_settings", action="set", name=fold, value=0)["value"] == 0
         assert reopened.call("ida_settings", action="get", name="MAX_FUNCSIZE")["value"] is None

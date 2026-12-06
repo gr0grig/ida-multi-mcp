@@ -24,9 +24,16 @@ _DECOMPILER = {
 # The Hex-Rays Python SDK exposes a directive setter but no corresponding
 # getter. A value from hexrays.cfg may differ from the effective runtime value.
 _last_applied = {}
+_MASKED_XOR = "MCP_FOLD_MASKED_XOR"
 
 
 def _describe(name):
+    if name == _MASKED_XOR:
+        from ida_multi_mcp import masked_xor
+
+        return dict(name=name, description="Simplify matching masked XOR updates of 16-bit stack locals in Hex-Rays (0 off, 1 on)",
+                    unit="boolean", minimum=0, maximum=1, scope="database",
+                    value=int(masked_xor.enabled()), value_source="live")
     if name in _DATABASE:
         description, unit, low, high, field = _DATABASE[name]
         value = getattr(ida_ida, "inf_get_" + field)()
@@ -51,10 +58,10 @@ def ida_settings(
     if action == "list":
         if name or value is not None:
             raise IDAError("list takes no name or value")
-        return {"settings": [_describe(key) for key in (*_DECOMPILER, *_DATABASE)]}
+        return {"settings": [_describe(key) for key in (*_DECOMPILER, *_DATABASE, _MASKED_XOR)]}
     if action not in ("get", "set"):
         raise IDAError("Expected action list, get or set")
-    if name not in _DATABASE and name not in _DECOMPILER:
+    if name not in _DATABASE and name not in _DECOMPILER and name != _MASKED_XOR:
         raise IDAError("Unknown setting; use action=list for supported names")
     setting = _describe(name)
     if action == "get":
@@ -63,7 +70,11 @@ def ida_settings(
         return setting
     if type(value) is not int or not setting["minimum"] <= value <= setting["maximum"]:
         raise IDAError(f"{name} requires an integer in {setting['minimum']}..{setting['maximum']}")
-    if name in _DATABASE:
+    if name == _MASKED_XOR:
+        from ida_multi_mcp import masked_xor
+
+        masked_xor.configure(value)
+    elif name in _DATABASE:
         field = _DATABASE[name][-1]
         if not getattr(ida_ida, "inf_set_" + field)(value) or getattr(ida_ida, "inf_get_" + field)() != value:
             raise IDAError(f"IDA could not verify {name}={value}")

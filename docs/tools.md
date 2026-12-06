@@ -12,6 +12,8 @@ For a C++ callback with zero fixed parameters, pass `{"language":"c++","decls":"
 
 ## Instance settings
 
+Set `MCP_FOLD_MASKED_XOR` to `1` to simplify `(((value ^ old) & mask) ^ old) & mask` to `value & mask` for matching 16-bit stack updates. Both masks and both reads of the destination must match. This optional Hex-Rays optimization affects F5 and MCP and leaves the executable bytes intact. Save the IDB to restore the setting when the plugin loads. Set it to `0` to disable it (the default).
+
 Call `ida_settings(instance_id="ID")` to list the supported names, units, ranges and scopes. Use `action="get", name="IDA_XREFNUM"` to read one setting. `IDA_XREFNUM`, `IDA_INDENT` and `IDA_CMT_INDENT` use live IDB values and persist when the database is saved.
 
 Hex-Rays accepts `MAX_FUNCSIZE` in KiB, `MAX_STRLIT_LENGTH` in characters and `RIGHT_MARGIN` in columns. If `decompile` reports a size failure for a 90 KiB function, call `ida_settings(instance_id="ID", action="set", name="MAX_FUNCSIZE", value=128)` and repeat the original call. A successful write clears cached pseudocode in that worker. The Hex-Rays SDK exposes a setter for these directives. The result labels the last value accepted through MCP as `last_applied_by_mcp`. An unobserved value is `null` with source `unavailable`. Reapply the setting after restarting the instance if needed. [Implementation](../src/ida_multi_mcp/ida_mcp/api_settings.py)
