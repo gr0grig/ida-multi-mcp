@@ -2878,7 +2878,8 @@ def test_callback_factory_return_uses_callsite_type(build, architecture):
 
 
 @pytest.mark.parametrize("architecture", ["x86", "x64"])
-def test_forwarded_callback_uses_explicit_call_operand(build, architecture):
+@pytest.mark.parametrize("function_operand", [False, True])
+def test_forwarded_callback_uses_explicit_call_operand(build, architecture, function_operand):
     src = build("decomp_callbacks", architecture, "/O2", native_entry="check_fixture")
     with live_session(src) as c:
         ea = c.exports["forward_callback"]
@@ -2894,6 +2895,15 @@ def test_forwarded_callback_uses_explicit_call_operand(build, architecture):
                          "idc.get_operand_type(a, 0) not in (ida_ua.o_near, ida_ua.o_far)])")
         (site,) = ast.literal_eval(sites)
         c.edit("set_type", edits={"kind": "callsite", "addr": site, "ty": "Invoker"})
+
+        if function_operand:
+            c.python(f"""import ida_typeinf as t, ida_nalt, ida_hexrays
+pointer = t.tinfo_t()
+assert ida_nalt.get_op_tinfo(pointer, {site}, 0) and pointer.is_funcptr()
+assert ida_nalt.set_op_tinfo({site}, 0, pointer.get_pointed_object())
+stored = t.tinfo_t()
+assert ida_nalt.get_op_tinfo(stored, {site}, 0) and stored.is_func()
+ida_hexrays.mark_cfunc_dirty({ea})""")
 
         def findings():
             return c.scan(addrs=ea, kinds="callback_prototype")["findings"]
