@@ -100,18 +100,42 @@ def _schema_preserving_preview(value: Any, max_chars: int) -> Any:
         return out
 
     if isinstance(value, dict):
-        def _truncate(v: Any, depth: int = 0) -> Any:
-            if depth > 6:
-                return v
-            if isinstance(v, str) and len(v) > 1000:
-                return v[:1000] + f"... [{len(v)} chars total]"
-            if isinstance(v, list):
-                return [_truncate(x, depth + 1) for x in v[:50]]
-            if isinstance(v, dict):
-                return {k: _truncate(x, depth + 1) for k, x in v.items()}
-            return v
+        # Keep object keys and scalar types even when the schema itself
+        # consumes more than the requested budget. Reserve that minimum
+        # before admitting any variable-length field.
+        def empty_preview(item: Any) -> Any:
+            if isinstance(item, str):
+                return ""
+            if isinstance(item, list):
+                return []
+            if isinstance(item, dict):
+                return {key: empty_preview(child) for key, child in item.items()}
+            return item
 
-        return _truncate(value)
+        out = empty_preview(value)
+        remaining = max_chars - len(_json_text(out))
+        for key, item in value.items():
+            if remaining <= 0:
+                break
+            if not isinstance(item, (dict, list, str)):
+                continue
+            minimum = len(_json_text(out[key]))
+            budget = minimum + remaining
+            if isinstance(item, str):
+                # JSON escapes can cost more than one character each.
+                low, high = 0, min(len(item), remaining)
+                while low < high:
+                    mid = (low + high + 1) // 2
+                    if len(_json_text(item[:mid])) <= budget:
+                        low = mid
+                    else:
+                        high = mid - 1
+                field = item[:low]
+            else:
+                field = _schema_preserving_preview(item, budget)
+            out[key] = field
+            remaining -= len(_json_text(field)) - minimum
+        return out
 
     return value
 

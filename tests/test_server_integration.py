@@ -203,6 +203,22 @@ class TestSchemaPreservingPreview:
         # Items preserved verbatim, in order.
         assert result == value[: len(result)]
 
+    def test_nested_preview_shares_one_serialized_budget(self):
+        from ida_multi_mcp.server import _json_text, _schema_preserving_preview
+        rows = [{"code": "x" * 900} for _ in range(50)]
+        value = {"result": {"rows": rows}, "stdout": '\n"Ж' * 100, "ok": True}
+        preview = _schema_preserving_preview(value, 1024)
+        assert len(_json_text(preview)) <= 1024
+        assert preview["result"]["rows"] == rows[:1]
+        assert preview["ok"] is True
+        assert preview["stdout"] and value["stdout"].startswith(preview["stdout"])
+        assert len(value["result"]["rows"]) == 50
+
+    def test_preview_retains_fields_when_minimum_exceeds_budget(self):
+        from ida_multi_mcp.server import _schema_preserving_preview
+        value = {"result": {"rows": ["large" * 100]}, "count": 1}
+        assert _schema_preserving_preview(value, 1) == {"result": {"rows": []}, "count": 1}
+
     def test_string_truncated(self):
         from ida_multi_mcp.server import _schema_preserving_preview
         assert _schema_preserving_preview("x" * 100, 10) == "x" * 10
