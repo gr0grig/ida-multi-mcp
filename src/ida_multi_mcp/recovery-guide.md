@@ -46,7 +46,7 @@ Preview edits when the tool supports it. Re-decompile affected functions and cal
 
 ## Keep requests small
 
-IDA queues analysis calls on each instance's main thread. Use batch and query tools, `decompile(match=...)` or `decompile(at_ea=...)` for a window, and `decompile_to_file` for bulk output. For truncated JSON, append `get_cached_output` chunks starting at the offset in the truncation notice. When starting from a structured preview, read the cache from offset zero.
+IDA queues analysis calls on each instance's main thread. Use batch and query tools, `decompile(match=...)` or `decompile(at_ea=...)` for a window, and `decompile_to_file` for bulk output. For truncated JSON, append `get_cached_output` chunks starting at the offset in the truncation notice. When starting from a structured preview, read the cache from offset zero. A truncated structured preview can contain empty lists or strings. Consult the cached result before interpreting an empty field as an analysis finding.
 
 `py_eval` starts with a fresh namespace by default. To reuse variables and imports, call `py_context(action="create", name="recovery", instance_id=...)` and pass its `context_id` to subsequent evaluations. Contexts belong to one open database, survive client reconnections and end when the database closes or switches.
 
