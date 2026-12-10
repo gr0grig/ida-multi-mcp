@@ -41,7 +41,7 @@ GROUPS = {
         "type_conflict",
         "array_end",
     ),
-    "data": ("global_name", "absolute_memory", "untyped_constant"),
+    "data": ("global_name", "absolute_memory", "untyped_constant", "global_write_extent"),
     "prototypes": (
         "function_prototype",
         "callback_prototype",
@@ -398,6 +398,25 @@ def _address(e):
         return None
     root = _root(e)
     return (root, 0, False) if root else None
+
+
+def _global_destination(expr):
+    expr = _bare(expr)
+    if expr.op in (hx.cot_add, hx.cot_sub):
+        offset = _number(expr.y)
+        if offset is None:
+            return None
+        base = _global_destination(expr.x)
+        if base:
+            delta = offset * _scale(expr.x.type)
+            return base[0], base[1] + (delta if expr.op == hx.cot_add else -delta)
+    if expr.op == hx.cot_ref:
+        obj = expr.x
+        if obj.op == hx.cot_obj:
+            return obj.obj_ea, 0
+    if expr.op == hx.cot_obj and expr.type.is_array():
+        return expr.obj_ea, 0
+    return None
 
 
 def _zero_byte_store_source(func, ea, var):
@@ -2129,8 +2148,33 @@ class Inspection:
             self.callback_subjects.add(key)
             return self.add("callback_prototype", self.anchor(use), evidence, subject=subject)
 
+    def global_write_extent(self, e, target):
+        if target.op != hx.cot_obj:
+            return
+        name = ida_name.get_ea_name(target.obj_ea)
+        if not re.fullmatch(r"(?:__imp_)?_?(?:memcpy|memmove|memset)(?:@12)?", name):
+            return
+        length = _number(e.a[2])
+        dest = _global_destination(e.a[0])
+        if not dest or length is None or length <= 0:
+            return
+        address, delta = dest
+        head = ida_bytes.get_item_head(address)
+        if not _data_segment(ida_segment.getseg(head)) or not ida_bytes.is_data(ida_bytes.get_flags(head)):
+            return
+        offset = address - head + delta
+        size = ida_bytes.get_item_size(head)
+        if offset < 0 or offset + length > size:
+            label = ida_name.get_ea_name(head) or hex(head)
+            self.add("global_write_extent", self.anchor(e),
+                     f"{name} writes {length} bytes at offset {offset} in {label} ({hex(head)}); "
+                     f"the IDB data item spans {size} bytes. Verify the destination layout.",
+                     subject=hex(head))
+
     def call(self, e):
         target = _bare(e.x)
+        if "global_write_extent" in self.selected and len(e.a) == 3:
+            self.global_write_extent(e, target)
         if "raw_fields" in self.selected and target.op != hx.cot_helper:
             for arg in e.a:
                 address = _address(arg) if arg.type.is_ptr() else None
